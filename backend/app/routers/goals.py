@@ -23,6 +23,7 @@ from app.models.user import User
 from app.services.learning_event_service import record_learning_event
 from app.services.pilot_gate import PILOT_NODE_PREFIX, pilot_goal_ids
 from app.services.task_completion import complete_task
+from app.services.source_ref_service import normalize_source_ref
 from app.utils.pydantic_compat import provided_model_fields
 from app.utils.sync import begin_idempotent_operation, complete_idempotent_operation, flush_sync_mutation, require_matching_version
 from app.utils.utc import to_utc_iso, utc_now_db
@@ -73,6 +74,7 @@ class TaskCreate(BaseModel):
     parent_task_id: Optional[int] = None
     estimated_minutes: Optional[int] = Field(default=None, ge=1, le=10080)
     date_locked: bool = False
+    source_ref: Optional[dict] = None
 
 
 class TaskUpdate(BaseModel):
@@ -85,6 +87,7 @@ class TaskUpdate(BaseModel):
     status: Optional[str] = None
     estimated_minutes: Optional[int] = Field(default=None, ge=1, le=10080)
     date_locked: Optional[bool] = None
+    source_ref: Optional[dict] = None
 
 
 def _goal_item(
@@ -132,6 +135,7 @@ def _task_item(t: Task, chapter_title: Optional[str] = None, *, pilot_gate: bool
         "created_at": to_utc_iso(t.created_at) if t.created_at else None,
         "updated_at": to_utc_iso(t.updated_at) if t.updated_at else None,
         "sync_version": t.sync_version,
+        "source_ref": t.source_ref,
     }
 
 
@@ -343,6 +347,11 @@ async def update_task(
     if body.status is not None and body.status != "completed":
         task.status = body.status
         task.completed_at = None
+
+    # 处理 source_ref：仅在请求显式提供时覆盖，允许显式传 null 清空
+    if "source_ref" in fields_set:
+        normalized = normalize_source_ref(body.source_ref) if body.source_ref is not None else None
+        task.source_ref = normalized
 
     for field in ("description", "task_type", "chapter_id"):
         if field in fields_set and getattr(body, field) is None:
@@ -835,6 +844,24 @@ async def create_goal_task(
             raise HTTPException(status_code=404, detail="父任务不存在")
 
     from app.services.output_submission import SUMMARY_ORIGIN
+
+    # 规范化 source_ref
+    normalized_source_ref = normalize_source_ref(body.source_ref) if body.source_ref is not None else None
+
+    # 自动补齐：当任务带 chapter_id 且 source_ref 为空时，创建最小快照
+    if normalized_source_ref is None and body.chapter_id:
+        # 尝试获取 material_id（从 goal 或 chapter 反查）
+        material_id = goal.material_id
+        if not material_id:
+            # 从 chapter 反查 material_id
+            ch_result = await db.execute(
+                select(Chapter.material_id).where(Chapter.id == body.chapter_id)
+            )
+            material_id = ch_result.scalar_one_or_none()
+
+        if material_id:
+            normalized_source_ref = {"v": 1, "material_id": material_id, "chapter_id": body.chapter_id}
+
     task = Task(
         goal_id=goal_id,
         parent_task_id=body.parent_task_id,
@@ -850,6 +877,7 @@ async def create_goal_task(
         estimate_source="user" if body.estimated_minutes is not None else None,
         date_locked=bool(body.date_locked),
         status="pending",
+        source_ref=normalized_source_ref,
     )
     db.add(task)
     await db.flush()

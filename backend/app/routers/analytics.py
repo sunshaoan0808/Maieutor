@@ -31,10 +31,15 @@ from app.models.goal import Goal, Task
 from app.models.pomodoro import Pomodoro
 from app.models.question import WrongQuestion, ReviewSchedule
 from app.models.user import User
+from app.models.note import Note
+from app.models.anki import AnkiCard
+from app.models.progress import OutputEvaluation
+from app.models.outcome import OutcomeRetest
 from app.services.coach_experiment_service import build_coach_experiment_report
 from app.services.north_star_metrics_service import build_north_star_metrics
 from app.utils.error_safety import redact_sensitive_text
 from app.services.behavior_evidence_service import get_behavior_evidence, read_focus_date_range, summarize_focus, measured_minutes
+from sqlalchemy import cast, String, and_, func
 
 
 router = APIRouter()
@@ -751,3 +756,111 @@ async def get_eda_report(
         profile=EDAProfile(profile_type=boundary,confidence=None,best_study_window=tr('暂不推断',locale),evidence=notes),
         chart_analysis=notes,charts=charts,markdown='\n'.join([tr('# 学习记录报告（近 {days} 天）',locale,days=days), boundary,
             tr('实际记录分钟：{n}',locale,n=m['actual_minutes'] if m['actual_minutes'] is not None else tr('未知',locale)), *notes]))
+
+
+# ═════════════════════════════════════════════
+# 6. 跨产物可追溯率统计
+# ═════════════════════════════════════════════
+
+class TraceabilityItem(BaseModel):
+    total: int
+    with_ref: int
+    rate: float
+
+class TraceabilityResponse(BaseModel):
+    items: dict[str, TraceabilityItem]
+    overall: TraceabilityItem
+
+
+@router.get("/source-ref-traceability", response_model=TraceabilityResponse)
+async def get_source_ref_traceability(
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """
+    返回跨产物的 source_ref 可追溯率统计。
+
+    统计对象：evaluations、notes、tasks、cards
+    按当前用户隔离。
+    with_ref = source_ref 非空且非空 dict 的行数
+    rate 保留 4 位小数。
+    """
+    user_id = current_user.id
+
+    # 统计函数：使用 cast(source_ref, String) != '{}' 兼容 PostgreSQL 和 SQLite
+    async def count_total_and_with_ref(model, user_id_col):
+        # 总数
+        total_result = await db.execute(
+            select(func.count()).select_from(model).where(user_id_col == user_id)
+        )
+        total = total_result.scalar_one() or 0
+
+        # 有 source_ref 的数量（非 null 且非空对象）
+        with_ref_result = await db.execute(
+            select(func.count()).select_from(model).where(
+                and_(
+                    user_id_col == user_id,
+                    model.source_ref.isnot(None),
+                    cast(model.source_ref, String).notin_(("{}", "null", "NULL")),
+                )
+            )
+        )
+        with_ref = with_ref_result.scalar_one() or 0
+
+        return total, with_ref
+
+    # evaluations (OutputEvaluation)
+    eval_total, eval_with_ref = await count_total_and_with_ref(OutputEvaluation, OutputEvaluation.user_id)
+
+    # notes
+    note_total, note_with_ref = await count_total_and_with_ref(Note, Note.user_id)
+
+    # tasks - 需要通过 goal.user_id 过滤
+    task_total_result = await db.execute(
+        select(func.count())
+        .select_from(Task)
+        .join(Goal, Task.goal_id == Goal.id)
+        .where(Goal.user_id == user_id)
+    )
+    task_total = task_total_result.scalar_one() or 0
+
+    task_with_ref_result = await db.execute(
+        select(func.count())
+        .select_from(Task)
+        .join(Goal, Task.goal_id == Goal.id)
+        .where(
+            and_(
+                Goal.user_id == user_id,
+                Task.source_ref.isnot(None),
+                cast(Task.source_ref, String).notin_(("{}", "null", "NULL")),
+            )
+        )
+    )
+    task_with_ref = task_with_ref_result.scalar_one() or 0
+
+    # cards (AnkiCard)
+    card_total, card_with_ref = await count_total_and_with_ref(AnkiCard, AnkiCard.user_id)
+
+    def calc_rate(total: int, with_ref: int) -> float:
+        if total == 0:
+            return 0.0
+        return round(with_ref / total, 4)
+
+    eval_rate = calc_rate(eval_total, eval_with_ref)
+    note_rate = calc_rate(note_total, note_with_ref)
+    task_rate = calc_rate(task_total, task_with_ref)
+    card_rate = calc_rate(card_total, card_with_ref)
+
+    overall_total = eval_total + note_total + task_total + card_total
+    overall_with_ref = eval_with_ref + note_with_ref + task_with_ref + card_with_ref
+    overall_rate = calc_rate(overall_total, overall_with_ref)
+
+    return TraceabilityResponse(
+        items={
+            "evaluations": TraceabilityItem(total=eval_total, with_ref=eval_with_ref, rate=eval_rate),
+            "notes": TraceabilityItem(total=note_total, with_ref=note_with_ref, rate=note_rate),
+            "tasks": TraceabilityItem(total=task_total, with_ref=task_with_ref, rate=task_rate),
+            "cards": TraceabilityItem(total=card_total, with_ref=card_with_ref, rate=card_rate),
+        },
+        overall=TraceabilityItem(total=overall_total, with_ref=overall_with_ref, rate=overall_rate),
+    )

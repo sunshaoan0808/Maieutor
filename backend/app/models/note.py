@@ -1,5 +1,5 @@
 """笔记相关模型"""
-from sqlalchemy import Column, Integer, String, Text, DateTime, ForeignKey, Index, text
+from sqlalchemy import Column, Integer, String, Text, DateTime, ForeignKey, Index, JSON, text
 from sqlalchemy.orm import relationship
 from sqlalchemy.sql import func
 from app.database import Base
@@ -28,6 +28,7 @@ class Note(Base):
     source_conflict_hash = Column(String(64), nullable=True, comment="冲突 vault 内容的 SHA-256 摘要")
     source_conflict_vault_id = Column(String(160), nullable=True, comment="旧路径冲突候选的 vault 稳定标识")
     source_conflict_file_id = Column(String(160), nullable=True, comment="旧路径冲突候选的文件稳定标识")
+    source_ref = Column(JSON, nullable=True, comment="来源证据快照")
     created_at = Column(DateTime, server_default=func.now(), comment="创建时间")
     updated_at = Column(DateTime, server_default=func.now(), onupdate=func.now(), comment="更新时间")
     sync_version = Column(Integer, nullable=False, server_default=text("1"), default=1, comment="离线同步版本")
