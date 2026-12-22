@@ -5,7 +5,8 @@
 ## 2026-12-22 今日页双主行动 CTA / 后台静默 LLM 超时（已修，已部署，APP_VERSION 仍 2.17.1）
 
 - 今日页顶部同时渲染 `CourseCard` 与独立「今日主行动」卡，出现两颗同级主 CTA。改为顶部只渲染一张主卡：有服务端 `primary_action` 时复用课程进度卡并展示其标题/说明/徽章，按钮文案与路由取服务端值；无课程/接口未就绪时保留原有课程卡或新建课程回退。验证：`tsc`、`eslint`、`TodayPage/CourseCard` 15 passed、`css:audit` 通过（`710b05e`）。
-- 生产 24h 日志出现概念结构增强与记忆语义整理 `TimeoutError`：后台调用硬超时 18s/15s/24s 偏紧，失败直接静默返回空。放宽为 45s/30s/60s，并仅对超时做 1 次有界重试；新增 `call_silent_chat_with_retry` 与告警日志（stage/attempt/timeout/elapsed），非超时异常不重试。验证：`test_silent_ai_resilience.py` 12 passed（`c51043c`）。相关旧测试 34 passed 后因本身耗时未在 200s 窗口内跑完，待统一回归。
+- 生产 24h 日志出现概念结构增强与记忆语义整理 `TimeoutError`：后台调用硬超时 18s/15s/24s 偏紧，失败直接静默返回空。放宽为 45s/30s/60s，并仅对超时做 1 次有界重试；新增 `call_silent_chat_with_retry` 与告警日志（stage/attempt/timeout/elapsed），非超时异常不重试。验证：`test_silent_ai_resilience.py` 12 passed（`c51043c`）。相关旧测试完整回归补齐：`test_proactive_metacognition_compaction_transfer.py` + `test_silent_pipeline_hardening.py` **59 passed（333s，0 failed）**。
+- 资料列表原只有结论文字，不能点开解析质检详情；新增 `ExtractionReportDialog`（`GET /api/materials/{id}/extraction-report`，结论中文映射/文字准确率/页面/字体/自动修正/建议动作/错字样例，加载、错误重试、空态，390px 可滚动）并在资料树行与根列表加入「查看解析质检」入口（`20ffa56`，合并 `9083e64`）。验证：新增对话框测试 5 passed、资料页入口测试通过，`src/features/materials` 全量 207 passed / 6 skipped，tsc、eslint、`css:audit` 通过。
 
 ## 2026-12-22 可溯源存量回填 / SQL 检索基线 / `/api/rag/health` 500（已修并部署）
 
