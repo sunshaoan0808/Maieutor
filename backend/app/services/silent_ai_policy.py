@@ -14,6 +14,7 @@ import asyncio
 import hashlib
 import inspect
 import json
+import logging
 import re
 from datetime import datetime, timedelta
 from typing import Any
@@ -26,6 +27,8 @@ from app.ai.structured import IncompleteResponse, InvalidCandidate, structured_t
 from app.models.agent import AgentJob
 from app.models.ai_settings import AIProviderSetting
 from app.utils.utc import to_db_utc
+
+logger = logging.getLogger(__name__)
 
 _SAFE_CODE_RE = re.compile(r"^[a-z][a-z0-9_]{1,63}$")
 
@@ -194,6 +197,63 @@ async def call_silent_chat(
     finally:
         if "max_tokens" not in kwargs and had_limit:
             provider.max_output_tokens = old_limit
+
+
+async def call_silent_chat_with_retry(
+    provider: Any,
+    messages: list[dict[str, Any]],
+    *,
+    system_prompt: str | None,
+    temperature: float | None = 0.1,
+    base_max_tokens: int = 1200,
+    reasoning_max_tokens: int = 2400,
+    timeout: float | None = 35.0,
+    max_attempts: int = 2,
+    stage: str = "silent_chat",
+) -> str:
+    """Invoke ``call_silent_chat`` with a single bounded retry on timeout.
+
+    Only retries on ``TimeoutError`` / ``asyncio.TimeoutError``. Other exceptions
+    are not retried. Each attempt logs a warning with stage, attempt number,
+    timeout value, and elapsed time. No sensitive data (prompt, API key) is logged.
+    """
+    import time
+    last_exc: Exception | None = None
+    for attempt in range(1, max_attempts + 1):
+        start = time.monotonic()
+        try:
+            return await call_silent_chat(
+                provider,
+                messages,
+                system_prompt=system_prompt,
+                temperature=temperature,
+                base_max_tokens=base_max_tokens,
+                reasoning_max_tokens=reasoning_max_tokens,
+                timeout=timeout,
+            )
+        except (TimeoutError, asyncio.TimeoutError) as exc:
+            elapsed = time.monotonic() - start
+            last_exc = exc
+            logger.warning(
+                "%s LLM call timeout (attempt %d/%d, timeout=%.1fs, elapsed=%.1fs)",
+                stage, attempt, max_attempts, timeout or 0.0, elapsed,
+            )
+            if attempt < max_attempts:
+                # Short backoff before retry
+                await asyncio.sleep(0.5)
+                continue
+            # Final attempt exhausted - re-raise to let caller handle
+            raise
+        except Exception as exc:
+            elapsed = time.monotonic() - start
+            logger.warning(
+                "%s LLM call failed (attempt %d/%d, timeout=%.1fs, elapsed=%.1fs): %s",
+                stage, attempt, max_attempts, timeout or 0.0, elapsed, type(exc).__name__,
+            )
+            # Non-timeout exceptions are not retried
+            raise
+    # Should not reach here, but for type checker
+    raise last_exc or RuntimeError("call_silent_chat_with_retry exhausted without result")
 
 
 async def get_active_ai_config_state(

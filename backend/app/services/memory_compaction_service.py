@@ -37,13 +37,13 @@ from app.models.outcome import OutcomeRetest
 from app.models.progress import OutputEvaluation
 from app.services.coach_preference_service import coach_preferences_to_dict, get_or_create_coach_preferences
 from app.services.memory_declaration_service import invalidate_derived_memory_profiles
-from app.services.silent_ai_policy import call_silent_chat
+from app.services.silent_ai_policy import call_silent_chat, call_silent_chat_with_retry
 from app.utils.mutation_lock import lock_user_mutation
 from app.utils.prompt_safety import wrap_untrusted_context
 from app.utils.utc import to_db_utc, to_utc_iso, utc_now_db
 
 logger = logging.getLogger(__name__)
-_LLM_COMPACTION_TIMEOUT_SECONDS = 24.0
+_LLM_COMPACTION_TIMEOUT_SECONDS = 60.0
 _MAX_LLM_MEMORIES = 50
 
 _INTERNAL_PREFIXES = ("__", "telemetry", "derived_", "system:", "coach:", "runtime:")
@@ -801,7 +801,7 @@ async def _propose_semantic_groups_with_llm(
     if release_db_during_llm and not db.new and not db.dirty and not db.deleted and not db.in_nested_transaction():
         await db.rollback()
     try:
-        raw = await call_silent_chat(
+        raw = await call_silent_chat_with_retry(
             active_provider,
             [{"role": "user", "content": user_msg}],
             system_prompt=system_prompt,
@@ -809,7 +809,11 @@ async def _propose_semantic_groups_with_llm(
             base_max_tokens=1600,
             reasoning_max_tokens=2400,
             timeout=_LLM_COMPACTION_TIMEOUT_SECONDS,
+            stage="memory_semantic_compaction",
         )
+    except (TimeoutError, asyncio.TimeoutError) as exc:
+        logger.warning("Semantic memory compaction LLM pass skipped after retries: %s", type(exc).__name__)
+        return []
     except Exception as exc:
         logger.warning("Semantic memory compaction LLM pass skipped: %s", type(exc).__name__)
         return []

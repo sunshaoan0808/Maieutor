@@ -29,14 +29,14 @@ from app.models.learner_model import UserConceptState
 from app.models.material import Chapter, Material
 from app.models.memory import UserMemory
 from app.models.note import Note
-from app.services.silent_ai_policy import call_silent_chat
+from app.services.silent_ai_policy import call_silent_chat, call_silent_chat_with_retry
 from app.utils.mutation_lock import lock_user_mutation
 from app.utils.prompt_safety import wrap_untrusted_context
 from app.utils.utc import to_db_utc, utc_now_db
 
 logger = logging.getLogger(__name__)
-_LLM_EXTRACT_TIMEOUT_SECONDS = 18.0
-_LLM_BRIDGE_TIMEOUT_SECONDS = 15.0
+_LLM_EXTRACT_TIMEOUT_SECONDS = 45.0
+_LLM_BRIDGE_TIMEOUT_SECONDS = 30.0
 _MAX_LLM_CONCEPTS_PER_RUN = 12
 _MAX_LLM_BRIDGE_PAIRS_PER_RUN = 3
 
@@ -129,8 +129,9 @@ async def _call_provider_chat(
     temperature: float = 0.1,
     max_tokens: int | None = None,
     timeout: float = 45.0,
+    stage: str = "silent_chat",
 ) -> str:
-    return await call_silent_chat(
+    return await call_silent_chat_with_retry(
         provider,
         messages,
         system_prompt=system_prompt,
@@ -138,6 +139,7 @@ async def _call_provider_chat(
         base_max_tokens=int(max_tokens) if max_tokens is not None else 1200,
         reasoning_max_tokens=2400,
         timeout=timeout,
+        stage=stage,
     )
 
 
@@ -178,7 +180,11 @@ async def _fetch_llm_concept_enrichments(
             temperature=0.1,
             max_tokens=1200,
             timeout=_LLM_EXTRACT_TIMEOUT_SECONDS,
+            stage="concept_structure_enrichment",
         )
+    except (TimeoutError, asyncio.TimeoutError) as exc:
+        logger.warning("Concept structure LLM enrichment skipped after retries: %s", type(exc).__name__)
+        return {}
     except Exception as exc:
         logger.warning("Concept structure LLM enrichment skipped: %s", type(exc).__name__)
         return {}
@@ -303,16 +309,18 @@ async def _verify_bridge_with_llm(
         max_chars=3000,
     )
     try:
-        raw = await asyncio.wait_for(
-            _call_provider_chat(
-                provider,
-                [{"role": "user", "content": user_msg}],
-                system_prompt=system_prompt,
-                temperature=0.1,
-                max_tokens=450,
-            ),
+        raw = await _call_provider_chat(
+            provider,
+            [{"role": "user", "content": user_msg}],
+            system_prompt=system_prompt,
+            temperature=0.1,
+            max_tokens=450,
             timeout=_LLM_BRIDGE_TIMEOUT_SECONDS,
+            stage="cross_domain_bridge_verify",
         )
+    except (TimeoutError, asyncio.TimeoutError) as exc:
+        logger.warning("Cross-domain bridge LLM verification skipped after retries: %s", type(exc).__name__)
+        return None
     except Exception as exc:
         logger.warning("Cross-domain bridge LLM verification skipped: %s", type(exc).__name__)
         return None
