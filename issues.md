@@ -2,10 +2,10 @@
 
 修 bug 流程：先写现象/病根/修法，修完贴验证证据再标已修。
 
-## 2026-12-22 试点阶段 4 交互五要素 / 统一 source_ref / PDF 段级原位图（已实现，未部署）
+## 2026-12-22 试点阶段 4 交互五要素 / 统一 source_ref / PDF 段级原位图（已实现，已部署 v2.17.0）
 
 - **阶段 4 五要素**：`solder-case` 验收新增 `case_elements`（真实工况/选型依据/量化输入/验证对照/失效风险 5 项全填、每项 2–2000 字），后端 422 校验并拼入评估文本、落 `assessment_meta.pilot_case`；前端 `EvalDialog` 五要素输入 + 草稿持久化 + 未填禁提交；非阶段 4 任务提交则 422。测试：后端 22 passed，前端 28 passed，tsc 0。
-- **统一 source_ref（后端部分）**：`notes` / `tasks` 加 `source_ref` JSON 列（迁移 `20261226_113`，单 head），`source_ref_service` 统一归一化快照（v/material_id/chapter_id/page/paragraph/quote/timestamp/card_id），Note/Task API 读写，`GET /api/analytics/source-ref-traceability` 输出 evaluations/notes/tasks/cards 的 total/with_ref/rate。JSON `null` 文本不计入 with_ref。前端离线笔记/任务回原文入口尚未接。
+- **统一 source_ref（后端部分）**：`notes` / `tasks` 加 `source_ref` JSON 列（迁移 `20261226_113`，单 head），`source_ref_service` 统一归一化快照（v/material_id/chapter_id/page/paragraph/quote/timestamp/card_id），Note/Task API 读写，`GET /api/analytics/source-ref-traceability` 输出 evaluations/notes/tasks/cards 的 total/with_ref/rate。JSON `null` 文本不计入 with_ref。前端笔记链路已接（离线库/同步适配/adoptServerNote 保留 `source_ref`，阅读器摘录与课时小结写入定位，笔记页编辑区显示「回到原文」；任务端回原文入口未接）。部署验证：生产迁移已到 `20261226_113`，`/api/app/version` 报 `2.17.0` 且 android/Windows 下载地址齐全，前端产物含「回到原文」懒加载块，后端 `/health` 200。
 - **PDF 段级原位**：见上条；`attach_pdf_figures` 单次打开 PDF（`asyncio.to_thread`）批量取锚后原地插引用，其余保持页末追加，幂等。
 
 ## 2026-12-22 `npm run css:audit` 因 4 个未定义 token 阻塞门禁（已修，已提交）
