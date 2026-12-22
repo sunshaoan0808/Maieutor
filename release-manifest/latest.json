@@ -4,6 +4,7 @@
   "release_page": "https://github.com/sunshaoan0808/Maieutor/releases/tag/v2.17.2",
   "published_at": "2026-12-23T01:09:26+08:00",
   "downloads": {
-    "windows": "https://github.com/sunshaoan0808/Maieutor/releases/download/v2.17.2/Maieutor-Setup-2.17.2.exe"
+    "windows": "https://github.com/sunshaoan0808/Maieutor/releases/download/v2.17.2/Maieutor-Setup-2.17.2.exe",
+    "android": "https://github.com/sunshaoan0808/Maieutor/releases/download/v2.17.2/Maieutor-Thin-2.17.2.apk"
   }
 }

@@ -2,6 +2,13 @@
 
 修 bug 流程：先写现象/病根/修法，修完贴验证证据再标已修。
 
+## 2026-12-22 v2.17.2 发版（已部署 + 已推 fork + 已建 Release）
+
+- **内容**：解析质检详情入口（`20ffa56`/合并 `9083e64`）、多资料 SQL 检索候选分配修正（`8393855`）、今日页单一主 CTA（`710b05e`）、后台静默 LLM 超时放宽至 45/30/60s 并仅超时重试一次（`c51043c`）。
+- **部署**：备份 `/root/backups/maieutor_pre_v2172_20261222T172131Z.sql.gz`（3,782,062 B）；`docker compose up -d --no-deps backend frontend` 切新镜像（`UP_EXIT=0`）；`/health=200`、首页 200、`/api/app/version` 报 `version=2.17.2 / version_code=21702`，容器内 `app.__version__=2.17.2`、`silent_ai_policy.py` 含 `call_silent_chat_with_retry`，前端 `assets/MaterialsPage-D3JYWulq.js` 含「查看解析质检」，`alembic_version` 仍 `20261226_114`（本版无新迁移）。
+- **发布**：推送 `fork/merge/upstream-a7f345c` 至 `5e5a16c`；推 tag `v2.17.2`；`gh release create` 发布说明 + `Maieutor-Thin-2.17.2.apk`（versionCode 217201 / versionName 2.17.2）；触发 `release-desktop.yml` 构建 Windows 安装包；manifest 补 `downloads.android` 直链。
+- **APK 说明**：本地 APK 体积 2,289,543 B（历次同体积不奇怪，逐字节判定看 `aapt2 dump badging` 版本号，已确认为 217201/2.17.2）。
+
 ## 2026-12-22 今日页双主行动 CTA / 后台静默 LLM 超时（已修，已部署，APP_VERSION 仍 2.17.1）
 
 - 今日页顶部同时渲染 `CourseCard` 与独立「今日主行动」卡，出现两颗同级主 CTA。改为顶部只渲染一张主卡：有服务端 `primary_action` 时复用课程进度卡并展示其标题/说明/徽章，按钮文案与路由取服务端值；无课程/接口未就绪时保留原有课程卡或新建课程回退。验证：`tsc`、`eslint`、`TodayPage/CourseCard` 15 passed、`css:audit` 通过（`710b05e`）。
