@@ -2,7 +2,7 @@
 
 修 bug 流程：先写现象/病根/修法，修完贴验证证据再标已修。
 
-## 2026-12-22 可溯源存量回填 / SQL 检索基线 / `/api/rag/health` 500（已修，待部署）
+## 2026-12-22 可溯源存量回填 / SQL 检索基线 / `/api/rag/health` 500（已修并部署）
 
 **1. 可溯源存量回填（已写生产库）**
 - 现象：`tasks` 22 条只有 6 条 `source_ref`，`notes` 0/6，`anki_cards` 0/10，`GET /api/analytics/source-ref-traceability` 显示大量历史数据不可回到原文。
@@ -16,11 +16,11 @@
 - 真实采样 2（生产 `/api/chat/send-sync`，user 2）：单选目标资料复测 3/3 均带原文页码且答到点（资料 5 的 Tg、资料 22 的加速因子/跌落边界）；同时勾选 5 本资料时 6 题只有 3 题带引用命中（FR4-Tg、PBGA 跌落、温循加速因子未召回目标书片段，模型明确说明未见原文，未编造）。多选多本时关键词召回会被单本通用片段稀释，记为后续优化点。
 - 结论：不重新引入 Chroma/向量化；保持 SQL-only，问题在跨资料候选分配而非必须向量化。
 
-**3. `/api/rag/health` 生产 500（已修，待部署）**
+**3. `/api/rag/health` 生产 500（已修并部署）**
 - 现象：带 user 2 token 请求 `GET /api/rag/health` 返回 `Internal Server Error`。
 - 病根（部署后复验修正）：user 2 的 `rag_settings.json` 开启了 embedding（并有 NVIDIA api_key），`_ensure_user_runtime()` 在 SQL-native 镜像里仍无条件创建 Chroma collection；镜像已按上游方案移除 chromadb，导致健康检查 `ModuleNotFoundError`。只按 `embedding_enabled=false` 跳过不够，因为生产该配置为 true。
 - 修法：SQL-native 运行时不再实例化任何 Chroma collection 或 embedding 模型（旧 settings 文件只保留不删，避免覆盖用户配置）；用户运行时状态固定返回 `backend: postgresql_sql`、`initialized=true` 与统一提示“已收敛为 PostgreSQL 原生全文/关键词检索（免外部向量库）”；路由补 `backend` 字段；`remove_material` 对 `collection=None` 安全返回。
-- 验证：`tests/test_rag_service_status.py` + `tests/test_source_ref_backfill_script.py` 15 passed；新增回归用例使用 `embedding_enabled=True + api_key` 并抛错桩，确保 SQL-native 用户运行时绝不调用 `_ensure_chroma_collection`。第一次部署后生产仍 500，日志显示生产配置 embedding 为 true；已改为完全跳过 Chroma 并重新部署复验。
+- 验证：`tests/test_rag_service_status.py` + `tests/test_source_ref_backfill_script.py` 15 passed；新增回归用例使用 `embedding_enabled=True + api_key` 并抛错桩，确保 SQL-native 用户运行时绝不调用 `_ensure_chroma_collection`。第一次部署后生产仍 500，日志显示生产配置 embedding 为 true；已改为完全跳过 Chroma（`94b4a4b`）并把健康态 `auto_vectorize` 同步为 `false`（`e9ec8e0`），第三次部署后生产复验 `https://maieutor.310808.xyz/api/rag/health` = 200，`backend=postgresql_sql, initialized=true, embedding_enabled=false, auto_vectorize=false, fallback_active=true`，提示为 SQL 原生检索；容器 healthy，`/api/analytics/source-ref-traceability` overall 仍 0.75。
 
 **4. 晨间笔记诊断纠偏重试**
 - 复核：`78f1b16` 已实现 `_diagnosis_retry_needed` 及其调用，已包含在 v2.17.0/v2.17.1，生产容器代码中确认存在（2 处引用），无需重复改。
