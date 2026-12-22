@@ -327,6 +327,21 @@
   margin-bottom: 1.25rem;
   border-bottom: 0.5px solid var(--mx-hairline);
 }
+.sourceLink {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  margin: 0 0 0.5rem;
+  color: var(--mx-evidence);
+  font-size: var(--mx-type-caption);
+  font-weight: 600;
+  line-height: 1.4;
+  text-decoration: none;
+}
+.sourceLink:hover {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
 .noteKicker {
   display: flex;
   flex-wrap: wrap;

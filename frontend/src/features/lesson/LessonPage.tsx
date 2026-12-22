@@ -925,6 +925,13 @@ function LessonView({ goalId, chapterId }: { goalId: number; chapterId: number }
         content,
         note_type: 'summary',
         chapter_id: chapter.id,
+        material_id: chapter.material_id ?? null,
+        source_ref: {
+          v: 1,
+          chapter_id: chapter.id,
+          material_id: chapter.material_id ?? undefined,
+          timestamp: new Date().toISOString(),
+        },
       })
       if (saved) {
         setNoteSaved(true)

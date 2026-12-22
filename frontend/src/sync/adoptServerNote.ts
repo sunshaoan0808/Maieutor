@@ -25,6 +25,7 @@ export async function adoptServerNote(
     folder_path: server.folder_path ?? null,
     material_id: server.material_id ?? null,
     chapter_id: server.chapter_id ?? null,
+    source_ref: server.source_ref == null ? null : JSON.stringify(server.source_ref),
     tags: JSON.stringify(server.tags ?? []),
     links: JSON.stringify(server.links ?? []),
     created_at: server.created_at ?? null,

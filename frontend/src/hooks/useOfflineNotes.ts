@@ -21,6 +21,7 @@ export interface OfflineNoteItem {
   folder_path: string | null
   material_id: number | null
   chapter_id: number | null
+  source_ref?: Record<string, unknown> | null
   tags: string[]
   links: Array<{ id?: number; link_type: string; link_id: number }>
   created_at: string | null
@@ -38,6 +39,7 @@ function toOfflineItem(local: LocalNote): OfflineNoteItem {
     folder_path: local.folder_path ?? null,
     material_id: local.material_id,
     chapter_id: local.chapter_id,
+    source_ref: safeParse<Record<string, unknown> | null>(local.source_ref, null),
     tags: safeParse(local.tags, []),
     links: safeParse(local.links, []),
     created_at: local.created_at,
@@ -87,6 +89,7 @@ export function useOfflineNotes(params?: { q?: string; tag?: string }) {
     folder_path?: string | null
     material_id?: number | null
     chapter_id?: number | null
+    source_ref?: Record<string, unknown> | null
     tags?: string[]
     links?: Array<{ link_type: string; link_id: number }>
   }): Promise<OfflineNoteItem> => {
@@ -106,6 +109,7 @@ export function useOfflineNotes(params?: { q?: string; tag?: string }) {
       folder_path: data.folder_path ?? null,
       material_id: data.material_id ?? null,
       chapter_id: data.chapter_id ?? null,
+      source_ref: data.source_ref == null ? null : JSON.stringify(data.source_ref),
       tags: JSON.stringify(data.tags ?? []),
       links: JSON.stringify(data.links ?? []),
       created_at: now,
@@ -126,6 +130,7 @@ export function useOfflineNotes(params?: { q?: string; tag?: string }) {
     if (data.folder_path !== undefined) updates.folder_path = data.folder_path
     if (data.material_id !== undefined) updates.material_id = data.material_id
     if (data.chapter_id !== undefined) updates.chapter_id = data.chapter_id
+    if (data.source_ref !== undefined) updates.source_ref = data.source_ref == null ? null : JSON.stringify(data.source_ref)
     if (data.tags !== undefined) updates.tags = JSON.stringify(data.tags)
     if (data.links !== undefined) updates.links = JSON.stringify(data.links)
 

@@ -25,6 +25,7 @@ export interface NoteItem {
   folder_path?: string | null
   material_id?: number | null
   chapter_id?: number | null
+  source_ref?: Record<string, unknown> | null
   tags?: string[]
   links: NoteLink[]
   created_at?: string | null
@@ -70,6 +71,7 @@ export async function createNote(data: {
   folder_path?: string | null
   material_id?: number | null
   chapter_id?: number | null
+  source_ref?: Record<string, unknown> | null
   tags?: string[]
   links?: NoteLink[]
 }): Promise<NoteItem | null> {

@@ -26,6 +26,7 @@ export interface LocalNote extends SyncMeta {
   folder_path?: string | null
   material_id: number | null
   chapter_id: number | null
+  source_ref?: string | null   // JSON-encoded object
   tags: string   // JSON-encoded string[]
   links: string  // JSON-encoded NoteLink[]
   created_at: string | null

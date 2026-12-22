@@ -1,5 +1,5 @@
 import { Suspense, lazy, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { useSearchParams } from 'react-router-dom'
+import { Link, useSearchParams } from 'react-router-dom'
 import { Columns2, FilePlus2, FolderPlus, FolderSync, Import, Search, X } from 'lucide-react'
 import { Button, Chip, Empty, IconButton, Input, Menu, Skeleton, toast } from '../../ui'
 import { tr } from '../../i18n'
@@ -618,6 +618,25 @@ export function NotesPage() {
                       </span>
                     )}
                   </div>
+                  {(() => {
+                    const sr = ed.active.source_ref ?? null
+                    const mid = Number(sr?.material_id ?? ed.active.material_id)
+                    if (!Number.isSafeInteger(mid) || mid <= 0) return null
+                    const cid = Number(sr?.chapter_id ?? ed.active.chapter_id)
+                    const page = Number(sr?.page)
+                    const q = new URLSearchParams({ id: String(mid) })
+                    if (Number.isSafeInteger(cid) && cid > 0) q.set('chapter', String(cid))
+                    const pageNote = Number.isSafeInteger(page) && page > 0 ? ` · 第 ${page} 页` : ''
+                    return (
+                      <Link
+                        className={s.sourceLink}
+                        to={`/materials?${q.toString()}`}
+                        title={`回到原文${pageNote}`}
+                      >
+                        回到原文{pageNote} ↗
+                      </Link>
+                    )
+                  })()}
                   <textarea
                     ref={titleAreaRef}
                     rows={1}

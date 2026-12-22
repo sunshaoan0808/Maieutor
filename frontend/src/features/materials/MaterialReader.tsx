@@ -1257,12 +1257,23 @@ export const MaterialReader = memo(function MaterialReader({
 
   const handleSelectionAddNote = async (excerpt: string) => {
     const snippetTitle = excerpt.length <= 28 ? excerpt : `${excerpt.slice(0, 28)}…`
+    const sourceChapterId = readingChapterId ?? (validLinkedChapter ? linkedChapterId : null)
+    const sourceRef = {
+      v: 1,
+      material_id: material.id,
+      ...(sourceChapterId ? { chapter_id: sourceChapterId } : {}),
+      ...(kind === 'pdf' && currentPdfPage > 0 ? { page: currentPdfPage } : {}),
+      quote: excerpt.slice(0, 500),
+      timestamp: new Date().toISOString(),
+    }
     try {
       await createNote({
         title: `${title} · ${snippetTitle}`.slice(0, 120),
         content: `> ${excerpt}\n\n来源：《${title}》`,
         note_type: 'reading',
         material_id: material.id,
+        chapter_id: sourceChapterId,
+        source_ref: sourceRef,
       })
       toast.success('已摘录到笔记', {
         actions: [{ label: '查看笔记', onClick: () => navigate('/notes') }],
