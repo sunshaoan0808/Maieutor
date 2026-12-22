@@ -37,6 +37,12 @@ class RAGServiceStatusTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(runtime["embed_model"])
         self.assertEqual(status["backend"], "postgresql_sql")
         self.assertFalse(status["embedding_enabled"])
+        self.assertFalse(status["auto_vectorize"])
+        self.assertTrue(status["initialized"])
+        self.assertEqual(
+            status["message"],
+            "已收敛为 PostgreSQL 原生全文/关键词检索（免外部向量库）",
+        )
 
     async def test_retrieval_status_is_user_scoped(self):
         rag = RAGService()
