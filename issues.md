@@ -6,7 +6,7 @@
 
 - **内容**：解析质检详情入口（`20ffa56`/合并 `9083e64`）、多资料 SQL 检索候选分配修正（`8393855`）、今日页单一主 CTA（`710b05e`）、后台静默 LLM 超时放宽至 45/30/60s 并仅超时重试一次（`c51043c`）。
 - **部署**：备份 `/root/backups/maieutor_pre_v2172_20261222T172131Z.sql.gz`（3,782,062 B）；`docker compose up -d --no-deps backend frontend` 切新镜像（`UP_EXIT=0`）；`/health=200`、首页 200、`/api/app/version` 报 `version=2.17.2 / version_code=21702`，容器内 `app.__version__=2.17.2`、`silent_ai_policy.py` 含 `call_silent_chat_with_retry`，前端 `assets/MaterialsPage-D3JYWulq.js` 含「查看解析质检」，`alembic_version` 仍 `20261226_114`（本版无新迁移）。
-- **发布**：推送 `fork/merge/upstream-a7f345c` 至 `5e5a16c`；推 tag `v2.17.2`；`gh release create` 发布说明 + `Maieutor-Thin-2.17.2.apk`（versionCode 217201 / versionName 2.17.2）；触发 `release-desktop.yml` 构建 Windows 安装包；manifest 补 `downloads.android` 直链。
+- **发布**：推送 `fork/merge/upstream-a7f345c` 至 `5e5a16c`；推 tag `v2.17.2`；`gh release create` 发布说明 + `Maieutor-Thin-2.17.2.apk`（versionCode 217201 / versionName 2.17.2）；`release-desktop.yml`（push 触发 run 51122040920）success，Release 已含 `Maieutor-Setup-2.17.2.exe` 260,699,993 B、`.blockmap`、`latest.yml`、`SHA256SUMS.txt` 与 APK；manifest 补 `downloads.android` 直链，`/api/app/version` 回报 `2.17.2 / 21702` 且下载地址指向 `Maieutor-Thin-2.17.2.apk`（HTTP 200）。
 - **APK 说明**：本地 APK 体积 2,289,543 B（历次同体积不奇怪，逐字节判定看 `aapt2 dump badging` 版本号，已确认为 217201/2.17.2）。
 
 ## 2026-12-22 今日页双主行动 CTA / 后台静默 LLM 超时（已修，已部署，APP_VERSION 仍 2.17.1）
