@@ -11,6 +11,7 @@ import { useMaterialUploadStore } from './materialUploadStore'
 const apiMocks = vi.hoisted(() => ({
   listMaterials: vi.fn(),
   getMaterial: vi.fn(),
+  getMaterialExtractionReport: vi.fn(),
   listMaterialChapters: vi.fn(),
   createMaterial: vi.fn(),
   updateMaterial: vi.fn(),
@@ -24,6 +25,7 @@ vi.mock('../../services/materialApi', async original => ({
   ...(await original<object>()),
   listMaterials: apiMocks.listMaterials,
   getMaterial: apiMocks.getMaterial,
+  getMaterialExtractionReport: apiMocks.getMaterialExtractionReport,
   listMaterialChapters: apiMocks.listMaterialChapters,
   createMaterial: apiMocks.createMaterial,
   updateMaterial: apiMocks.updateMaterial,
@@ -111,6 +113,7 @@ beforeEach(() => {
   useMaterialUploadStore.getState().reset()
   apiMocks.listMaterials.mockReset().mockResolvedValue([])
   apiMocks.getMaterial.mockReset()
+  apiMocks.getMaterialExtractionReport.mockReset()
   apiMocks.listMaterialChapters.mockReset().mockResolvedValue([])
   apiMocks.createMaterial.mockReset()
   apiMocks.updateMaterial.mockReset()
@@ -210,5 +213,31 @@ describe('MaterialsPage Obsidian-style tree and markdown workflow', () => {
       }),
     )
     expect(await waitForSelector('[data-testid="md-editor"]')).not.toBeNull()
+  })
+
+  it('opens the extraction report dialog from a material row', async () => {
+    const item = {
+      ...makeMaterial(1, '质检资料'),
+      extraction_report: { verdict: 'needs_review', actions: ['人工核对'] },
+    } as MaterialItem
+    apiMocks.getMaterialExtractionReport.mockResolvedValue({
+      available: true,
+      report: { verdict: 'needs_review', actions: ['人工核对'] },
+      title: '质检资料',
+      page_count: 1,
+      content_status: 'extracted',
+    })
+
+    await renderPage([item])
+    const button = host.querySelector('button[aria-label*="解析质检报告"]') as HTMLButtonElement | null
+    expect(button).toBeTruthy()
+    await act(async () => {
+      button!.click()
+      await new Promise(r => setTimeout(r, 80))
+    })
+
+    const dialog = document.querySelector('[data-testid="extraction-report-dialog"]')
+    expect(dialog?.textContent).toContain('解析需复核')
+    expect(dialog?.textContent).toContain('人工核对')
   })
 })

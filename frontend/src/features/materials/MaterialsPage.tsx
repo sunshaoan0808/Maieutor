@@ -24,6 +24,7 @@ import {
   sortMaterials,
   splitHighlight,
 } from './materialModel'
+import { ExtractionReportDialog } from './ExtractionReportDialog'
 import {
   FOLDER_SEP,
   buildMaterialTree,
@@ -104,6 +105,7 @@ export function MaterialsPage() {
   const [draggingMaterialId, setDraggingMaterialId] = useState<number | null>(null)
   const [dropFolderPath, setDropFolderPath] = useState<string | null>(null)
   const [urlImporting, setUrlImporting] = useState(false)
+  const [qcReportOpen, setQcReportOpen] = useState<{ id: number; title: string } | null>(null)
 
   const saveCustomFolders = (next: string[]) => {
     const unique = Array.from(new Set(next.map(normalizeFolderPath).filter(Boolean)))
@@ -755,6 +757,9 @@ export function MaterialsPage() {
                       setRenameMaterialName(displayTitle(parseMaterialPath(m.title).name))
                     }}
                     onDeleteMaterial={setDeletingMaterial}
+                    onOpenQcReport={m => {
+                      setQcReportOpen({ id: m.id, title: displayTitle(parseMaterialPath(m.title).name) })
+                    }}
                     onDragStartMaterial={setDraggingMaterialId}
                     onDragEndMaterial={() => {
                       setDraggingMaterialId(null)
@@ -798,6 +803,7 @@ export function MaterialsPage() {
                       setMoveCustomFolder('')
                     }}
                     onDelete={() => setDeletingMaterial(m)}
+                    onOpenQcReport={() => setQcReportOpen({ id: m.id, title: displayTitle(parseMaterialPath(m.title).name) })}
                     onDragStart={e => {
                       if (bulkMode) return
                       setDraggingMaterialId(m.id)
@@ -850,6 +856,17 @@ export function MaterialsPage() {
                   />
                   {!bulkMode && (
                     <span className={s.treeRowActions}>
+                      {m.extraction_report && (
+                        <button
+                          type="button"
+                          className={s.treeRowActionBtn}
+                          aria-label={`查看「${displayTitle(m.title)}」的解析质检报告`}
+                          title="查看解析质检"
+                          onClick={() => setQcReportOpen({ id: m.id, title: displayTitle(m.title) })}
+                        >
+                          <FileSearch />
+                        </button>
+                      )}
                       <Menu
                         side="right"
                         align="start"
@@ -1375,6 +1392,17 @@ export function MaterialsPage() {
           </Field>
         </div>
       </Dialog>
+
+      {qcReportOpen && (
+        <ExtractionReportDialog
+          materialId={qcReportOpen.id}
+          materialTitle={qcReportOpen.title}
+          open
+          onOpenChange={open => {
+            if (!open) setQcReportOpen(null)
+          }}
+        />
+      )}
     </div>
   )
 }
@@ -1530,6 +1558,7 @@ function MaterialTreeBranch({
   onMoveMaterial,
   onRenameMaterial,
   onDeleteMaterial,
+  onOpenQcReport,
   onDragStartMaterial,
   onDragEndMaterial,
   onDragOverFolder,
@@ -1557,6 +1586,7 @@ function MaterialTreeBranch({
   onMoveMaterial: (m: MaterialItem) => void
   onRenameMaterial: (m: MaterialItem) => void
   onDeleteMaterial: (m: MaterialItem) => void
+  onOpenQcReport: (m: MaterialItem) => void
   onDragStartMaterial: (id: number) => void
   onDragEndMaterial: () => void
   onDragOverFolder: (e: DragEvent, folderPath: string) => void
@@ -1698,6 +1728,7 @@ function MaterialTreeBranch({
               onMoveMaterial={onMoveMaterial}
               onRenameMaterial={onRenameMaterial}
               onDeleteMaterial={onDeleteMaterial}
+              onOpenQcReport={onOpenQcReport}
               onDragStartMaterial={onDragStartMaterial}
               onDragEndMaterial={onDragEndMaterial}
               onDragOverFolder={onDragOverFolder}
@@ -1727,6 +1758,7 @@ function MaterialTreeBranch({
                 e.dataTransfer.setData('text/plain', String(m.id))
               }}
               onDragEnd={onDragEndMaterial}
+              onOpenQcReport={() => onOpenQcReport(m)}
             />
           ))}
           {node.children.length === 0 && node.files.length === 0 && (
@@ -1753,6 +1785,7 @@ function TreeFileRow({
   onDelete,
   onDragStart,
   onDragEnd,
+  onOpenQcReport,
 }: {
   material: MaterialItem
   semantic: boolean
@@ -1768,11 +1801,13 @@ function TreeFileRow({
   onDelete: () => void
   onDragStart: (e: DragEvent<HTMLLIElement>) => void
   onDragEnd: () => void
+  onOpenQcReport: () => void
 }) {
   const kind = kindOf(material)
   const ready = readinessOf(material, semantic)
   const fileName = displayTitle(parseMaterialPath(material.title).name)
   const extBadge = kind === 'md' ? '' : KIND_META[kind].short
+  const hasReport = !!material.extraction_report
   return (
     <li
       className={s.treeFileRow}
@@ -1809,6 +1844,17 @@ function TreeFileRow({
       </button>
       {!bulkMode && (
         <span className={s.treeRowActions}>
+          {hasReport && (
+            <button
+              type="button"
+              className={s.treeRowActionBtn}
+              aria-label={`查看「${fileName}」的解析质检报告`}
+              title="查看解析质检"
+              onClick={onOpenQcReport}
+            >
+              <FileSearch />
+            </button>
+          )}
           <Menu
             side="right"
             align="start"
@@ -2007,3 +2053,4 @@ function ContentResults({
     </ul>
   )
 }
+
