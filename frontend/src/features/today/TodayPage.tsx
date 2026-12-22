@@ -255,47 +255,28 @@ export function TodayPage() {
     )
   }
 
-  return (
-    <div ref={pageRef} className={s.page}>
-      <TopHeader data={data} activeDays={activeDaysCount} />
-      <TodayDataNotices data={data} />
-
-      <div className={s.bentoGrid} data-reveal>
-        <div className={s.colMain}>
-          {!data.courses?.isError && (
-            data.courses?.isLoading ? (
-              <Skeleton height={172} radius={18} />
-            ) : primaryCourse ? (
-              <CourseCard
-                course={primaryCourse}
-                nextAction={nextAction}
-                onContinue={() => navigate(nextAction?.target || courseEntryPath(primaryCourse))}
-              />
-            ) : (
-              <section className={s.bentoCard} aria-label={tr('主课程')}>
-                <div className={s.cardHead}>
-                  <div className={s.cardTitleWrap}>
-                    <Target size={16} aria-hidden />
-                    <h2 className={s.cardTitle}>{tr('还没有课程')}</h2>
-                  </div>
-                </div>
-                <p className={s.helloSub}>{tr('建第一门课，从一本资料开始。')}</p>
-                <Button
-                  size="sm"
-                  variant="editorial"
-                  iconRight={<ArrowRight size={12} />}
-                  onClick={() => navigate(nextAction?.target || '/materials')}
-                >
-                  {tr('去资料库建第一门课')}
-                </Button>
-              </section>
-            )
-          )}
-        </div>
-      </div>
-
-      {/* Server-side primary action card */}
-      {data.secondaryReady && primaryAction && (
+  // Render the primary card at the top - either CourseCard with primaryAction or standalone primary action card
+  const renderPrimaryCard = () => {
+    if (data.courses?.isError) return null
+    
+    if (data.courses?.isLoading) {
+      return <Skeleton height={172} radius={18} />
+    }
+    
+    if (primaryCourse) {
+      return (
+        <CourseCard
+          course={primaryCourse}
+          nextAction={nextAction}
+          onContinue={() => navigate(nextAction?.target || courseEntryPath(primaryCourse))}
+          primaryAction={primaryAction}
+        />
+      )
+    }
+    
+    if (primaryAction) {
+      // No course but server has primary action - render primary action card
+      return (
         <section className={s.bentoCard} aria-label={tr('今日主行动')}>
           <div className={s.cardHead}>
             <div className={s.cardTitleWrap}>
@@ -326,7 +307,41 @@ export function TodayPage() {
             </div>
           </div>
         </section>
-      )}
+      )
+    }
+    
+    // No course and no primary action
+    return (
+      <section className={s.bentoCard} aria-label={tr('主课程')}>
+        <div className={s.cardHead}>
+          <div className={s.cardTitleWrap}>
+            <Target size={16} aria-hidden />
+            <h2 className={s.cardTitle}>{tr('还没有课程')}</h2>
+          </div>
+        </div>
+        <p className={s.helloSub}>{tr('建第一门课，从一本资料开始。')}</p>
+        <Button
+          size="sm"
+          variant="editorial"
+          iconRight={<ArrowRight size={12} />}
+          onClick={() => navigate(nextAction?.target || '/materials')}
+        >
+          {tr('去资料库建第一门课')}
+        </Button>
+      </section>
+    )
+  }
+
+  return (
+    <div ref={pageRef} className={s.page}>
+      <TopHeader data={data} activeDays={activeDaysCount} />
+      <TodayDataNotices data={data} />
+
+      <div className={s.bentoGrid} data-reveal>
+        <div className={s.colMain}>
+          {renderPrimaryCard()}
+        </div>
+      </div>
 
       <Suspense fallback={null}>
         <NoteMorningProbeCard />
@@ -340,8 +355,7 @@ export function TodayPage() {
         <div className={s.focusMoreBody}>
           <div className={s.bentoGrid}>
             <div className={s.colMain}>
-
-          {challengeChapter && (
+              {challengeChapter && (
             <ChallengeEntryCard
               chapterId={challengeChapter.id}
               chapterTitle={challengeChapter.title}
@@ -383,6 +397,7 @@ export function TodayPage() {
             </div>
           )}
         </div>
+        </div>
 
         <div className={s.colSide}>
           {data.secondaryReady ? (
@@ -416,7 +431,6 @@ export function TodayPage() {
           className={s.handoffStrip}
         />
       </div>
-        </div>
       </details>
     </div>
   )

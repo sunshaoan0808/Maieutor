@@ -24,6 +24,7 @@ const mocks = vi.hoisted(() => ({
   listProjects: vi.fn(),
   getLearningRoadmap: vi.fn(),
   getReviewSummary: vi.fn(),
+  getTodayPrimaryAction: vi.fn(),
   useTodayData: vi.fn(),
   askAbout: vi.fn(),
 }))
@@ -72,6 +73,10 @@ vi.mock('../../services/conversationApi', () => ({
 
 vi.mock('../../services/learningRoadmapApi', () => ({
   getLearningRoadmap: mocks.getLearningRoadmap,
+}))
+
+vi.mock('../../services/todayApi', () => ({
+  getTodayPrimaryAction: mocks.getTodayPrimaryAction,
 }))
 
 vi.mock('./useTodayData', () => ({
@@ -227,6 +232,18 @@ beforeEach(() => {
       { kind: 'wrong', id: 2, title: 'Wrong 1', due_at: '2026-11-29T10:00:00Z' },
       { kind: 'task', id: 3, title: 'Task 1', due_at: '2026-11-29T10:00:00Z' },
     ],
+  })
+  mocks.getTodayPrimaryAction.mockResolvedValue({
+    primary_action: {
+      kind: 'continue_chapter',
+      badge: '今日重点',
+      title: '继续学习第 3 章 索引',
+      handoff: '上次学到 B+ 树页分裂，今天继续',
+      cta: '继续学习',
+      route: '/lesson/1/11',
+      estimated_minutes: 25,
+    },
+    counts: { due_retests: 0, due_reviews: 5, due_anki: 3, total_due: 8 },
   })
   mocks.useTodayData.mockReturnValue(buildTodayData())
 })
@@ -604,5 +621,114 @@ describe('TodayPage redesigned cockpit', () => {
       .find(node => node.textContent?.includes('复盘 ·'))
     expect(chip).toBeUndefined()
     expect(mocks.askAbout).not.toHaveBeenCalled()
+  })
+
+  it('renders only one primary CTA when course and primary_action both exist', async () => {
+    await act(async () => {
+      root.render(
+        <MemoryRouter>
+          <QueryClientProvider client={qc}>
+            <TooltipProvider>
+              <TodayPage />
+            </TooltipProvider>
+          </QueryClientProvider>
+        </MemoryRouter>,
+      )
+    })
+    await settle()
+
+    // Should have exactly one primary CTA button with server-side CTA text
+    // Filter out editorial variant buttons by checking className
+    const primaryButtons = [...host.querySelectorAll('button')].filter(btn =>
+      btn.textContent?.includes('继续学习') && !btn.className.includes('editorial')
+    )
+    // The primary CTA should use the server-side CTA text '继续学习' not the course CTA
+    expect(primaryButtons.length).toBe(1)
+
+    // Should not have a separate '今日主行动' heading (the second card is removed)
+    const headings = host.querySelectorAll('h2')
+    const primaryActionHeadings = [...headings].filter(h => h.textContent?.includes('今日主行动'))
+    expect(primaryActionHeadings.length).toBe(0) // No separate heading for primary action
+
+    // Course card should still show course title
+    expect(host.textContent).toContain('数据库内核')
+  })
+
+  it('falls back to course CTA when primary_action is not available', async () => {
+    // First render with primary_action to test that path works
+    await act(async () => {
+      root.render(
+        <MemoryRouter>
+          <QueryClientProvider client={qc}>
+            <TooltipProvider>
+              <TodayPage />
+            </TooltipProvider>
+          </QueryClientProvider>
+        </MemoryRouter>,
+      )
+    })
+    await settle()
+
+    // Should show server CTA
+    expect(host.textContent).toContain('继续学习')
+
+    // Now test without primary_action - clear query cache and mock null
+    qc.removeQueries({ queryKey: ['today', 'primary-action', 1] })
+    mocks.getTodayPrimaryAction.mockResolvedValue({ primary_action: null as any, counts: { due_retests: 0, due_reviews: 0, due_anki: 0, total_due: 0 } })
+
+    await act(async () => {
+      root.render(
+        <MemoryRouter>
+          <QueryClientProvider client={qc}>
+            <TooltipProvider>
+              <TodayPage />
+            </TooltipProvider>
+          </QueryClientProvider>
+        </MemoryRouter>,
+      )
+    })
+    await settle()
+
+    // Should render course card with local nextAction CTA
+    expect(host.textContent).toContain('数据库内核')
+    expect(host.textContent).toContain('继续学 · 25 分钟')
+  })
+
+  it('shows primary action card when no course but primary_action exists', async () => {
+    const data = buildTodayData()
+    data.courses = { data: { courses: [], primary_goal_id: 1 }, isLoading: false, isError: false }
+    mocks.useTodayData.mockReturnValue(data)
+    mocks.getTodayPrimaryAction.mockResolvedValue({
+      primary_action: {
+        kind: 'first_material',
+        badge: '今日重点',
+        title: '继续学习第 3 章 索引',
+        handoff: '上次学到 B+ 树页分裂，今天继续',
+        cta: '继续学习',
+        route: '/lesson/1/11',
+        estimated_minutes: 25,
+      },
+      counts: { due_retests: 0, due_reviews: 5, due_anki: 3, total_due: 8 },
+    } as any)
+
+    await act(async () => {
+      root.render(
+        <MemoryRouter>
+          <QueryClientProvider client={qc}>
+            <TooltipProvider>
+              <TodayPage />
+            </TooltipProvider>
+          </QueryClientProvider>
+        </MemoryRouter>,
+      )
+    })
+    await settle()
+
+    // Should show primary action card with server values
+    expect(host.textContent).toContain('今日主行动')
+    expect(host.textContent).toContain('继续学习第 3 章 索引')
+    expect(host.textContent).toContain('继续学习')
+    // Should not show '还没有课程' empty state
+    expect(host.textContent).not.toContain('还没有课程')
   })
 })

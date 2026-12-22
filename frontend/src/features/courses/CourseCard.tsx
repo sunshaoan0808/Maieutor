@@ -1,14 +1,16 @@
 import { ArrowRight } from 'lucide-react'
-import { Link } from 'react-router-dom'
+import { Link, useNavigate } from 'react-router-dom'
 import { Button } from '../../ui'
 import { tr, trf } from '../../i18n'
 import type { CourseItem, NextAction } from '../../services/courseApi'
+import type { TodayPrimaryAction } from '../../services/todayApi'
 import s from '../today/today.module.css'
 
 export interface CourseCardProps {
   course: CourseItem
   nextAction?: NextAction | null
   onContinue: () => void
+  primaryAction?: TodayPrimaryAction | null
 }
 
 /** A course always opens its next lesson when one exists, otherwise the source material. */
@@ -17,19 +19,18 @@ export function courseEntryPath(course: Pick<CourseItem, 'goal_id' | 'material_i
   return course.material_id ? `/materials/${course.material_id}` : '/materials'
 }
 
-export function CourseCard({ course, nextAction, onContinue }: CourseCardProps) {
+export function CourseCard({ course, nextAction, onContinue, primaryAction }: CourseCardProps) {
   const { done, total, percent } = course.progress
   const chapter = course.current_chapter ?? course.next_chapter
   const minutes = course.next_chapter?.est_minutes ?? 25
   const actionKind = nextAction?.kind ?? 'lesson'
   const isLessonAction = actionKind === 'lesson'
-  // 章标题放进正文行，按钮只留动作 + 时长：一整串塞进按钮在窄屏会撑破卡片。
-  const lessonCta = chapter
-    ? course.current_chapter
-      ? trf('继续学 · {0} 分钟', [minutes])
-      : trf('开始学习 · {0} 分钟', [minutes])
-    : tr('开始学习')
-  const actionCta =
+  const navigate = useNavigate()
+  
+  // 当有服务端主行动时，使用主行动的 CTA 和路由
+  const hasPrimaryAction = Boolean(primaryAction)
+  const pa = primaryAction // narrowed reference
+  const cta = hasPrimaryAction ? pa!.cta : (
     actionKind === 'task'
       ? tr('开始这一项')
       : actionKind === 'review'
@@ -38,8 +39,13 @@ export function CourseCard({ course, nextAction, onContinue }: CourseCardProps) 
           ? tr('找教练复盘')
           : actionKind === 'create_course'
             ? tr('建第一门课')
-            : lessonCta
-  const cta = actionCta
+            : chapter
+              ? course.current_chapter
+                ? trf('继续学 · {0} 分钟', [minutes])
+                : trf('开始学习 · {0} 分钟', [minutes])
+              : tr('开始学习')
+  )
+  const onPrimaryActionClick = hasPrimaryAction ? () => navigate(pa!.route) : onContinue
 
   return (
     <section className={s.bentoCard} aria-label={tr('主课程')}>
@@ -73,7 +79,13 @@ export function CourseCard({ course, nextAction, onContinue }: CourseCardProps) 
         <div className={s.projFill} style={{ width: `${percent}%` }} />
       </div>
 
-      {nextAction && !isLessonAction ? (
+      {hasPrimaryAction ? (
+        <>
+          <span className={s.nextStepBadge}>{pa!.badge || tr('下一步')}</span>
+          <p className={s.nextChapter}>{pa!.title}</p>
+          <p className={s.nextActionSub}>{pa!.handoff}</p>
+        </>
+      ) : nextAction && !isLessonAction ? (
         <>
           <span className={s.nextStepBadge}>{tr('下一步')}</span>
           <p className={s.nextChapter}>{nextAction.title}</p>
@@ -88,11 +100,11 @@ export function CourseCard({ course, nextAction, onContinue }: CourseCardProps) 
         )
       )}
 
-      <div style={{ marginTop: chapter || nextAction ? '0.625rem' : '0.875rem' }}>
+      <div style={{ marginTop: chapter || nextAction || hasPrimaryAction ? '0.625rem' : '0.875rem' }}>
         <Button
           variant="primary"
           iconRight={<ArrowRight size={14} />}
-          onClick={onContinue}
+          onClick={onPrimaryActionClick}
           data-next-action={nextAction?.kind}
         >
           {cta}
