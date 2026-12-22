@@ -2,6 +2,12 @@
 
 修 bug 流程：先写现象/病根/修法，修完贴验证证据再标已修。
 
+## 2026-12-22 试点阶段 4 交互五要素 / 统一 source_ref / PDF 段级原位图（已实现，未部署）
+
+- **阶段 4 五要素**：`solder-case` 验收新增 `case_elements`（真实工况/选型依据/量化输入/验证对照/失效风险 5 项全填、每项 2–2000 字），后端 422 校验并拼入评估文本、落 `assessment_meta.pilot_case`；前端 `EvalDialog` 五要素输入 + 草稿持久化 + 未填禁提交；非阶段 4 任务提交则 422。测试：后端 22 passed，前端 28 passed，tsc 0。
+- **统一 source_ref（后端部分）**：`notes` / `tasks` 加 `source_ref` JSON 列（迁移 `20261226_113`，单 head），`source_ref_service` 统一归一化快照（v/material_id/chapter_id/page/paragraph/quote/timestamp/card_id），Note/Task API 读写，`GET /api/analytics/source-ref-traceability` 输出 evaluations/notes/tasks/cards 的 total/with_ref/rate。JSON `null` 文本不计入 with_ref。前端离线笔记/任务回原文入口尚未接。
+- **PDF 段级原位**：见上条；`attach_pdf_figures` 单次打开 PDF（`asyncio.to_thread`）批量取锚后原地插引用，其余保持页末追加，幂等。
+
 ## 2026-12-22 `npm run css:audit` 因 4 个未定义 token 阻塞门禁（已修，已提交）
 
 **现象**
@@ -454,7 +460,7 @@
 - RAG 重建：M9 切片 492 → **499**，`/api/rag/health` `total_chunks=768`、`fallback_active=false`
 - 首屏只渲染首个 60k 字符块（112 张图），点「继续显示」逐块展开，不卡
 
-**仍未做**：段级原位（图插到具体段落之后而非页末，需要 PyMuPDF 的 `get_image_rects()`）；扫描件无文字层仍 `failed`；表格/公式会按纯文本切碎。
+**当时仍未做（后续状态）**：段级原位 → 2026-12-22 已实现保守锚定（`backend/app/services/pdf_figure_placement.py`：pypdfium2 找图片上方最近文本行作锚 → 匹配所在段落并插在其后；整页大图/锚点对不上/匹配不唯一一律回退页末；实测前 81 页 194 图锚定 168 张、耗时 0.8s）；扫描件无文字层 OCR 12-12 已落地；表格/公式 12-16 已修。
 
 ## 2026-12-10 「PDF 错字到底该怎么通用地搞」（体检 + 分流已加）
 
