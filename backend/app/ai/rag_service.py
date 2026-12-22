@@ -611,7 +611,10 @@ class RAGService:
         cname = self._user_collection_name(uid)
         embedding_dimension = None
         backup_collection = None
-        if emrank_cfg is not None:
+        # SQL-native mode never imports ChromaDB.  Creating a collection here
+        # used to make /api/rag/health fail whenever a per-user settings file
+        # existed, even though keyword retrieval stayed available.
+        if cfg["embedding_enabled"] and emrank_cfg is not None:
             backup_collection = await asyncio.to_thread(
                 self._ensure_chroma_collection,
                 emrank_cfg["collection_name"],
@@ -619,7 +622,7 @@ class RAGService:
             )
 
         def _build():
-            col = self._ensure_chroma_collection(cname)
+            col = self._ensure_chroma_collection(cname) if cfg["embedding_enabled"] else None
             embed = (
                 create_embedding_model(
                     api_key=cfg["api_key"],
@@ -646,7 +649,7 @@ class RAGService:
                     api_key=emrank_cfg["api_key"],
                     base_url=emrank_cfg["base_url"],
                     model=emrank_cfg["model"],
-                ) if emrank_cfg else None
+                ) if cfg["embedding_enabled"] and emrank_cfg else None
             ),
             "backup_collection": backup_collection,
             "backup_collection_name": emrank_cfg["collection_name"] if emrank_cfg else None,
@@ -1156,6 +1159,8 @@ class RAGService:
             if not self._initialized:
                 return
             collection = self._collection
+        if collection is None:
+            return
 
         def _remove():
             filters = [{"material_id": str(material_id)}]
@@ -1406,7 +1411,8 @@ class RAGService:
             incompatible = bool(user_rt.get("vector_incompatible"))
             return {
                 "enabled": settings.RAG_ENABLED,
-                "initialized": initialized or bool(user_rt.get("initialized")),
+                "initialized": True if not embed_ok else initialized,
+                "backend": "postgresql_sql",
                 "total_chunks": total,
                 "embedding_model": user_rt.get("model") or settings.RAG_EMBEDDING_MODEL,
                 "chunk_size": user_rt.get("chunk_size", settings.RAG_CHUNK_SIZE),
@@ -1426,7 +1432,7 @@ class RAGService:
                     or incompatible
                 ),
                 "message": (
-                    "未配置 embedding API Key，将使用普通资料上下文 fallback"
+                    "已收敛为 PostgreSQL 原生全文/关键词检索（免外部向量库）"
                     if not embed_ok
                     else VECTOR_INCOMPATIBLE_MESSAGE if incompatible
                     else "RAG 服务运行正常" if not last_err

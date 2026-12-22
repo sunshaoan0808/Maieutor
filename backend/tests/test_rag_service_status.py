@@ -10,6 +10,34 @@ from app.ai.rag_service import OpenAICompatibleEmbedding, RAGService, load_rag_s
 
 
 class RAGServiceStatusTests(unittest.IsolatedAsyncioTestCase):
+    async def test_sql_native_user_runtime_never_touches_chroma_collection(self):
+        rag = RAGService()
+        cfg = {
+            "embedding_enabled": False, "api_key": "", "base_url": "",
+            "model": "bge-m3", "chunk_size": 512, "chunk_overlap": 64,
+            "auto_vectorize": False, "top_k": 8, "similarity_threshold": 0.3,
+        }
+        with tempfile.TemporaryDirectory() as tmpdir:
+            path = Path(tmpdir) / "rag_settings.json"
+            path.write_text("{}", encoding="utf-8")
+            with (
+                patch("app.ai.rag_service._get_rag_settings_path", return_value=path),
+                patch.object(rag, "_resolve_config", return_value=cfg),
+                patch.object(rag, "get_emrank_backup_config", return_value=None),
+                patch.object(
+                    rag, "_ensure_chroma_collection",
+                    side_effect=RuntimeError("chromadb is intentionally absent"),
+                ),
+            ):
+                runtime = await rag._ensure_user_runtime(42)
+                status = await rag.get_status(user_id=42)
+
+        self.assertIsNotNone(runtime)
+        self.assertIsNone(runtime["collection"])
+        self.assertIsNone(runtime["embed_model"])
+        self.assertEqual(status["backend"], "postgresql_sql")
+        self.assertFalse(status["embedding_enabled"])
+
     async def test_retrieval_status_is_user_scoped(self):
         rag = RAGService()
         await rag.retrieve("hello", user_id=1)

@@ -339,6 +339,7 @@ async def rag_health(
     return {
         "enabled": status.get("enabled", True),
         "initialized": status.get("initialized", True),
+        "backend": status.get("backend", "postgresql_sql"),
         "total_chunks": status.get("total_chunks", 0),
         "embedding_model": status.get("embedding_model", ""),
         "chunk_size": status.get("chunk_size", 0),

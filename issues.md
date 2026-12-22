@@ -2,6 +2,29 @@
 
 修 bug 流程：先写现象/病根/修法，修完贴验证证据再标已修。
 
+## 2026-12-22 可溯源存量回填 / SQL 检索基线 / `/api/rag/health` 500（已修，待部署）
+
+**1. 可溯源存量回填（已写生产库）**
+- 现象：`tasks` 22 条只有 6 条 `source_ref`，`notes` 0/6，`anki_cards` 0/10，`GET /api/analytics/source-ref-traceability` 显示大量历史数据不可回到原文。
+- 修法：新增 `backend/scripts/backfill_source_ref_remaining.py`（默认 dry-run，`--apply` 才写），仅用行上已有证据回填：任务按标题里明确写出的“第N章”匹配同资料顶层章节（`order_index < 1000`，重复章号不猜），找不到章节但资料明确的只写 `material_id`；笔记用已有 `material_id`；卡片用已有 `chapter_id` 反查资料。
+- 证据：备份 `/root/Maieutor-backup/pre-source-ref-backfill-20261222-134224.sql.gz`（3.7M）；dry-run 与 apply 一致（prepared=23，skipped=9）；回填后 `tasks 22/22`、`notes 5/6`、`anki_cards 2/10`；用户 6 的 2 条笔记也补上；故意留空 `note 8`（无 material/chapter）与旧 lesson 卡片 1–8（无资料/章节证据），不伪造。用户 2 的 `/api/analytics/source-ref-traceability` 返回 `tasks 22/22, notes 3/4, cards 2/10, overall 27/36 (75%)`。
+- 测试：`tests/test_source_ref_backfill_script.py` 3 passed。
+
+**2. SQL 关键词检索真实基线（不改开关，明确只走 SQL）**
+- 现状确认：当前 `create_material_retrieval_backend()` 只返回 `KeywordMaterialRetrievalBackend`，仓库 SQL-native 模式已无 ChromaDB 依赖；`retrieval_projections` 的 7 条 `degraded` 是“自动向量化关闭、SQL 关键词可用”的预期状态，不是故障，未改状态含义。
+- 真实采样 1（只查检索）：15 个教材问题（覆盖资料 5/7/9/11/22），top5 能覆盖预期答案要点 30/44 组（68%），top1 命中目标资料 10/15。
+- 真实采样 2（生产 `/api/chat/send-sync`，user 2）：单选目标资料复测 3/3 均带原文页码且答到点（资料 5 的 Tg、资料 22 的加速因子/跌落边界）；同时勾选 5 本资料时 6 题只有 3 题带引用命中（FR4-Tg、PBGA 跌落、温循加速因子未召回目标书片段，模型明确说明未见原文，未编造）。多选多本时关键词召回会被单本通用片段稀释，记为后续优化点。
+- 结论：不重新引入 Chroma/向量化；保持 SQL-only，问题在跨资料候选分配而非必须向量化。
+
+**3. `/api/rag/health` 生产 500（已修，待部署）**
+- 现象：带 user 2 token 请求 `GET /api/rag/health` 返回 `Internal Server Error`。
+- 病根：`_ensure_user_runtime()` 在用户有 `rag_settings.json` 时无条件创建 Chroma collection，即使 `embedding_enabled=false`；SQL-native 镜像没有 chromadb，导致健康检查崩溃。
+- 修法：embedding 关闭时跳过 Chroma collection/EMRank backup 创建；用户运行时状态返回 `backend: postgresql_sql`、`initialized=true` 与统一提示“已收敛为 PostgreSQL 原生全文/关键词检索（免外部向量库）”；路由补 `backend` 字段；`remove_material` 对 `collection=None` 安全返回。
+- 验证：`tests/test_rag_service_status.py` + `tests/test_source_ref_backfill_script.py` 15 passed；新增回归用例确保 SQL-native 用户运行时绝不调用 `_ensure_chroma_collection`。部署后再用生产 token 复验 `/api/rag/health`=200。
+
+**4. 晨间笔记诊断纠偏重试**
+- 复核：`78f1b16` 已实现 `_diagnosis_retry_needed` 及其调用，已包含在 v2.17.0/v2.17.1，生产容器代码中确认存在（2 处引用），无需重复改。
+
 ## 2026-12-22 试点阶段 4 交互五要素 / 统一 source_ref / PDF 段级原位图（已实现，已部署 v2.17.1）
 
 - **阶段 4 五要素**：`solder-case` 验收新增 `case_elements`（真实工况/选型依据/量化输入/验证对照/失效风险 5 项全填、每项 2–2000 字），后端 422 校验并拼入评估文本、落 `assessment_meta.pilot_case`；前端 `EvalDialog` 五要素输入 + 草稿持久化 + 未填禁提交；非阶段 4 任务提交则 422。测试：后端 22 passed，前端 28 passed，tsc 0。
