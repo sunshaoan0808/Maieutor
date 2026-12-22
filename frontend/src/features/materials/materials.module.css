@@ -2685,3 +2685,347 @@ button.pdfPageMark:focus-visible {
   background: transparent;
   color: var(--mx-text-muted, rgba(15, 23, 42, 0.6));
 }
+
+/* ==========================================================================
+   解析质检报告对话框 (Extraction Report Dialog)
+   ========================================================================== */
+
+.qcReportRoot {
+  display: flex;
+  flex-direction: column;
+  gap: var(--mx-space-4);
+  min-width: 0;
+  max-height: 85vh;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding-right: var(--mx-space-2);
+}
+
+.qcReportLoading {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--mx-space-3);
+  padding: var(--mx-space-8) var(--mx-space-4);
+  color: var(--mx-text-3);
+  font-size: var(--mx-type-meta);
+}
+
+.qcReportSpinner {
+  width: 1.5rem;
+  height: 1.5rem;
+  color: var(--mx-ink);
+  animation: mx-qc-spin 1s linear infinite;
+}
+
+@keyframes mx-qc-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.qcReportError {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--mx-space-3);
+  padding: var(--mx-space-6) var(--mx-space-4);
+  border: 1px solid var(--mx-danger-line);
+  border-radius: var(--mx-r-card);
+  background: var(--mx-danger-soft);
+  color: var(--mx-danger);
+  text-align: center;
+}
+
+.qcReportError svg {
+  width: 2rem;
+  height: 2rem;
+  flex: none;
+}
+
+.qcReportEmpty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--mx-space-2);
+  padding: var(--mx-space-8) var(--mx-space-4);
+  color: var(--mx-text-3);
+  text-align: center;
+}
+
+.qcReportEmpty svg {
+  width: 2.5rem;
+  height: 2.5rem;
+  color: var(--mx-text-4);
+  flex: none;
+}
+
+.qcReportContent {
+  display: flex;
+  flex-direction: column;
+  gap: var(--mx-space-4);
+}
+
+.qcReportSection {
+  display: flex;
+  flex-direction: column;
+  gap: var(--mx-space-2);
+}
+
+.qcReportSectionTitle {
+  margin: 0;
+  color: var(--mx-text-2);
+  font-size: var(--mx-type-caption);
+  font-weight: 620;
+  letter-spacing: 0.04em;
+}
+
+/* 结论徽章 */
+.qcReportVerdict {
+  display: flex;
+  flex-direction: column;
+  gap: var(--mx-space-2);
+}
+
+.qcReportBadge {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--mx-space-2);
+  padding: var(--mx-space-2) var(--mx-space-3);
+  border-radius: var(--mx-r-control);
+  font-size: var(--mx-type-ui);
+  font-weight: 620;
+  line-height: var(--mx-leading-ui);
+  align-self: flex-start;
+}
+
+.qcReportBadgeIcon {
+  display: inline-flex;
+  width: 1rem;
+  height: 1rem;
+  flex: none;
+}
+
+.qcReportBadgeSuccess {
+  background: var(--mx-success-soft);
+  color: var(--mx-success);
+}
+
+.qcReportBadgeWarning {
+  background: var(--mx-warning-soft);
+  color: var(--mx-warning);
+}
+
+.qcReportBadgeNeutral {
+  background: var(--mx-ink-soft);
+  color: var(--mx-text-2);
+}
+
+.qcReportBadgeDesc {
+  margin: 0;
+  color: var(--mx-text-2);
+  font-size: var(--mx-type-meta);
+  line-height: var(--mx-leading-read);
+}
+
+/* 网格布局 */
+.qcReportGrid {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: var(--mx-space-2) var(--mx-space-4);
+  margin: 0;
+  padding: 0;
+}
+
+.qcReportGridRow {
+  display: contents;
+}
+
+.qcReportGridRow dt {
+  color: var(--mx-text-3);
+  font-size: var(--mx-type-meta);
+  line-height: var(--mx-leading-ui);
+}
+
+.qcReportGridRow dd {
+  margin: 0;
+  color: var(--mx-text);
+  font-size: var(--mx-type-meta);
+  font-variant-numeric: tabular-nums;
+  font-weight: 560;
+  text-align: right;
+}
+
+.qcReportAccent {
+  color: var(--mx-ink);
+  font-weight: 640;
+}
+
+/* 字体列表 */
+.qcReportFontList {
+  margin-top: var(--mx-space-3);
+  padding-top: var(--mx-space-3);
+  border-top: 1px solid var(--mx-hairline);
+}
+
+.qcReportFontListTitle {
+  margin: 0 0 var(--mx-space-2);
+  color: var(--mx-text-2);
+  font-size: var(--mx-type-caption);
+  font-weight: 620;
+}
+
+.qcReportFontListUl {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: var(--mx-space-1);
+}
+
+.qcReportFontItem {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--mx-space-2);
+  padding: var(--mx-space-2) var(--mx-space-3);
+  border: 1px solid var(--mx-border);
+  border-radius: var(--mx-r-sm);
+  background: var(--mx-surface);
+  font-size: var(--mx-type-caption);
+  line-height: var(--mx-leading-ui);
+}
+
+.qcReportFontName {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--mx-font-mono);
+  font-weight: 540;
+}
+
+.qcReportFontMeta {
+  flex: none;
+  color: var(--mx-text-3);
+  font-size: var(--mx-type-xs);
+  white-space: nowrap;
+}
+
+/* 建议动作 */
+.qcReportActions {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: var(--mx-space-2);
+}
+
+.qcReportActionItem {
+  position: relative;
+  padding: var(--mx-space-2) var(--mx-space-3) var(--mx-space-2) calc(var(--mx-space-3) + 0.5rem);
+  border-radius: var(--mx-r-sm);
+  background: var(--mx-surface);
+  color: var(--mx-text-2);
+  font-size: var(--mx-type-meta);
+  line-height: var(--mx-leading-ui);
+  overflow-wrap: anywhere;
+}
+
+.qcReportActionItem::before {
+  position: absolute;
+  top: calc(50% - 0.15625rem);
+  left: var(--mx-space-3);
+  width: 0.3125rem;
+  height: 0.3125rem;
+  border-radius: var(--mx-r-full);
+  background: var(--mx-evidence);
+  content: '';
+}
+
+/* 错字样例 */
+.qcReportSamples {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: var(--mx-space-2);
+}
+
+.qcReportSampleItem {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--mx-space-3);
+  padding: var(--mx-space-2) var(--mx-space-3);
+  border: 1px solid var(--mx-border);
+  border-radius: var(--mx-r-sm);
+  background: var(--mx-surface);
+}
+
+.qcReportSampleChar {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 2.5rem;
+  height: 2.5rem;
+  border-radius: var(--mx-r-sm);
+  background: var(--mx-sunken);
+  color: var(--mx-text);
+  font-family: var(--mx-font-serif);
+  font-size: 1.25rem;
+  font-weight: 600;
+  line-height: 1;
+}
+
+.qcReportSampleMeta {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--mx-space-1);
+}
+
+.qcReportSampleCount {
+  color: var(--mx-text-2);
+  font-size: var(--mx-type-meta);
+  font-variant-numeric: tabular-nums;
+}
+
+.qcReportSampleContext {
+  display: -webkit-box;
+  overflow: hidden;
+  color: var(--mx-text-3);
+  font-size: var(--mx-type-caption);
+  line-height: var(--mx-leading-ui);
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow-wrap: anywhere;
+}
+
+@media (min-width: 640px) {
+  .qcReportGrid {
+    grid-template-columns: repeat(2, max-content 1fr);
+  }
+}
+
+@media (max-width: 390px) {
+  .qcReportRoot {
+    padding-right: var(--mx-space-1);
+  }
+  
+  .qcReportGrid {
+    grid-template-columns: max-content 1fr;
+  }
+  
+  .qcReportFontItem {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: var(--mx-space-1);
+  }
+}
