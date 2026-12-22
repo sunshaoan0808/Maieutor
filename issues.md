@@ -25,6 +25,18 @@
 **4. 晨间笔记诊断纠偏重试**
 - 复核：`78f1b16` 已实现 `_diagnosis_retry_needed` 及其调用，已包含在 v2.17.0/v2.17.1，生产容器代码中确认存在（2 处引用），无需重复改。
 
+## 2026-12-22 多资料 SQL 关键词检索候选分配修正（已实现并通过检索复测，待批部署）
+
+- **现象**：用户 2 同时勾选 5 本资料（9/11/22/5/7）时，原来的 6 题真实多选采样只有 2/6 题的目标书片段进入 top5（FR4-Tg、PBGA 跌落、温循加速因子等被单本通用片段稀释）。
+- **病根**：两处均按全局限额/全局得分分配，未保障每本已选资料：① DB 预筛只有一条按 `source_id, chunk_index` 排序的全局 `LIMIT 240`，实测 5 本时资料 5/7/9 拿到全部候选，资料 11/22 为 0，排在后面的目标书在打分前就被丢掉；② 打分后 `scored[:top_k]` 直接取全局分数，即使某本书有候选也会被高分书挤掉。两处叠加造成候选饥饿（不是必须引入向量库）。
+- **修法**：`KeywordMaterialRetrievalBackend._prefilter_chunk_ids` 保留原全局 base 候选池深度，同时按 `row_number() over(partition by source_id order by chunk_index,id)` 为每本选中资料补入保底候选（每本 `min(limit, max(24, limit / 资料数))`，5 本每本 48），单资料路径仍只跑原查询；`search()` 在多资料且 `top_k>0` 时先给有候选的每本资料各保留最高分片段，再按全局分数补足剩余槽位；单资料排序完全不变。未改检索开关、未引入 Chroma。
+- **验证**：测试 `tests/test_text_chunker_and_sparse_prefilter.py` + `tests/test_material_retrieval_backend.py` = **23 passed**；`tests/test_material_search.py` + `tests/test_chat_retrieval_router_integration.py` = **10 passed**。
+- **真实生产库检索复测（同一批 6 题多选 5 本，top5）**：
+  - 目标资料进入 top5：修复前 **2/6** → 修复后 **6/6**；
+  - 目标资料最佳片段覆盖预期要点 > 0：修复前 **2/6** → 修复后 **5/6**（FR4-Tg 2/3、PBGA-跌落 2/2、温循-加速 2/2、QFN-钢网 3/3、SMT-桥连 2/3；PCB-吸湿爆板 0/3 为该题单选也存在的语义知识缺口，本轮未伪造命中）；
+  - 单选 6 题按各自目标资料复测，目标片段覆盖与修复前一致（FR4-Tg 2/3、PBGA-跌落 2/2、温循-加速 2/2、QFN-钢网 3/3、SMT-桥连 top1 1/3/top5best 2/3、PCB-吸湿爆板 0/3），无回退。
+- **改动文件**：`backend/app/services/material_retrieval_backend.py`、`backend/tests/test_text_chunker_and_sparse_prefilter.py`；基线/复测 JSON 存 `/root/Maieutor-backup/rag-sql-multi-before-20261222.json`、`rag-sql-multi-after-20261222.json`，复测脚本 `/root/Maieutor-backup/eval_sql_multi.py`。
+
 ## 2026-12-22 试点阶段 4 交互五要素 / 统一 source_ref / PDF 段级原位图（已实现，已部署 v2.17.1）
 
 - **阶段 4 五要素**：`solder-case` 验收新增 `case_elements`（真实工况/选型依据/量化输入/验证对照/失效风险 5 项全填、每项 2–2000 字），后端 422 校验并拼入评估文本、落 `assessment_meta.pilot_case`；前端 `EvalDialog` 五要素输入 + 草稿持久化 + 未填禁提交；非阶段 4 任务提交则 422。测试：后端 22 passed，前端 28 passed，tsc 0。

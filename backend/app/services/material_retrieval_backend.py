@@ -17,7 +17,7 @@ from collections import Counter, OrderedDict, defaultdict
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Protocol, Sequence
 
-from sqlalchemy import exists, or_, select
+from sqlalchemy import exists, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.ai.emrank_backup import is_retryable_embedding_error
@@ -626,7 +626,12 @@ class KeywordMaterialRetrievalBackend:
         ]
         if not predicates:
             return []
-        result = await self.db.execute(
+        # Keep the DB-side prefilter fair across selected materials. The global
+        # LIMIT alone is ordered by source_id and starves later materials (for a
+        # five-book scope the later books could contribute zero candidates), so
+        # union it with a per-material floor of early lexical matches. The base
+        # pool preserves the historical depth for the dominant book.
+        base_result = await self.db.execute(
             select(RetrievalProjectionChunk.id)
             .join(
                 RetrievalProjection,
@@ -650,7 +655,57 @@ class KeywordMaterialRetrievalBackend:
             )
             .limit(int(limit))
         )
-        return [int(row[0]) for row in result.all()]
+        allowed = [int(row[0]) for row in base_result.all()]
+        if len(material_ids) <= 1:
+            return allowed
+        per_material = min(
+            int(limit),
+            max(24, int(limit) // max(1, len(material_ids))),
+        )
+        ranked = (
+            select(
+                RetrievalProjectionChunk.id.label("chunk_id"),
+                RetrievalProjectionChunk.source_id.label("source_id"),
+                RetrievalProjectionChunk.chunk_index.label("chunk_index"),
+                func.row_number()
+                .over(
+                    partition_by=RetrievalProjectionChunk.source_id,
+                    order_by=(
+                        RetrievalProjectionChunk.chunk_index,
+                        RetrievalProjectionChunk.id,
+                    ),
+                )
+                .label("rn"),
+            )
+            .join(
+                RetrievalProjection,
+                RetrievalProjection.id == RetrievalProjectionChunk.projection_id,
+            )
+            .where(
+                RetrievalProjectionChunk.user_id == int(user_id),
+                RetrievalProjectionChunk.source_type == "material",
+                RetrievalProjectionChunk.source_id.in_(list(material_ids)),
+                RetrievalProjection.user_id == int(user_id),
+                RetrievalProjection.source_id == RetrievalProjectionChunk.source_id,
+                RetrievalProjection.source_version == RetrievalProjectionChunk.source_version,
+                RetrievalProjection.status.in_(("indexing", "ready", "degraded", "failed")),
+                RetrievalProjection.last_operation != "forget",
+                or_(*predicates),
+            )
+            .subquery()
+        )
+        fair_result = await self.db.execute(
+            select(ranked.c.chunk_id)
+            .where(ranked.c.rn <= per_material)
+            .order_by(ranked.c.source_id, ranked.c.chunk_index, ranked.c.chunk_id)
+        )
+        seen = set(allowed)
+        for row in fair_result.all():
+            chunk_id = int(row[0])
+            if chunk_id not in seen:
+                allowed.append(chunk_id)
+                seen.add(chunk_id)
+        return allowed
 
     async def _chunk_texts(self, user_id: int, chunk_ids: Sequence[int]) -> Dict[int, str]:
         texts: Dict[int, str] = {}
@@ -843,7 +898,26 @@ class KeywordMaterialRetrievalBackend:
             scored.append((score, material_id, chunk_index, chunk_id, text))
 
         scored.sort(key=lambda item: (-item[0], item[1], item[2]))
-        top = scored[: int(top_k)]
+        if len({item[1] for item in scored}) > 1 and int(top_k) > 0:
+            # Across multiple selected materials, reserve the first slot of
+            # every matching material before filling remaining slots by global
+            # score. Otherwise one verbose textbook can occupy every slot and
+            # the other explicitly selected books are never shown to the model.
+            best_by_material = {}
+            for item in scored:
+                best_by_material.setdefault(item[1], item)
+            guaranteed = list(best_by_material.values())
+            if len(guaranteed) >= int(top_k):
+                top = guaranteed[: int(top_k)]
+            else:
+                guaranteed_keys = {(item[1], item[2]) for item in guaranteed}
+                remainder = [
+                    item for item in scored if (item[1], item[2]) not in guaranteed_keys
+                ]
+                top = guaranteed + remainder[: int(top_k) - len(guaranteed)]
+                top.sort(key=lambda item: (-item[0], item[1], item[2]))
+        else:
+            top = scored[: int(top_k)]
         unread = [chunk_id for _, _, _, chunk_id, text in top if text is None and chunk_id is not None]
         if unread:
             texts.update(await self._chunk_texts(scope.user_id, unread))

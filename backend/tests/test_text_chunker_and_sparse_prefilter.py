@@ -229,6 +229,143 @@ class SparsePrefilterTests(unittest.IsolatedAsyncioTestCase):
         await db.commit()
         return int(user.id), int(material.id), chunk_ids
 
+    async def _seed_multi_material_corpus(
+        self,
+        db,
+        *,
+        material_count: int = 5,
+        chunks_per_material: int = 2,
+        repetitions: list[int] | None = None,
+        term: str = "needle",
+    ):
+        user = User(
+            username="multi-material-owner",
+            email="multi-material@example.test",
+            hashed_password="hash",
+        )
+        db.add(user)
+        await db.flush()
+        material_ids: list[int] = []
+        chunks_by_material: dict[int, list[int]] = {}
+        for material_index in range(material_count):
+            repetitions_for_book = (
+                repetitions[material_index] if repetitions is not None else 1
+            )
+            chunks = [
+                f"{term} " * repetitions_for_book
+                + f"Book {material_index} section {chunk_index} ordinary study notes."
+                for chunk_index in range(chunks_per_material)
+            ]
+            full_content = "\n\n".join(chunks)
+            digest = hashlib.sha256(full_content.strip().encode("utf-8")).hexdigest()
+            material = Material(
+                user_id=user.id,
+                title=f"Selected Book {material_index}",
+                content=full_content,
+                content_hash=digest,
+                content_status="extracted",
+                file_type="md",
+            )
+            db.add(material)
+            await db.flush()
+            projection = RetrievalProjection(
+                user_id=user.id,
+                source_type="material",
+                source_id=material.id,
+                backend="chroma",
+                status="degraded",
+                last_operation="ingest",
+                source_version=1,
+                content_hash=digest,
+                chunk_count=len(chunks),
+                vector_chunk_count=0,
+            )
+            db.add(projection)
+            await db.flush()
+            chunk_ids: list[int] = []
+            for chunk_index, text in enumerate(chunks):
+                row = RetrievalProjectionChunk(
+                    projection_id=projection.id,
+                    user_id=user.id,
+                    source_type="material",
+                    source_id=material.id,
+                    source_version=1,
+                    chunk_index=chunk_index,
+                    chunk_hash=hashlib.sha256(text.encode("utf-8")).hexdigest(),
+                    text=text,
+                )
+                db.add(row)
+                await db.flush()
+                chunk_ids.append(int(row.id))
+            material_ids.append(int(material.id))
+            chunks_by_material[int(material.id)] = chunk_ids
+        await db.commit()
+        return int(user.id), material_ids, chunks_by_material
+
+    async def test_prefilter_balances_candidates_across_five_materials(self) -> None:
+        async with self.sessions() as db:
+            user_id, material_ids, chunks_by_material = (
+                await self._seed_multi_material_corpus(
+                    db,
+                    material_count=5,
+                    chunks_per_material=60,
+                )
+            )
+            backend = KeywordMaterialRetrievalBackend(db)
+            chunk_to_material = {
+                chunk_id: material_id
+                for material_id, chunk_ids in chunks_by_material.items()
+                for chunk_id in chunk_ids
+            }
+            ids = await backend._prefilter_chunk_ids(
+                user_id,
+                material_ids,
+                ["needle"],
+                limit=240,
+            )
+        counts = {
+            material_id: sum(
+                1 for chunk_id in ids if chunk_to_material[chunk_id] == material_id
+            )
+            for material_id in material_ids
+        }
+        # The base global pool preserves the first four books' depth; the
+        # per-material floor adds 48 candidates for the book the old LIMIT starved.
+        self.assertTrue(all(count >= 48 for count in counts.values()))
+        self.assertEqual(counts[material_ids[-1]], 48)
+        self.assertEqual(len(ids), 288)
+
+    async def test_multi_material_search_represents_every_selected_material(self) -> None:
+        async with self.sessions() as db:
+            user_id, material_ids, _ = await self._seed_multi_material_corpus(
+                db,
+                material_count=5,
+                chunks_per_material=2,
+                repetitions=[30, 1, 1, 1, 1],
+            )
+            backend = KeywordMaterialRetrievalBackend(db)
+
+            multi_scope = MaterialSearchScope(
+                user_id=user_id,
+                material_ids=material_ids,
+            )
+            hits = await backend.search("needle", scope=multi_scope, top_k=5)
+            single_scope = MaterialSearchScope(
+                user_id=user_id,
+                material_ids=[material_ids[0]],
+            )
+            single_hits = await backend.search("needle", scope=single_scope, top_k=2)
+
+        self.assertEqual(len(hits), 5)
+        self.assertEqual({hit.material_id for hit in hits}, set(material_ids))
+        self.assertTrue(all("needle" in (hit.text or "") for hit in hits))
+        # Single-material behavior stays unchanged: multiple chunks from the one book.
+        self.assertEqual(len(single_hits), 2)
+        self.assertEqual(
+            {hit.material_id for hit in single_hits},
+            {material_ids[0]},
+        )
+
     async def test_prefilter_triggers_above_threshold_narrows_loads_and_escapes_wildcards(self) -> None:
         async with self.sessions() as db:
             user_id, material_id, chunk_ids = await self._seed_ten_chunk_corpus(db)
