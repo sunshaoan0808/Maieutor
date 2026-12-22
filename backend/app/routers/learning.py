@@ -50,13 +50,16 @@ from app.utils.utc import utc_now_db, to_db_utc
 router = APIRouter()
 logger = logging.getLogger(__name__)
 
-
 class PilotBoundaryAnswerInput(BaseModel):
     boundary_type: str = Field(min_length=1, max_length=32)
     question: str = Field(min_length=1, max_length=300)
     answer: str = Field(min_length=1, max_length=2000)
     source_hint: Optional[str] = Field(default=None, max_length=500)
 
+class PilotCaseElementInput(BaseModel):
+    key: str = Field(min_length=1, max_length=32)
+    label: Optional[str] = Field(default=None, max_length=64)
+    answer: str = Field(default="", max_length=2000)
 
 class OutputEvaluateRequest(BaseModel):
     task_id: int
@@ -67,12 +70,11 @@ class OutputEvaluateRequest(BaseModel):
     mark_task_completed: bool = False
     study_session_id: Optional[int] = None
     boundary_answers: Optional[List[PilotBoundaryAnswerInput]] = Field(default=None, max_length=3)
-
+    case_elements: Optional[List[PilotCaseElementInput]] = Field(default=None, max_length=5)
 
 class PilotBoundaryRequest(BaseModel):
     task_id: int
     output_text: str = Field(default="", max_length=5000)
-
 
 class OutputAssessment(BaseModel):
     score: int = Field(ge=0, le=100, strict=True)
@@ -82,10 +84,8 @@ class OutputAssessment(BaseModel):
     verdict: str = Field(min_length=1, max_length=30, pattern=r"\S")
     concepts: list[Any] = Field(default_factory=list)
 
-
 class MaterialClassificationRequest(BaseModel):
     is_textbook: bool
-
 
 class GenerateTasksRequest(BaseModel):
     # The path is authoritative; a redundant body material_id is optional.
@@ -93,11 +93,9 @@ class GenerateTasksRequest(BaseModel):
     question_types: Optional[List[str]] = Field(default=None, max_length=20)
     days: int = Field(default=7, ge=1, le=365)
 
-
 class AdaptiveReplanRequest(BaseModel):
     days: int = Field(default=7, ge=1, le=365)
     focus_mode: str = "balanced"  # balanced | weak_first | output_first
-
 
 def _heuristic_profile(material: Material) -> Dict[str, Any]:
     title = (material.title or "").lower()
@@ -116,7 +114,6 @@ def _heuristic_profile(material: Material) -> Dict[str, Any]:
         "chapters": [],
     }
 
-
 def _safe_parse_json_list(raw: str) -> List[dict]:
     text = (raw or "").strip()
     if not text:
@@ -134,7 +131,6 @@ def _safe_parse_json_list(raw: str) -> List[dict]:
     except Exception:
         return []
     return []
-
 
 async def _upsert_material_profile(
     material_id: int,
@@ -166,7 +162,6 @@ async def _upsert_material_profile(
     await db.flush()
     await db.refresh(row)
     return row
-
 
 async def _sync_chapters_from_structure(material_id: int, chapters: List[dict], db: AsyncSession) -> int:
     created = 0
@@ -211,7 +206,6 @@ async def _sync_chapters_from_structure(material_id: int, chapters: List[dict], 
     await db.flush()
     return created
 
-
 def _fallback_eval(output_text: str) -> dict:
     length = len((output_text or "").strip())
     score = 35
@@ -232,7 +226,6 @@ def _fallback_eval(output_text: str) -> dict:
         "next_actions": ["按小标题重写一版", "补充1-2个具体例子", "对照资料修正术语"],
         "verdict": verdict,
     }
-
 
 def _build_today_mission(
     *,
@@ -294,7 +287,6 @@ def _build_today_mission(
         "estimated_minutes": 3,
         "active_recall_prompt": "选择一份真正要学的资料，不要先配置系统。",
     }
-
 
 @router.get("/dashboard")
 async def get_learning_dashboard(
@@ -374,10 +366,8 @@ async def get_learning_dashboard(
         ],
     }
 
-
 class BatchStartLearningRequest(BaseModel):
     material_ids: List[int]
-
 
 @router.post("/materials/batch-start-learning")
 async def batch_start_learning_pipeline(
@@ -416,7 +406,6 @@ async def batch_start_learning_pipeline(
                             "error": redact_sensitive_text(exc), "proposal": None})
     return {"results": results, "total_tasks": 0}
 
-
 @router.post("/materials/{material_id}/analyze")
 async def analyze_material_for_progress(
     material_id: int,
@@ -425,7 +414,6 @@ async def analyze_material_for_progress(
 ):
     """LP4 deterministic source analysis; Goal/Task writes require D1 confirm."""
     return await analyze_material(db, int(current_user.id), material_id)
-
 
 @router.post("/materials/{material_id}/start-learning")
 async def start_learning_pipeline(
@@ -436,10 +424,8 @@ async def start_learning_pipeline(
     """Return selectable, user-confirmable study plan; never create tasks."""
     return await analyze_material(db, int(current_user.id), material_id)
 
-
 class RouteScheduleRequest(BaseModel):
     chapter_ids: list[int] = Field(min_length=1)
-
 
 @router.post('/materials/{material_id}/route-schedule')
 async def schedule_material_route(
@@ -453,7 +439,6 @@ async def schedule_material_route(
         db, int(current_user.id), material_id, route_ids=body.chapter_ids,
     )
     return {'status': status, 'proposal_id': proposal.id if proposal else None}
-
 
 @router.put("/materials/{material_id}/classification")
 async def set_material_classification(
@@ -495,7 +480,6 @@ async def set_material_classification(
         "confidence": float(profile.confidence or 0.0),
         "source": profile.source,
     }
-
 
 @router.get("/mastery-map")
 async def get_mastery_map(
@@ -580,7 +564,6 @@ async def get_mastery_map(
         "weak_points": weak_points[:20],
     }
 
-
 def _weighted_progress(metrics: list[tuple[float | None, float]]) -> float | None:
     # Missing evidence must not silently turn another score into the entire result.
     active = [(value, weight) for value, weight in metrics if weight > 0]
@@ -588,7 +571,6 @@ def _weighted_progress(metrics: list[tuple[float | None, float]]) -> float | Non
         return None
     total = sum(weight for _, weight in active)
     return round(sum(value * (weight / total) for value, weight in active), 1)
-
 
 @router.get("/progress-engine")
 async def get_progress_engine(
@@ -925,7 +907,6 @@ async def get_progress_engine(
         "materials": materials_out,
     }
 
-
 @router.get("/progress-engine/materials/{material_id}/plan")
 async def get_material_learning_plan(
     material_id: int,
@@ -1066,7 +1047,6 @@ async def get_material_learning_plan(
         "wrong_question_metrics": serialize_wrong_question_metrics(mat_wq_metrics),
     }
 
-
 @router.post("/progress-engine/materials/{material_id}/generate-training-tasks")
 async def generate_training_tasks(
     material_id: int,
@@ -1100,7 +1080,6 @@ async def generate_training_tasks(
     await db.rollback()
     return await prepare_bulk_tasks(db, user_id, material_id,
                                     'training_tasks', desired)
-
 
 @router.post("/progress-engine/materials/{material_id}/generate-7day-plan")
 async def generate_7day_plan(
@@ -1136,7 +1115,6 @@ async def generate_7day_plan(
                                       'seven_day', desired)
     return {**result, 'days': days}
 
-
 @router.post("/progress-engine/materials/{material_id}/adaptive-replan")
 async def adaptive_replan(
     material_id: int,
@@ -1153,7 +1131,6 @@ async def adaptive_replan(
     return await prepare_reschedule(db, int(current_user.id), material_id,
                                     days, mode)
 
-
 @router.post("/output-submissions")
 async def submit_task_output(
     body: OutputSubmission, response: Response,
@@ -1164,7 +1141,6 @@ async def submit_task_output(
     result = await submit_output(db, int(current_user.id), body)
     await db.commit()
     return result
-
 
 @router.post("/output-submissions/{attempt_id}/feedback")
 async def review_task_output(
@@ -1206,7 +1182,6 @@ async def review_task_output(
     result = await submission_item(db, row, task, goal)
     await db.commit()
     return result
-
 
 async def _assess_output(db, uid, snapshot, *, advisory=False):
     locale = await user_locale(db, uid)
@@ -1263,7 +1238,6 @@ async def _assess_output(db, uid, snapshot, *, advisory=False):
         await close_provider_safely(provider)
     return assessment, evaluator
 
-
 @router.post("/pilot-boundary-questions")
 async def pilot_boundary_questions(
     body: PilotBoundaryRequest,
@@ -1274,7 +1248,6 @@ async def pilot_boundary_questions(
     return await generate_pilot_boundary_questions(
         db, int(current_user.id), body.task_id, body.output_text,
     )
-
 
 @router.post("/evaluate-output")
 async def evaluate_output(
@@ -1289,6 +1262,9 @@ async def evaluate_output(
     from app.services.pilot_stage_service import pilot_stage_for, pilot_stage_prompt
     from app.services.pilot_boundary_service import (
         normalize_pilot_boundary_answers, pilot_boundary_prompt_block,
+    )
+    from app.services.pilot_case_service import (
+        normalize_pilot_case_elements, pilot_case_block,
     )
     from app.services.review_attempts import (
         replay_review_attempt, reserve_review_attempt, finish_review_attempt,
@@ -1310,6 +1286,7 @@ async def evaluate_output(
     node_key = snapshot.get("roadmap_node_key")
     pilot_stage = pilot_stage_for(node_key)
     boundary_items = None
+    case_items = None
     if pilot_stage == "solder-defense":
         try:
             boundary_items = normalize_pilot_boundary_answers(body.boundary_answers, locale)
@@ -1319,6 +1296,15 @@ async def evaluate_output(
             raise HTTPException(422, "solder-defense 验收需先完成三边界追问并提交作答")
     elif body.boundary_answers:
         raise HTTPException(422, "只有 solder-defense 任务需要提交三边界追问")
+    if pilot_stage == "solder-case":
+        try:
+            case_items = normalize_pilot_case_elements(body.case_elements, locale)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        if case_items is None:
+            raise HTTPException(422, "solder-case 验收需提交五要素清单")
+    elif body.case_elements:
+        raise HTTPException(422, "只有 solder-case 任务需要提交五要素清单")
     reference_instruction = {
         "chapter_text": "对照资料原文判断准确性；资料里没有的内容不算错，也不算覆盖。",
         "key_points": "对照章节要点判断准确性与覆盖程度。",
@@ -1347,6 +1333,8 @@ async def evaluate_output(
         prompt += "\n" + stage_prompt
     if boundary_items:
         prompt += "\n" + pilot_boundary_prompt_block(boundary_items, locale)
+    if case_items:
+        prompt += "\n" + pilot_case_block(case_items, locale)
     try:
         provider = await AIProviderFactory.create_provider(
             db=db, scenario="output_evaluate", user_id=uid,
@@ -1422,6 +1410,7 @@ async def evaluate_output(
         "projection": after, "projection_before": before, "evidence_count": evidence_count,
         "pilot_stage": pilot_stage,
         **({"pilot_boundary": boundary_items} if boundary_items else {}),
+        **({"pilot_case": case_items} if case_items else {}),
     }
     if evidence_count and before and after and (
             before["model_version"] == after["model_version"]
@@ -1469,7 +1458,6 @@ async def evaluate_output(
         return await finish_review_attempt(db, operation, response)
     return response
 
-
 @router.get("/evaluations")
 async def evaluation_history(
     task_id: int,
@@ -1497,7 +1485,6 @@ async def evaluation_history(
         items[0]["task"] = _task_item(task)
         items[0]["output_policy"] = await output_policy(db, task, goal)
     return {"evaluations": items}
-
 
 @router.get("/chapters/{chapter_id}/mastery")
 async def chapter_mastery(

@@ -32,3 +32,34 @@ it('does not clear a newer draft after another tab removes the acknowledged atte
   clearEvaluationDraft(3,'already-acknowledged')
   expect(readEvaluationDraft(3)?.output_text).toBe('New draft')
 })
+
+it('recovers pilot_case_elements across reloads', () => {
+  expect(saveEvaluationDraft(3, {
+    output_text: 'My answer', rubric: 'Accuracy',
+    pilot_case_elements: { conditions: '载荷类型：温度循环', basis: '选择模型' }
+  })).toBe(true)
+  const draft = readEvaluationDraft(3)
+  expect(draft?.pilot_case_elements).toEqual({ conditions: '载荷类型：温度循环', basis: '选择模型' })
+  setApiSessionUser(8); expect(readEvaluationDraft(3)?.pilot_case_elements).toBeUndefined()
+  setApiSessionUser(7); clearEvaluationDraft(3); expect(readEvaluationDraft(3)).toBeNull()
+})
+
+it('filters non-string values from pilot_case_elements', () => {
+  localStorage.setItem('mnemox.eval-draft:7:3', JSON.stringify({
+    output_text: 'Answer', rubric: 'Accuracy',
+    pilot_case_elements: { conditions: 'valid', basis: 123, inputs: null, validation: '', risks: 'valid2' }
+  }))
+  const draft = readEvaluationDraft(3)
+  expect(draft?.pilot_case_elements).toEqual({ conditions: 'valid', validation: '', risks: 'valid2' })
+})
+
+it('keeps pilot_case_elements when clearing older attempt', () => {
+  localStorage.setItem('mnemox.eval-attempt:7:3', JSON.stringify({id: 'older', done: true,
+    body: { task_id: 3, output_text: 'Previous', rubric: 'Accuracy' }}))
+  saveEvaluationDraft(3, {
+    output_text: 'New draft', rubric: 'Accuracy',
+    pilot_case_elements: { conditions: '新工况' }
+  })
+  clearEvaluationDraft(3, 'older')
+  expect(readEvaluationDraft(3)?.pilot_case_elements).toEqual({ conditions: '新工况' })
+})

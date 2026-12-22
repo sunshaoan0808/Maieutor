@@ -7,7 +7,7 @@ import { clearEvaluationDraft, readEvaluationDraft, saveEvaluationDraft } from '
 import { CircleCheck, CircleDashed, ClipboardCheck, Lightbulb } from 'lucide-react'
 import { Button, Dialog, Field, Input, Notice, Textarea, toast } from '../../ui'
 import type { OfflineGoalTaskItem } from '../../hooks/useOfflineGoalTasks'
-import { getPilotBoundaryQuestions, getTaskEvaluations, type OutputEvalResult, type PilotBoundaryQuestion, type PilotBoundaryRecord } from '../../services/learningApi'
+import { getPilotBoundaryQuestions, getTaskEvaluations, type OutputEvalResult, type PilotBoundaryQuestion, type PilotBoundaryRecord, type PilotCaseRecord } from '../../services/learningApi'
 import { getGoalTask } from '../../services/goalApi'
 import { getInterviewQuestionForNode, type InterviewQuestion } from '../roadmap/interviewQuestionBank'
 import { InterviewAssessmentFields } from './InterviewAssessmentFields'
@@ -32,6 +32,16 @@ import s from '../goals/goals.module.css'
 /* Shared F1/F2 evaluation dialog; completion remains server-authoritative. */
 const DEFAULT_RUBRIC = '准确性、结构清晰、覆盖关键点、可复述性'
 const PASS_SCORE = 80
+
+// 五要素键与中文标签（规范顺序）
+const CASE_ELEMENT_KEYS = ['conditions', 'basis', 'inputs', 'validation', 'risks'] as const
+const CASE_LABELS: Record<string, string> = {
+  conditions: '真实工况',
+  basis: '选型依据',
+  inputs: '量化输入',
+  validation: '验证对照',
+  risks: '失效风险与缓解',
+}
 
 export function EvalDialog({
   open,
@@ -68,6 +78,8 @@ export function EvalDialog({
   const [boundaryAnswers, setBoundaryAnswers] = useState<Record<string, string>>({})
   const [boundaryBusy, setBoundaryBusy] = useState(false)
   const [boundaryError, setBoundaryError] = useState('')
+  const [caseElements, setCaseElements] = useState<Record<string, string>>({})
+  const [caseError, setCaseError] = useState('')
   const [history, setHistory] = useState<OutputEvalResult | null>(null)
   const [historyFailed, setHistoryFailed] = useState(false)
   const [quizChapterId, setQuizChapterId] = useState<number | null>(null)
@@ -90,8 +102,10 @@ export function EvalDialog({
     setPilotStage(null)
     setBoundaryQuestions(draft?.pilot_boundary_questions ?? [])
     setBoundaryAnswers(draft?.pilot_boundary_answers ?? {})
+    setCaseElements(draft?.pilot_case_elements ?? {})
     setBoundaryBusy(false)
     setBoundaryError('')
+    setCaseError('')
     setBusy(false)
     setResult(null)
     setHistory(null)
@@ -155,12 +169,14 @@ export function EvalDialog({
     answer: string, criteria: string,
     questions: PilotBoundaryQuestion[] = boundaryQuestions,
     answers: Record<string, string> = boundaryAnswers,
+    caseEls: Record<string, string> = caseElements,
   ) => {
     if (!task?._serverId) return
     setDraftWarning(!saveEvaluationDraft(task._serverId, {
       output_text: answer, rubric: criteria, study_session_id: sessionId.current,
       ...(questions.length ? { pilot_boundary_questions: questions } : {}),
       ...(Object.keys(answers).length ? { pilot_boundary_answers: answers } : {}),
+      ...(Object.keys(caseEls).length ? { pilot_case_elements: caseEls } : {}),
     }))
   }
   const updateDraft = (answer: string, criteria: string) => {
@@ -174,6 +190,13 @@ export function EvalDialog({
     setBoundaryAnswers(next)
     if (boundaryError) setBoundaryError('')
     persistDraft(output, rubric, boundaryQuestions, next)
+  }
+  const updateCaseElement = (key: string, answer: string) => {
+    edited.current = true
+    const next = { ...caseElements, [key]: answer }
+    setCaseElements(next)
+    if (caseError) setCaseError('')
+    persistDraft(output, rubric, boundaryQuestions, boundaryAnswers, next)
   }
   const generateBoundaryQuestions = async () => {
     if (!task?._serverId || boundaryBusy) return
@@ -209,13 +232,15 @@ export function EvalDialog({
     if (result?.study_session_id === sessionId.current) sessionId.current = undefined
     setResult(null)
     resetBoundary()
+    setCaseElements({})
     edited.current = true
     setOutput(answer); setRubric(rubric)
-    persistDraft(answer, rubric, [], {})
+    persistDraft(answer, rubric, [], {}, {})
   }
 
   const canEvaluate = task?._serverId != null
   const pilotDefense = pilotStage === 'solder-defense'
+  const pilotCase = pilotStage === 'solder-case'
   const submit = async () => {
     if (!task?._serverId) return
     const oral = evaluationMode === 'interview' && !!interviewQuestion
@@ -248,6 +273,24 @@ export function EvalDialog({
         source_hint: item.source_hint ?? null,
       }))
     }
+    let casePayload: { key: string; answer: string }[] = []
+    if (!oral && pilotCase) {
+      const missing = CASE_ELEMENT_KEYS.filter(k => !(caseElements[k] ?? '').trim())
+      if (missing.length > 0) {
+        const message = '请先填写全部五要素：' + missing.map(k => CASE_LABELS[k]).join('、')
+        setCaseError(message)
+        toast.warning(message)
+        return
+      }
+      if (CASE_ELEMENT_KEYS.some(k => (caseElements[k] ?? '').trim().length < 2)) {
+        const message = '五要素作答过短，每项至少 2 字'
+        setCaseError(message)
+        toast.warning(message)
+        return
+      }
+      setCaseError('')
+      casePayload = CASE_ELEMENT_KEYS.map(key => ({ key, answer: (caseElements[key] ?? '').trim() }))
+    }
     const identity = request.current
     setBusy(true)
     try {
@@ -263,7 +306,9 @@ export function EvalDialog({
       // when passed, and defense Q&As travel with the same evaluation receipt.
       const r = !oral && pilotGate
         ? await submitPilotEvaluationAttempt({
-          ...payload, ...(pilotDefense ? { boundary_answers: boundaryPayload } : {}),
+          ...payload,
+          ...(pilotDefense ? { boundary_answers: boundaryPayload } : {}),
+          ...(pilotCase ? { case_elements: casePayload } : {}),
         })
         : await submitEvaluationAttempt(payload)
       if (identity !== request.current) return
@@ -319,9 +364,11 @@ export function EvalDialog({
           ? '先独立回答知识题和变化场景追问，再查看错因反馈。口头达到 80 分也不自动完成工程验收。'
           : pilotDefense
             ? '试点验收：先写费曼复述，再回答三类边界追问；AI 综合评分，80 分以上才记为完成（不可跳过）。'
-            : pilotGate
-              ? '试点验收：用自己的话讲清楚，AI 按标准打分，80 分以上才记为完成（不可跳过）。'
-              : '用自己的话写下这次的产出：要点、推导、例子都可以。AI 会按标准打分，80 分以上记为完成。'
+            : pilotCase
+              ? '试点验收：填写五要素清单（真实工况、选型依据、量化输入、验证对照、失效风险与缓解），AI 综合评分，80 分以上才记为完成（不可跳过）。'
+              : pilotGate
+                ? '试点验收：用自己的话讲清楚，AI 按标准打分，80 分以上才记为完成（不可跳过）。'
+                : '用自己的话写下这次的产出：要点、推导、例子都可以。AI 会按标准打分，80 分以上记为完成。'
       }
       width={38}
       footerStart={
@@ -373,9 +420,10 @@ export function EvalDialog({
       {!result && history && <EvaluationHistory latest={history} onRevise={(answer, previousRubric) => {
         if (history?.study_session_id === sessionId.current) sessionId.current = undefined
         resetBoundary()
+        setCaseElements({})
         edited.current = true
         setOutput(answer); setRubric(previousRubric ?? rubric)
-        persistDraft(answer, previousRubric ?? rubric, [], {})
+        persistDraft(answer, previousRubric ?? rubric, [], {}, {})
       }} />}
       {!result && historyFailed && <Notice tone="warning" title={tr('暂时无法读取上次评估，请稍后重试')}
         actions={<Button onClick={() => void retryHistory()}>{tr('重试')}</Button>} />}
@@ -408,6 +456,7 @@ export function EvalDialog({
             {result.next_step?.review_at && <p>{trf('下次复习：{0}', [shortDate(result.next_step.review_at)])}</p>}
             <EvaluationGrounding result={result} />
             {result.pilot_boundary && <PilotBoundaryReview items={result.pilot_boundary} />}
+            {result.pilot_case && <PilotCaseReview items={result.pilot_case} />}
             {result.day_progress && <p>{trf('今天已完成 {0}/{1} 项任务', [result.day_progress.done, result.day_progress.total])}</p>}
             {result.progress_after
               ? <ConceptProgress before={result.progress_before} after={result.progress_after}
@@ -513,6 +562,41 @@ export function EvalDialog({
               )}
             </section>
           )}
+          {pilotCase && (
+            <section className={s.boundarySection} aria-label="阶段 4 五要素清单">
+              <div className={s.boundaryHead}>
+                <div>
+                  <strong>阶段 4 五要素清单</strong>
+                  <p className={s.boundaryHint}>请逐项填写；每项至少 2 字，最多 2000 字。这些回答会和产出一起进入验收，80 分以上才记为完成。</p>
+                </div>
+              </div>
+              {caseError && <Notice tone="warning" title={caseError} />}
+              <div className={s.boundaryGrid}>
+                {CASE_ELEMENT_KEYS.map((key, index) => (
+                  <div key={key} className={s.boundaryCard}>
+                    <div className={s.boundaryMeta}>
+                      <span className={s.boundaryIndex}>{index + 1}</span>
+                      <span>{CASE_LABELS[key]}</span>
+                    </div>
+                    <Textarea
+                      id={`eval-case-${key}`}
+                      rows={3}
+                      maxHeight={180}
+                      maxLength={2000}
+                      value={caseElements[key] ?? ''}
+                      disabled={!canEvaluate || busy}
+                      placeholder={key === 'conditions' ? '例如：载荷类型、温度循环范围、材料尺寸（至少 2 项具体数值带单位）'
+                        : key === 'basis' ? '例如：选择 Coffin-Manson 模型，适用于温度循环疲劳、应力幅低于屈服强度'
+                        : key === 'inputs' ? '例如：ΔT=125°C, f=0.1Hz, 层间金属化合物厚度 3μm, 焊点高度 120μm'
+                        : key === 'validation' ? '例如：热循环试验 1000 次后开裂率 <5%，仿真寿命与试验偏差 <15%'
+                        : '例如：主要失效模式为焊点疲劳开裂，缓解措施为降低应力集中、优化焊点几何'}
+                      onChange={e => updateCaseElement(key, e.target.value)}
+                    />
+                  </div>
+                ))}
+              </div>
+            </section>
+          )}
           </>}
         </div>
       )}
@@ -539,6 +623,26 @@ function PilotBoundaryReview({ items }: { items: PilotBoundaryRecord[] }) {
             </div>
             <p className={s.boundaryQuestion}>{item.question}</p>
             {item.source_hint && <p className={s.boundarySource}>原文依据：{item.source_hint}</p>}
+            <p className={s.boundaryAnswer}><strong>我的回答：</strong>{item.answer}</p>
+          </li>
+        ))}
+      </ol>
+    </section>
+  )
+}
+
+function PilotCaseReview({ items }: { items: PilotCaseRecord[] }) {
+  if (!items.length) return null
+  return (
+    <section className={s.boundaryReview} aria-label="本次五要素清单记录">
+      <h3>阶段 4 五要素清单</h3>
+      <ol>
+        {items.map((item, index) => (
+          <li key={item.key}>
+            <div className={s.boundaryMeta}>
+              <span className={s.boundaryIndex}>{index + 1}</span>
+              <span>{item.label}</span>
+            </div>
             <p className={s.boundaryAnswer}><strong>我的回答：</strong>{item.answer}</p>
           </li>
         ))}

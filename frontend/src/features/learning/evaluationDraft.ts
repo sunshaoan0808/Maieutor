@@ -12,6 +12,7 @@ export interface EvaluationDraft {
   pending_attempt_id?: string
   pilot_boundary_questions?: PilotBoundaryQuestion[]
   pilot_boundary_answers?: Record<string, string>
+  pilot_case_elements?: Record<string, string>
 }
 const draftKey = (uid: number | null, taskId: number) => `mnemox.eval-draft:${uid}:${taskId}`
 
@@ -46,10 +47,15 @@ export function readEvaluationDraft(taskId: number): EvaluationDraft | null {
       && !Array.isArray(extended.pilot_boundary_answers)
       ? Object.fromEntries(Object.entries(extended.pilot_boundary_answers).filter(([, answer]) => typeof answer === 'string'))
       : undefined
+    const pilot_case_elements = extended.pilot_case_elements && typeof extended.pilot_case_elements === 'object'
+      && !Array.isArray(extended.pilot_case_elements)
+      ? Object.fromEntries(Object.entries(extended.pilot_case_elements).filter(([, answer]) => typeof answer === 'string'))
+      : undefined
     return { output_text: value.output_text, rubric: value.rubric,
       ...(sameAttempt ? {pending_attempt_id: pending.id} : {}),
       ...(pilot_boundary_questions?.length ? { pilot_boundary_questions } : {}),
       ...(pilot_boundary_answers && Object.keys(pilot_boundary_answers).length ? { pilot_boundary_answers } : {}),
+      ...(pilot_case_elements && Object.keys(pilot_case_elements).length ? { pilot_case_elements } : {}),
       study_session_id: typeof value.study_session_id === 'number' ? value.study_session_id : undefined }
   } catch { return null }
 }

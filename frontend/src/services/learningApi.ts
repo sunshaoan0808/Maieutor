@@ -159,6 +159,7 @@ export interface OutputEvalResult {
   mastery_projection?: { coverage: number; confidence: number; observed_concepts: number; total_concepts: number } | null
   pilot_stage?: string | null
   pilot_boundary?: PilotBoundaryRecord[] | null
+  pilot_case?: PilotCaseRecord[] | null
   progress_before?: ChapterProgressSnapshot | null
   progress_after?: ChapterProgressSnapshot | null
   created_at?: string
@@ -296,6 +297,18 @@ export interface PilotBoundaryRecord extends PilotBoundaryAnswerInput {
   label?: string
 }
 
+export interface PilotCaseElementInput {
+  key: string
+  label?: string
+  answer: string
+}
+
+export interface PilotCaseRecord {
+  key: string
+  label: string
+  answer: string
+}
+
 export interface OutputEvaluateInput {
   task_id: number
   output_text: string
@@ -305,6 +318,7 @@ export interface OutputEvaluateInput {
   task_version?: number
   attempt_id?: string
   boundary_answers?: PilotBoundaryAnswerInput[]
+  case_elements?: PilotCaseElementInput[]
 }
 
 export async function getPilotBoundaryQuestions(
@@ -324,7 +338,7 @@ export async function getPilotBoundaryQuestions(
   return questions
 }
 
-export interface OutputSubmissionInput extends Omit<OutputEvaluateInput, 'mark_task_completed' | 'attempt_id' | 'boundary_answers'> {
+export interface OutputSubmissionInput extends Omit<OutputEvaluateInput, 'mark_task_completed' | 'attempt_id' | 'boundary_answers' | 'case_elements'> {
   task_version: number
   mark_task_completed?: boolean
   expected_policy?: import('./goalApi').OutputPolicy
