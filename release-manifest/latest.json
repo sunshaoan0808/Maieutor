@@ -1,10 +1,9 @@
 {
-  "latest_version": "2.17.1",
-  "release_notes": "- 今日页与学习目标页的章节任务新增「回到原文 ↗」入口，直接跳到教材对应章节。\n- 为已有章节任务回填 source_ref 快照，任务与原文的溯源链路完整打通。",
-  "release_page": "https://github.com/sunshaoan0808/Maieutor/releases/tag/v2.17.1",
-  "published_at": "2026-12-22T18:27:58+08:00",
+  "latest_version": "2.17.2",
+  "release_notes": "- 资料列表新增「查看解析质检」入口：可查看解析结论、文字准确率、页面/字体质量、自动修正与建议动作，支持加载、失败重试与空态。\n- 多资料检索为每本已选资料保留候选和最高分片段，5 本资料采样中目标书进入 top5 从 2/6 提升到 6/6。\n- 修复 SQL 原生检索健康检查 500 与向量化状态误报，保持 PostgreSQL SQL 检索路径。\n- 今日页顶部收敛为单一主行动 CTA，减少同级按钮干扰。\n- 后台静默 LLM 调用超时放宽至 45/30/60 秒，并仅对超时做一次有界重试。",
+  "release_page": "https://github.com/sunshaoan0808/Maieutor/releases/tag/v2.17.2",
+  "published_at": "2026-12-23T01:09:26+08:00",
   "downloads": {
-    "windows": "https://github.com/sunshaoan0808/Maieutor/releases/download/v2.17.1/Maieutor-Setup-2.17.1.exe",
-    "android": "https://github.com/sunshaoan0808/Maieutor/releases/download/v2.17.1/Maieutor-Thin-2.17.1.apk"
+    "windows": "https://github.com/sunshaoan0808/Maieutor/releases/download/v2.17.2/Maieutor-Setup-2.17.2.exe"
   }
 }
