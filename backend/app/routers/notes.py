@@ -32,6 +32,7 @@ from app.models.user import User
 from app.services.learning_event_service import record_learning_event
 from app.services.account_data_graph import NOTE_LINK_PARENT_TABLES
 from app.services.knowledge_source_service import delete_source, register_note_source
+from app.services.source_ref_service import normalize_source_ref
 from app.utils.error_safety import safe_exception_summary
 from app.utils.prompt_safety import wrap_untrusted_context
 from app.utils.pydantic_compat import provided_model_fields
@@ -60,6 +61,7 @@ class NoteCreate(BaseModel):
     chapter_id: Optional[int] = None
     tags: Optional[List[str]] = None
     links: Optional[List[NoteLinkIn]] = None
+    source_ref: Optional[dict] = None
 
 
 class NoteUpdate(BaseModel):
@@ -71,6 +73,7 @@ class NoteUpdate(BaseModel):
     chapter_id: Optional[int] = None
     tags: Optional[List[str]] = None
     links: Optional[List[NoteLinkIn]] = None
+    source_ref: Optional[dict] = None
 
     def provided_fields(self) -> set[str]:
         return provided_model_fields(self)
@@ -155,6 +158,7 @@ def _to_item(note: Note) -> dict:
             {"id": l.id, "link_type": l.link_type, "link_id": l.link_id}
             for l in links
         ],
+        "source_ref": note.source_ref,
         "created_at": to_utc_iso(created_at) if created_at else None,
         "updated_at": to_utc_iso(updated_at) if updated_at else None,
         "sync_version": note.sync_version,
@@ -611,6 +615,9 @@ async def create_note(
         return operation.replay
     await _ensure_owned_note_relations(db, int(current_user.id), body.material_id, body.chapter_id)
     await _ensure_owned_note_links(db, int(current_user.id), body.links)
+    # 规范化 source_ref
+    normalized_source_ref = normalize_source_ref(body.source_ref) if body.source_ref is not None else None
+
     note = Note(
         user_id=current_user.id,
         title=body.title,
@@ -620,6 +627,7 @@ async def create_note(
         folder_path=_normalize_folder_path(body.folder_path),
         material_id=body.material_id,
         chapter_id=body.chapter_id,
+        source_ref=normalized_source_ref,
     )
     db.add(note)
     await db.flush()
@@ -698,6 +706,11 @@ async def _update_note_locked(
         setattr(note, "material_id", body.material_id)
     if "chapter_id" in provided:
         setattr(note, "chapter_id", body.chapter_id)
+
+    # 处理 source_ref：仅在请求显式提供时覆盖，允许显式传 null 清空
+    if "source_ref" in provided:
+        normalized = normalize_source_ref(body.source_ref) if body.source_ref is not None else None
+        note.source_ref = normalized
 
     if body.links is not None:
         old_links = list(note.links or [])

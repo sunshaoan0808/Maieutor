@@ -1,5 +1,5 @@
 """学习目标相关模型"""
-from sqlalchemy import Boolean, Column, Date, DateTime, ForeignKey, Index, Integer, String, Text, text
+from sqlalchemy import Boolean, Column, Date, DateTime, ForeignKey, Index, Integer, String, Text, JSON, text
 from sqlalchemy.orm import relationship
 from sqlalchemy.sql import func
 from app.database import Base
@@ -64,6 +64,7 @@ class Task(Base):
     planning_idempotency_key = Column(String(120), nullable=True)
     status = Column(String(20), default="pending", index=True, comment="状态: pending, in_progress, completed")
     completed_at = Column(DateTime, comment="完成时间")
+    source_ref = Column(JSON, nullable=True, comment="来源证据快照")
     created_at = Column(DateTime, server_default=func.now(), comment="创建时间")
     updated_at = Column(DateTime, server_default=func.now(), onupdate=func.now(), comment="更新时间")
     sync_version = Column(Integer, nullable=False, server_default=text("1"), default=1, comment="离线同步版本")
