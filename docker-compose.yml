@@ -92,7 +92,7 @@ services:
       # 本机私有 AI 端点(本地 CPA 桥 192.168.128.1:18320)需要放行
       ALLOW_PRIVATE_AI_ENDPOINTS: ${ALLOW_PRIVATE_AI_ENDPOINTS:-false}
       # Daily H5P background generation: bounded per call, per chapter and per user/day.
-      H5P_GENERATION_MAX_TOKENS: ${H5P_GENERATION_MAX_TOKENS:-2600}
+      H5P_GENERATION_MAX_TOKENS: ${H5P_GENERATION_MAX_TOKENS:-6000}
       H5P_EVAL_MAX_TOKENS: ${H5P_EVAL_MAX_TOKENS:-600}
       H5P_PREGEN_ENABLED: ${H5P_PREGEN_ENABLED:-true}
       H5P_PREGEN_HOUR: ${H5P_PREGEN_HOUR:-4}

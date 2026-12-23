@@ -366,7 +366,7 @@ class Settings(BaseSettings):
     DRAW_PREGEN_POLL_SECONDS: int = Field(default=300, ge=30, le=86400)
 
     # Interactive H5P courseware: per-call output caps + daily background pregen.
-    H5P_GENERATION_MAX_TOKENS: int = Field(default=2600, ge=256, le=8192)
+    H5P_GENERATION_MAX_TOKENS: int = Field(default=6000, ge=256, le=8192)
     H5P_EVAL_MAX_TOKENS: int = Field(default=600, ge=128, le=4096)
     H5P_PREGEN_ENABLED: bool = True
     H5P_PREGEN_HOUR: int = Field(default=4, ge=0, le=23)
