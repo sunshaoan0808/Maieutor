@@ -33,6 +33,8 @@ async def _active_user_ids(session_factory) -> list[int]:
                 .where(
                     AIProviderSetting.enabled.is_(True),
                     AIProviderSetting.is_active.is_(True),
+                    AIProviderSetting.model.is_not(None),
+                    AIProviderSetting.model != "",
                 )
                 .distinct()
             )

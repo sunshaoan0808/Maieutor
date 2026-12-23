@@ -3,6 +3,7 @@ import pytest_asyncio
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app.database import Base
+from app.models.ai_settings import AIProviderSetting
 from app.models.h5p import H5PPackage
 from app.models.material import Chapter, Material
 from app.models.user import User
@@ -23,7 +24,15 @@ async def factory(tmp_path):
         await connection.run_sync(Base.metadata.create_all)
     session_factory = async_sessionmaker(engine, expire_on_commit=False)
     async with session_factory.begin() as db:
-        db.add(User(id=1, username="pregen", username_key="pregen", email="p@example.com", hashed_password="x"))
+        db.add_all([
+            User(id=1, username="pregen", username_key="pregen", email="p@example.com", hashed_password="x"),
+            User(id=2, username="empty", username_key="empty", email="e@example.com", hashed_password="x"),
+            User(id=3, username="ready", username_key="ready", email="r@example.com", hashed_password="x"),
+        ])
+        db.add_all([
+            AIProviderSetting(user_id=2, provider_name="deepseek", display_name="DeepSeek", model="", enabled=True, is_active=True),
+            AIProviderSetting(user_id=3, provider_name="cpa", display_name="CPA", model="deepseek/deepseek-v4.1-flash", enabled=True, is_active=True),
+        ])
         content = "\n\n".join(
             f"第{i}章 C{i}\n\n{long}" for i, long in [(1, LONG), (2, LONG), (3, LONG)]
         )
@@ -100,3 +109,8 @@ async def test_pregen_stops_at_chapter_cap(factory, monkeypatch):
 
     assert result["generated"] == 1
     assert result["reason"] == "max_chapters"
+
+
+@pytest.mark.asyncio
+async def test_active_users_skips_empty_model(factory):
+    assert await h5p_pregen_worker._active_user_ids(factory) == [3]
