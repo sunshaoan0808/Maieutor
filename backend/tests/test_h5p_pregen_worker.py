@@ -1,0 +1,102 @@
+import pytest
+import pytest_asyncio
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+
+from app.database import Base
+from app.models.h5p import H5PPackage
+from app.models.material import Chapter, Material
+from app.models.user import User
+from app.routers import h5p
+from app.services import h5p_pregen_worker
+
+
+LONG = (
+    "This chapter explains important concepts that learners must understand. "
+    "It contains definitions, mechanisms, and parameters that can be tested. "
+) * 4
+
+
+@pytest_asyncio.fixture
+async def factory(tmp_path):
+    engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path}/pregen.db")
+    async with engine.begin() as connection:
+        await connection.run_sync(Base.metadata.create_all)
+    session_factory = async_sessionmaker(engine, expire_on_commit=False)
+    async with session_factory.begin() as db:
+        db.add(User(id=1, username="pregen", username_key="pregen", email="p@example.com", hashed_password="x"))
+        content = "\n\n".join(
+            f"第{i}章 C{i}\n\n{long}" for i, long in [(1, LONG), (2, LONG), (3, LONG)]
+        )
+        db.add(Material(id=10, user_id=1, title="Book", content=content))
+        db.add_all([
+            Chapter(id=101, material_id=10, title="C1", content="", order_index=1),
+            Chapter(id=102, material_id=10, title="C2", content="", order_index=2),
+            Chapter(id=103, material_id=10, title="C3", content="", order_index=3),
+        ])
+    yield session_factory
+    await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_pregen_stops_at_token_cap(factory, monkeypatch):
+    calls = []
+
+    async def fake_get_provider(db, user_id):
+        return object(), ""
+
+    async def fake_generate(provider, language, title, body, **kwargs):
+        calls.append(title)
+        return {"intro": "x", "questions": []}, None, False, 15000
+
+    async def fake_close(provider):
+        return None
+
+    monkeypatch.setattr(h5p, "_get_provider", fake_get_provider)
+    monkeypatch.setattr(h5p, "_generate_h5p_content_with_quality", fake_generate)
+    monkeypatch.setattr(h5p, "_close_provider", fake_close)
+
+    result = await h5p_pregen_worker._run_for_user(
+        factory,
+        1,
+        max_chapters=5,
+        max_tokens=30000,
+        generation_max_tokens=2600,
+        eval_max_tokens=600,
+    )
+
+    assert result["generated"] == 2
+    assert result["tokens_used"] == 30000
+    assert result["reason"] == "max_tokens"
+    assert calls == ["C1", "C2"]
+
+    async with factory() as db:
+        rows = (await db.execute(__import__("sqlalchemy").select(H5PPackage))).scalars().all()
+        assert len(rows) == 2
+
+
+@pytest.mark.asyncio
+async def test_pregen_stops_at_chapter_cap(factory, monkeypatch):
+    async def fake_get_provider(db, user_id):
+        return object(), ""
+
+    async def fake_generate(provider, language, title, body, **kwargs):
+        return {"intro": "x", "questions": []}, None, False, 1000
+
+    async def fake_close(provider):
+        return None
+
+    monkeypatch.setattr(h5p, "_get_provider", fake_get_provider)
+    monkeypatch.setattr(h5p, "_generate_h5p_content_with_quality", fake_generate)
+    monkeypatch.setattr(h5p, "_close_provider", fake_close)
+
+    result = await h5p_pregen_worker._run_for_user(
+        factory,
+        1,
+        max_chapters=1,
+        max_tokens=30000,
+        generation_max_tokens=2600,
+        eval_max_tokens=600,
+    )
+
+    assert result["generated"] == 1
+    assert result["reason"] == "max_chapters"

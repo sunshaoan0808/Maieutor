@@ -1,0 +1,214 @@
+"""Daily background pre-generation of interactive H5P courseware.
+
+Each run scans users with an active AI provider, fills missing chapter H5P
+packages in small batches, and stops at both a chapter-count cap and a daily
+per-user token cap. The existing monthly AI budget gate is still enforced by
+``AIProviderFactory``; these caps only keep background generation modest.
+"""
+from __future__ import annotations
+
+import asyncio
+import logging
+from datetime import datetime
+
+from fastapi import HTTPException
+from sqlalchemy import exists, select
+
+from app.config import settings
+from app.models.ai_settings import AIProviderSetting
+from app.models.h5p import H5PPackage
+from app.models.material import Chapter, Material
+from app.services.ai_budget_service import CST
+from app.services.chapter_challenge_ai import is_outline_only_content
+from app.services.chapter_text import resolve_chapter_text
+
+log = logging.getLogger(__name__)
+
+
+async def _active_user_ids(session_factory) -> list[int]:
+    async with session_factory() as db:
+        rows = (
+            await db.scalars(
+                select(AIProviderSetting.user_id)
+                .where(
+                    AIProviderSetting.enabled.is_(True),
+                    AIProviderSetting.is_active.is_(True),
+                )
+                .distinct()
+            )
+        ).all()
+    return [int(uid) for uid in rows]
+
+
+async def _missing_chapters(db, user_id: int, limit: int) -> list[Chapter]:
+    """Chapters owned by the user that do not have any H5P package yet."""
+    stmt = (
+        select(Chapter)
+        .join(Material, Material.id == Chapter.material_id)
+        .where(
+            Material.user_id == user_id,
+            ~exists(select(H5PPackage.id).where(H5PPackage.chapter_id == Chapter.id)),
+        )
+        .order_by(Chapter.id.asc())
+        .limit(max(1, limit))
+    )
+    return list((await db.scalars(stmt)).all())
+
+
+async def _run_for_user(
+    session_factory,
+    user_id: int,
+    *,
+    max_chapters: int,
+    max_tokens: int,
+    generation_max_tokens: int,
+    eval_max_tokens: int,
+) -> dict:
+    # Imported lazily to keep the worker usable in isolation and avoid import cycles.
+    from app.routers.h5p import (
+        _close_provider,
+        _generate_h5p_content_with_quality,
+        _get_provider,
+        _save_generated_h5p_package,
+    )
+
+    generated = 0
+    skipped = 0
+    failed = 0
+    tokens_used = 0
+    chapters_seen = 0
+    reason = "completed"
+
+    async with session_factory() as db:
+        chapters = await _missing_chapters(db, user_id, max(1, max_chapters) * 6)
+        provider = None
+        language = ""
+        try:
+            for chapter in chapters:
+                if generated >= max_chapters:
+                    reason = "max_chapters"
+                    break
+                if tokens_used >= max_tokens:
+                    reason = "max_tokens"
+                    break
+                chapters_seen += 1
+                material = await db.get(Material, chapter.material_id)
+                if material is None:
+                    skipped += 1
+                    continue
+                body, _ = resolve_chapter_text(material.content, chapter, force_material=True)
+                if not body.strip() or len(body) < 200 or is_outline_only_content(body):
+                    skipped += 1
+                    continue
+                try:
+                    if provider is None:
+                        provider, language = await _get_provider(db, user_id)
+                    content_json, _learner_eval, _retried, chapter_tokens = (
+                        await _generate_h5p_content_with_quality(
+                            provider,
+                            language,
+                            chapter.title,
+                            body,
+                            generation_max_tokens=generation_max_tokens,
+                            eval_max_tokens=eval_max_tokens,
+                        )
+                    )
+                    await _save_generated_h5p_package(db, user_id, chapter, content_json)
+                    generated += 1
+                    tokens_used += int(chapter_tokens or 0)
+                    log.info(
+                        "h5p pregen user=%s chapter=%s tokens=%s total_tokens=%s",
+                        user_id,
+                        chapter.id,
+                        chapter_tokens,
+                        tokens_used,
+                    )
+                except HTTPException as exc:
+                    if exc.status_code == 402:
+                        reason = "ai_budget_exhausted"
+                        break
+                    failed += 1
+                    log.warning(
+                        "h5p pregen chapter failed user=%s chapter=%s status=%s detail=%s",
+                        user_id,
+                        chapter.id,
+                        exc.status_code,
+                        str(exc.detail)[:200],
+                    )
+                except Exception as exc:
+                    failed += 1
+                    log.warning(
+                        "h5p pregen chapter failed user=%s chapter=%s: %s: %s",
+                        user_id,
+                        chapter.id,
+                        type(exc).__name__,
+                        str(exc)[:200],
+                    )
+        finally:
+            if provider is not None:
+                await _close_provider(provider)
+
+    return {
+        "user_id": user_id,
+        "generated": generated,
+        "tokens_used": tokens_used,
+        "chapters_seen": chapters_seen,
+        "skipped": skipped,
+        "failed": failed,
+        "reason": reason,
+    }
+
+
+async def run_h5p_pregen_once(
+    session_factory,
+    *,
+    day: str | None = None,
+    now: datetime | None = None,
+) -> dict:
+    current = now.astimezone(CST) if now and now.tzinfo else (now or datetime.now(CST))
+    target_day = day or current.strftime("%Y%m%d")
+    user_ids = await _active_user_ids(session_factory)
+    results = []
+    for uid in user_ids:
+        try:
+            result = await _run_for_user(
+                session_factory,
+                uid,
+                max_chapters=int(settings.H5P_PREGEN_MAX_CHAPTERS),
+                max_tokens=int(settings.H5P_PREGEN_DAILY_MAX_TOKENS),
+                generation_max_tokens=int(settings.H5P_GENERATION_MAX_TOKENS),
+                eval_max_tokens=int(settings.H5P_EVAL_MAX_TOKENS),
+            )
+        except Exception as exc:
+            log.warning(
+                "h5p pregen failed user=%s: %s: %s",
+                uid,
+                type(exc).__name__,
+                str(exc)[:200],
+            )
+            result = {"user_id": uid, "generated": 0, "failed": 1, "reason": type(exc).__name__}
+        results.append(result)
+    return {"day": target_day, "users": len(user_ids), "results": results}
+
+
+async def run_scheduler(session_factory) -> None:
+    """Daily worker: run after H5P_PREGEN_HOUR (China Standard Time)."""
+    start = datetime.now(CST)
+    # Starting the service after today's run window should not trigger an immediate
+    # batch; the next run is today only when the configured hour is still ahead.
+    last_day: str | None = (
+        start.strftime("%Y%m%d") if start.hour >= int(settings.H5P_PREGEN_HOUR) else None
+    )
+    while True:
+        try:
+            now = datetime.now(CST)
+            today = now.strftime("%Y%m%d")
+            if now.hour >= int(settings.H5P_PREGEN_HOUR) and last_day != today:
+                summary = await run_h5p_pregen_once(session_factory, day=today, now=now)
+                last_day = today
+                log.info("h5p pregen finished day=%s summary=%s", today, summary)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            log.warning("h5p pregen scheduler tick failed: %s", exc)
+        await asyncio.sleep(max(30, int(settings.H5P_PREGEN_POLL_SECONDS)))

@@ -365,6 +365,15 @@ class Settings(BaseSettings):
     DRAW_PREGEN_CARDS: int = Field(default=15, ge=5, le=60)
     DRAW_PREGEN_POLL_SECONDS: int = Field(default=300, ge=30, le=86400)
 
+    # Interactive H5P courseware: per-call output caps + daily background pregen.
+    H5P_GENERATION_MAX_TOKENS: int = Field(default=2600, ge=256, le=8192)
+    H5P_EVAL_MAX_TOKENS: int = Field(default=600, ge=128, le=4096)
+    H5P_PREGEN_ENABLED: bool = True
+    H5P_PREGEN_HOUR: int = Field(default=4, ge=0, le=23)
+    H5P_PREGEN_MAX_CHAPTERS: int = Field(default=2, ge=1, le=50)
+    H5P_PREGEN_DAILY_MAX_TOKENS: int = Field(default=40000, ge=1000, le=10_000_000)
+    H5P_PREGEN_POLL_SECONDS: int = Field(default=300, ge=30, le=86400)
+
     # CORS
     CORS_ORIGINS: List[str] = ["http://localhost:5173", "http://localhost:3000"]
 

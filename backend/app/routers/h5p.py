@@ -26,6 +26,8 @@ from app.services.chapter_challenge_ai import is_outline_only_content
 from app.services.chapter_quiz_ai import parse_json
 from app.services.chapter_quiz_service import owned_chapter
 from app.services.chapter_text import resolve_chapter_text
+from app.services.h5p_quality import validate_generated_question_set
+from app.services.h5p_virtual_learner_eval import PERSONAS, run_eval
 from app.utils.ownership import get_owned_row
 from app.utils.paths import get_uploads_dir
 from app.utils.utc import to_utc_iso, utc_now_db
@@ -50,6 +52,178 @@ async def _get_provider(db: AsyncSession, user_id: int):
     language = language_instruction(await user_locale(db, user_id))
     await db.commit()
     return provider, language
+
+
+def _provider_usage_total(provider) -> int:
+    """Read the provider's last reported token usage (0 when unavailable)."""
+    getter = getattr(provider, "get_last_usage", None)
+    if not callable(getter):
+        return 0
+    try:
+        usage = getter() or {}
+    except Exception:
+        return 0
+    if not isinstance(usage, dict):
+        return 0
+    total = usage.get("total_tokens")
+    if total is None:
+        total = int(usage.get("input_tokens") or 0) + int(usage.get("output_tokens") or 0)
+    try:
+        return max(0, int(total or 0))
+    except (TypeError, ValueError):
+        return 0
+
+
+async def _evaluate_discrimination(
+    provider,
+    content_json: dict,
+    chapter_text: str,
+    chapter_title: str,
+    *,
+    max_tokens: int | None = None,
+    usage: dict | None = None,
+):
+    """用轻量合成学习者评测生成题集的区分度（仅零基础 + 已掌握）。"""
+    async def ask(system_prompt: str, user_prompt: str) -> str:
+        response = await provider.chat(
+            [{"role": "user", "content": user_prompt}],
+            system_prompt=system_prompt,
+            max_tokens=max_tokens,
+        )
+        if usage is not None:
+            usage["tokens"] = usage.get("tokens", 0) + _provider_usage_total(provider)
+        return response
+
+    # 只跑两档人设，控制生成延迟；区分度 = 已掌握 - 零基础
+    return await run_eval(
+        content_json,
+        chapter_text,
+        ask,
+        model=str(getattr(provider, "model", "") or ""),
+        chapter_title=chapter_title,
+        personas=(PERSONAS[0], PERSONAS[2]),
+    )
+
+
+def _eval_usable(report: dict | None) -> bool:
+    """两个虚拟学习者都真的返回了作答才算有效评测；否则视为评测不可用。"""
+    if not isinstance(report, dict):
+        return False
+    personas = report.get("personas") or []
+    if len(personas) != 2:
+        return False
+    return all(any(item.get("answer") is not None for item in p.get("items", [])) for p in personas)
+
+
+def _needs_discrimination_retry(report: dict, question_count: int) -> bool:
+    if not question_count:
+        return False
+    separation = (report.get("ladder") or {}).get("separation", 0) or 0
+    easy_indexes = report.get("easy_indexes") or []
+    return separation < 0.3 or len(easy_indexes) * 2 > question_count
+
+
+async def _generate_h5p_content_with_quality(
+    provider,
+    language: str,
+    chapter_title: str,
+    body: str,
+    *,
+    generation_max_tokens: int,
+    eval_max_tokens: int,
+) -> tuple[dict, dict | None, bool, int]:
+    """Generate + validate + quick learner evaluation; shared by HTTP and daily pregen."""
+    prompt = _build_generation_prompt(chapter_title, body)
+    content_json = None
+    last_error = None
+    discrimination_retry_used = False
+    learner_eval = None
+    usage = {"tokens": 0}
+    for attempt in range(3):
+        try:
+            text = await provider.chat(
+                [{"role": "user", "content": prompt}],
+                system_prompt=language,
+                max_tokens=generation_max_tokens,
+            )
+            usage["tokens"] += _provider_usage_total(provider)
+            candidate = parse_json(text)
+            _validate_question_set(candidate)
+            validate_generated_question_set(candidate)
+        except Exception as e:
+            last_error = e
+            content_json = None
+            if attempt < 2:
+                prompt = f"{prompt}\n\n上一次输出不合规：{e}\n请严格按照格式输出有效 JSON，并修正上述质量问题。"
+            continue
+
+        # 结构+语义校验通过后，用合成学习者快速测区分度；过易则加严 prompt 重出一次
+        try:
+            eval_report = await _evaluate_discrimination(
+                provider,
+                candidate,
+                body,
+                chapter_title,
+                max_tokens=eval_max_tokens,
+                usage=usage,
+            )
+        except Exception:
+            eval_report = None
+        usable_eval = _eval_usable(eval_report)
+        if (
+            eval_report is not None
+            and usable_eval
+            and not discrimination_retry_used
+            and attempt < 2
+            and _needs_discrimination_retry(eval_report, len(candidate.get("questions") or []))
+        ):
+            discrimination_retry_used = True
+            separation = (eval_report.get("ladder") or {}).get("separation", 0)
+            easy_count = len(eval_report.get("easy_indexes") or [])
+            last_error = RuntimeError(
+                f"合成学习者评测区分度不足（已掌握-零基础正确率差 {separation}，零基础答对 {easy_count} 题）"
+            )
+            prompt = (
+                f"{prompt}\n\n上一次题集虽然格式合规，但合成学习者评测显示区分度不足："
+                f"零基础正确率与已掌握正确率差距仅 {separation}，有 {easy_count} 道题零基础也能答对。"
+                "请重新出题：提高干扰项的迷惑性，判断题设置需要理解本章适用条件才能判断的对错边界，"
+                "填空题避免直接抄题干关键词，减少只靠常识即可答对的题。"
+            )
+            continue
+
+        content_json = candidate
+        learner_eval = eval_report if usable_eval else None
+        break
+    if content_json is None:
+        raise HTTPException(status_code=503, detail=f"互动课件生成失败，请重试：{last_error}")
+    return content_json, learner_eval, discrimination_retry_used, int(usage.get("tokens") or 0)
+
+
+async def _save_generated_h5p_package(db, uid: int, chapter, content_json: dict):
+    title = f"{chapter.title} · 互动课件"
+    if len(title) > 200:
+        title = title[:200]
+    pkg = H5PPackage(
+        user_id=uid,
+        material_id=chapter.material_id,
+        chapter_id=chapter.id,
+        title=title,
+        main_library="H5P.QuestionSet",
+        h5p_json={
+            "title": title,
+            "mainLibrary": "H5P.QuestionSet",
+            "license": "U",
+            "embedTypes": ["div"],
+            "preloadedDependencies": [],
+        },
+        content_json=content_json,
+        source="ai",
+    )
+    db.add(pkg)
+    await db.flush()
+    await db.commit()
+    await db.refresh(pkg)
+    return pkg
 
 
 async def _close_provider(provider):
@@ -135,7 +309,11 @@ def _validate_question_set(content_json: dict) -> None:
 def _build_generation_prompt(chapter_title: str, chapter_content: str) -> str:
     """构建生成 H5P QuestionSet 的 prompt"""
     return f"""生成一个 H5P QuestionSet 互动课件，包含 5 道题：2 道 TrueFalse、2 道 MultiChoice、1 道 Blanks。
-题目必须来自本章正文，中文反馈。
+题目必须来自本章正文，中文反馈。硬性要求：
+1. 每道题必须带 misconception 字段，用一句中文说明该题针对的常见错误概念或错误做法（不能全部相同、不能写成正确答案）。
+2. 题干不得直接出现正确选项原文；TrueFalse 题干不得出现“（正确）/（错误）/答案：正确”等答案标记。
+3. 五道题不得重复或只做同义改写，相邻题要考察不同知识点/角度。
+4. 题干或正确项中若含算式或日期，必须确定性成立（例如 12×3=36；2024年1月1日到1月10日共9天）。
 
 章节标题：{chapter_title}
 章节正文：
@@ -153,6 +331,7 @@ def _build_generation_prompt(chapter_title: str, chapter_content: str) -> str:
   "questions": [
     {{
       "library": "H5P.TrueFalse 1.8",
+      "misconception": "把必要条件误当成充分条件",
       "params": {{
         "statement": "根据本章内容，...",
         "correct": true,
@@ -162,6 +341,7 @@ def _build_generation_prompt(chapter_title: str, chapter_content: str) -> str:
     }},
     {{
       "library": "H5P.TrueFalse 1.8",
+      "misconception": "把必要条件误当成充分条件",
       "params": {{
         "statement": "根据本章内容，...",
         "correct": false,
@@ -171,6 +351,7 @@ def _build_generation_prompt(chapter_title: str, chapter_content: str) -> str:
     }},
     {{
       "library": "H5P.MultiChoice 1.16",
+      "misconception": "只看局部条件忽略适用范围",
       "params": {{
         "question": "根据本章内容，...？",
         "answers": [
@@ -185,6 +366,7 @@ def _build_generation_prompt(chapter_title: str, chapter_content: str) -> str:
     }},
     {{
       "library": "H5P.MultiChoice 1.16",
+      "misconception": "只看局部条件忽略适用范围",
       "params": {{
         "question": "根据本章内容，...？",
         "answers": [
@@ -199,6 +381,7 @@ def _build_generation_prompt(chapter_title: str, chapter_content: str) -> str:
     }},
     {{
       "library": "H5P.Blanks 1.14",
+      "misconception": "混淆相邻的两个核心术语",
       "params": {{
         "text": "句子中用 *答案* 标空，可多个空",
         "questions": ["*答案1*", "*答案2*"],
@@ -301,53 +484,23 @@ async def generate_package(
     if not body.strip() or len(body) < 200 or is_outline_only_content(body):
         raise HTTPException(status_code=422, detail="本章内容太少，无法生成互动课件")
     
-    # 构建 prompt 并调用 AI
-    prompt = _build_generation_prompt(chapter.title, body)
     provider, language = await _get_provider(db, uid)
-    
     try:
-        content_json = None
-        last_error = None
-        for attempt in range(2):
-            try:
-                text = await provider.chat([{"role": "user", "content": prompt}], system_prompt=language)
-                content_json = parse_json(text)
-                _validate_question_set(content_json)
-                break
-            except Exception as e:
-                last_error = e
-                content_json = None
-                if attempt == 0:
-                    prompt = f"{prompt}\n\n上一次输出不合规：{e}\n请严格按照格式输出有效 JSON。"
-        if content_json is None:
-            raise HTTPException(status_code=503, detail=f"互动课件生成失败，请重试：{last_error}")
-        
-        # 保存到数据库
-        title = f"{chapter.title} · 互动课件"
-        if len(title) > 200:
-            title = title[:200]
-        
-        pkg = H5PPackage(
-            user_id=uid,
-            material_id=chapter.material_id,
-            chapter_id=chapter_id,
-            title=title,
-            main_library="H5P.QuestionSet",
-            h5p_json={
-                "title": title,
-                "mainLibrary": "H5P.QuestionSet",
-                "license": "U",
-                "embedTypes": ["div"],
-                "preloadedDependencies": [],
-            },
-            content_json=content_json,
-            source="ai",
+        from app.config import settings
+
+        content_json, learner_eval, discrimination_retry_used, _tokens = (
+            await _generate_h5p_content_with_quality(
+                provider,
+                language,
+                chapter.title,
+                body,
+                generation_max_tokens=int(settings.H5P_GENERATION_MAX_TOKENS),
+                eval_max_tokens=int(settings.H5P_EVAL_MAX_TOKENS),
+            )
         )
-        db.add(pkg)
-        await db.flush()
-        await db.commit()
+        pkg = await _save_generated_h5p_package(db, uid, chapter, content_json)
         
-        return {
+        response = {
             "id": pkg.id,
             "chapter_id": pkg.chapter_id,
             "title": pkg.title,
@@ -357,6 +510,27 @@ async def generate_package(
             "content": pkg.content_json,
             "asset_base": f"/api/h5p/{pkg.id}/assets",
         }
+        if learner_eval:
+            response["quality"] = {
+                "learner_eval": {
+                    "discrimination_retried": discrimination_retry_used,
+                    "ladder": learner_eval.get("ladder"),
+                    "warnings": learner_eval.get("warnings") or [],
+                    "easy_indexes": learner_eval.get("easy_indexes") or [],
+                    "discriminating_indexes": learner_eval.get("discriminating_indexes") or [],
+                    "personas": [
+                        {
+                            "name": p.get("name"),
+                            "label": p.get("label"),
+                            "correct": p.get("correct"),
+                            "total": p.get("total"),
+                            "accuracy": p.get("accuracy"),
+                        }
+                        for p in learner_eval.get("personas") or []
+                    ],
+                }
+            }
+        return response
     finally:
         await _close_provider(provider)
 

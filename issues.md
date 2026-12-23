@@ -2,6 +2,14 @@
 
 修 bug 流程：先写现象/病根/修法，修完贴验证证据再标已修。
 
+## 2026-12-23 H5P AI 生成：只有结构校验，无出题质量校验（已实现+已验证，待提交/热更生产）
+
+- **现象**：`POST /api/h5p/chapters/{id}/generate` 目前只校验 H5P 结构（字段非空、类型/答案存在），不拦答案泄露、相邻题重复、题干预设错误、纯换皮题；题卡也没有 `misconception`，无法支撑针对错误概念的出题与离线评测。
+- **病根**：`backend/app/routers/h5p.py::_validate_question_set/_validate_single_question` 只做结构校验；生成 prompt 也没有质量约束。
+- **修法**：新增 `backend/app/services/h5p_quality.py` 确定性质量校验（答案/关键短语不得出现在题干、相邻题相似度查重、正确项的算式/日期确定性复算、严格数量/题型 2 TrueFalse + 2 MultiChoice + 1 Blanks、每题 `misconception` 必填且非全同），生成循环接入并在校验失败时把原因回喂重试。另新增 `backend/app/services/h5p_virtual_learner_eval.py` 合成学习者评测（零基础/半懂/已掌握），生成后跑轻量两档（零基础+已掌握）区分度评测；区分度 <0.3 或零基础答对题数 >50% 时自动加严 prompt 重出一次，响应带 `quality.learner_eval`（含 `discrimination_retried`/`warnings`/`easy_indexes`/`discriminating_indexes`）。
+- **验证**：pytest 五个相关文件 → 40 passed；新增 `test_generate_retries_when_discrimination_low` 覆盖“零基础全对→加严重试一次”。canary 真生成（章节 1，POST /api/h5p/chapters/1/generate）HTTP 200、耗时 173s，返回 discrimination_retried=true、separation=0.2、warnings=[low_discrimination, many_too_easy, master_failed_questions]——重试确实触发，但第二次题集区分度仍未达标（零基础 3/5、已掌握 4/5），当前策略只重试一次后仍会接受并如实标记。
+- **状态**：已实现并通过单测 + canary 真实验证，尚未 commit / 尚未热更生产（等批准）；注意加评测后生成耗时可能到 ~2–3 分钟，生产前需确认前端/网关请求超时是否够用。
+
 ## 2026-12-22 课时页插图：空白裁片 404 与 WebP 协商（已修+已测，待部署）
 
 - **现象（页面级实测）**：全库 74 章、28 章挂图（均为资料 9），共 1944 条 figure 记录；按 Accept 逐条 GET 结果 95 条 404（去重 27 个标签，集中 `1-35/1-48/1-56…` 等），即约 4.9% 插图显示破图；单章插图字节中位 2.69 MB、均值 4.1 MB、最大 35.6 MB（附录B 章 608 条、608 图）。

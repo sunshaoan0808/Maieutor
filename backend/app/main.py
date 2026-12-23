@@ -260,6 +260,7 @@ async def lifespan(app: FastAPI):
     external_connector_worker = None
     vault_scheduler_task = None
     draw_pregen_task = None
+    h5p_pregen_task = None
     upload_image_gc_task = None
     agent_runtime_worker = None
     agent_job_recovery_worker = None
@@ -539,6 +540,16 @@ async def lifespan(app: FastAPI):
 
             draw_pregen_task = asyncio.create_task(run_draw_pregen_scheduler(async_session_maker))
             logger.info("draw pregen scheduler started hour=%s cards=%s", settings.DRAW_PREGEN_HOUR, settings.DRAW_PREGEN_CARDS)
+        if settings.H5P_PREGEN_ENABLED and settings.ENVIRONMENT.lower() not in {"test", "testing"}:
+            from app.services.h5p_pregen_worker import run_scheduler as run_h5p_pregen_scheduler
+
+            h5p_pregen_task = asyncio.create_task(run_h5p_pregen_scheduler(async_session_maker))
+            logger.info(
+                "h5p pregen scheduler started hour=%s max_chapters=%s daily_tokens=%s",
+                settings.H5P_PREGEN_HOUR,
+                settings.H5P_PREGEN_MAX_CHAPTERS,
+                settings.H5P_PREGEN_DAILY_MAX_TOKENS,
+            )
 
         if settings.ENVIRONMENT.lower() not in {"test", "testing"}:
             from app.services.upload_image_gc_service import run_upload_image_gc_scheduler
@@ -593,6 +604,9 @@ async def lifespan(app: FastAPI):
         if draw_pregen_task is not None:
             draw_pregen_task.cancel()
             await asyncio.gather(draw_pregen_task, return_exceptions=True)
+        if h5p_pregen_task is not None:
+            h5p_pregen_task.cancel()
+            await asyncio.gather(h5p_pregen_task, return_exceptions=True)
         if upload_image_gc_task is not None:
             upload_image_gc_task.cancel()
             await asyncio.gather(upload_image_gc_task, return_exceptions=True)

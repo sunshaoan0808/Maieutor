@@ -165,8 +165,10 @@ class MockProvider:
         self.responses = responses
         self.call_count = 0
         self.model = "mock-model"
+        self.call_kwargs = []
     
-    async def chat(self, messages, system_prompt=None):
+    async def chat(self, messages, system_prompt=None, **kwargs):
+        self.call_kwargs.append(dict(kwargs))
         if self.call_count >= len(self.responses):
             return "{}"
         resp = self.responses[self.call_count]
@@ -189,11 +191,11 @@ async def test_generate_success(isolated, monkeypatch):
         "passPercent": 60,
         "overallFeedback": [{"from": 0, "to": 49, "feedback": "bad"}, {"from": 50, "to": 100, "feedback": "good"}],
         "questions": [
-            {"library": "H5P.TrueFalse 1.8", "params": {"statement": "Stmt 1", "correct": True, "behaviour": {"enableRetry": True, "enableSolutionsButton": True}, "l10n": {"true": "正确", "false": "错误"}}},
-            {"library": "H5P.TrueFalse 1.8", "params": {"statement": "Stmt 2", "correct": False, "behaviour": {"enableRetry": True, "enableSolutionsButton": True}, "l10n": {"true": "正确", "false": "错误"}}},
-            {"library": "H5P.MultiChoice 1.16", "params": {"question": "Q1?", "answers": [{"text": "A", "correct": True, "tipsAndFeedback": {"chosenFeedback": "", "notChosenFeedback": ""}}, {"text": "B", "correct": False, "tipsAndFeedback": {"chosenFeedback": "", "notChosenFeedback": ""}}], "UI": {"checkAnswerButton": "检查", "showSolutionButton": "查看答案", "tryAgainButton": "重试"}, "l10n": {"correct": "正确", "incorrect": "错误"}}},
-            {"library": "H5P.MultiChoice 1.16", "params": {"question": "Q2?", "answers": [{"text": "A", "correct": False, "tipsAndFeedback": {"chosenFeedback": "", "notChosenFeedback": ""}}, {"text": "B", "correct": True, "tipsAndFeedback": {"chosenFeedback": "", "notChosenFeedback": ""}}], "UI": {"checkAnswerButton": "检查", "showSolutionButton": "查看答案", "tryAgainButton": "重试"}, "l10n": {"correct": "正确", "incorrect": "错误"}}},
-            {"library": "H5P.Blanks 1.14", "params": {"text": "Fill *blank*", "questions": ["*blank*"], "behaviour": {"enableRetry": True, "enableSolutionsButton": True}, "l10n": {"checkAnswer": "检查", "showSolution": "查看答案", "tryAgain": "重试"}}},
+            {"library": "H5P.TrueFalse 1.8", "misconception": "忽略反应发生的位置和条件", "params": {"statement": "Stmt 1", "correct": True, "behaviour": {"enableRetry": True, "enableSolutionsButton": True}, "l10n": {"true": "正确", "false": "错误"}}},
+            {"library": "H5P.TrueFalse 1.8", "misconception": "忽略反应发生的位置和条件", "params": {"statement": "Stmt 2", "correct": False, "behaviour": {"enableRetry": True, "enableSolutionsButton": True}, "l10n": {"true": "正确", "false": "错误"}}},
+            {"library": "H5P.MultiChoice 1.16", "misconception": "把概念之间的包含关系弄反", "params": {"question": "Q1?", "answers": [{"text": "A", "correct": True, "tipsAndFeedback": {"chosenFeedback": "", "notChosenFeedback": ""}}, {"text": "B", "correct": False, "tipsAndFeedback": {"chosenFeedback": "", "notChosenFeedback": ""}}], "UI": {"checkAnswerButton": "检查", "showSolutionButton": "查看答案", "tryAgainButton": "重试"}, "l10n": {"correct": "正确", "incorrect": "错误"}}},
+            {"library": "H5P.MultiChoice 1.16", "misconception": "把概念之间的包含关系弄反", "params": {"question": "Q2?", "answers": [{"text": "A", "correct": False, "tipsAndFeedback": {"chosenFeedback": "", "notChosenFeedback": ""}}, {"text": "B", "correct": True, "tipsAndFeedback": {"chosenFeedback": "", "notChosenFeedback": ""}}], "UI": {"checkAnswerButton": "检查", "showSolutionButton": "查看答案", "tryAgainButton": "重试"}, "l10n": {"correct": "正确", "incorrect": "错误"}}},
+            {"library": "H5P.Blanks 1.14", "misconception": "混淆光合作用吸入和释放的气体", "params": {"text": "Fill *blank*", "questions": ["*blank*"], "behaviour": {"enableRetry": True, "enableSolutionsButton": True}, "l10n": {"checkAnswer": "检查", "showSolution": "查看答案", "tryAgain": "重试"}}},
         ],
     }
     
@@ -235,6 +237,105 @@ async def test_generate_success(isolated, monkeypatch):
         detail = await h5p.get_package(1, db=db, current_user=current_user)
         assert detail["id"] == 1
         assert len(detail["content"]["questions"]) == 5
+
+
+@pytest.mark.asyncio
+async def test_generate_retries_after_quality_failure(isolated, monkeypatch):
+    """第一份题卡漏 misconception，应带错误重试并最终保存第二份合规题卡。"""
+    factory, uploads = isolated
+
+    def question(library, misconception, params):
+        return {"library": library, "misconception": misconception, "params": params}
+
+    valid = {
+        "intro": "Test",
+        "progressText": "第 @current 题 / 共 @total 题",
+        "passPercent": 60,
+        "overallFeedback": [{"from": 0, "to": 100, "feedback": "ok"}],
+        "questions": [
+            question("H5P.TrueFalse 1.8", "忽略反应条件", {"statement": "光反应发生在类囊体薄膜上。", "correct": True}),
+            question("H5P.TrueFalse 1.8", "把暗反应当成必须有光", {"statement": "暗反应必须在光照直射下进行。", "correct": False}),
+            question("H5P.MultiChoice 1.16", "混淆细胞呼吸场所", {"question": "有氧呼吸主要场所在哪里？", "answers": [{"text": "线粒体", "correct": True}, {"text": "细胞核", "correct": False}]}),
+            question("H5P.MultiChoice 1.16", "混淆酶的专一性", {"question": "酶的作用特点是什么？", "answers": [{"text": "具有专一性并降低活化能", "correct": True}, {"text": "为反应提供能量", "correct": False}]}),
+            question("H5P.Blanks 1.14", "混淆光合作用气体", {"text": "光合作用释放 *氧气*。", "questions": ["*氧气*"]}),
+        ],
+    }
+    broken = json.loads(json.dumps(valid, ensure_ascii=False))
+    broken["questions"][0].pop("misconception")
+
+    mock_provider = MockProvider([json.dumps(broken, ensure_ascii=False), json.dumps(valid, ensure_ascii=False)])
+
+    async def mock_create_provider(db, scenario, user_id):
+        return mock_provider
+
+    monkeypatch.setattr("app.routers.h5p.AIProviderFactory.create_provider", mock_create_provider)
+
+    async with factory() as db:
+        current_user = SimpleNamespace(id=1)
+        result = await h5p.generate_package(100, db=db, current_user=current_user)
+        assert result["content"]["questions"][0]["misconception"] == "忽略反应条件"
+        assert mock_provider.call_count == 2
+
+
+@pytest.mark.asyncio
+async def test_generate_retries_when_discrimination_low(isolated, monkeypatch):
+    """虚拟学习者测出零基础也会做全部题时，加严 prompt 重出一次并返回区分度报告。"""
+    factory, uploads = isolated
+
+    questions = [
+        {"library": "H5P.TrueFalse 1.8", "misconception": "忽略反应发生的位置和条件", "params": {"statement": "Stmt 1", "correct": True, "behaviour": {"enableRetry": True, "enableSolutionsButton": True}, "l10n": {"true": "正确", "false": "错误"}}},
+        {"library": "H5P.TrueFalse 1.8", "misconception": "忽略反应发生的位置和条件", "params": {"statement": "Stmt 2", "correct": False, "behaviour": {"enableRetry": True, "enableSolutionsButton": True}, "l10n": {"true": "正确", "false": "错误"}}},
+        {"library": "H5P.MultiChoice 1.16", "misconception": "把概念之间的包含关系弄反", "params": {"question": "Q1?", "answers": [{"text": "A", "correct": True, "tipsAndFeedback": {"chosenFeedback": "", "notChosenFeedback": ""}}, {"text": "B", "correct": False, "tipsAndFeedback": {"chosenFeedback": "", "notChosenFeedback": ""}}], "UI": {"checkAnswerButton": "检查", "showSolutionButton": "查看答案", "tryAgainButton": "重试"}, "l10n": {"correct": "正确", "incorrect": "错误"}}},
+        {"library": "H5P.MultiChoice 1.16", "misconception": "把概念之间的包含关系弄反", "params": {"question": "Q2?", "answers": [{"text": "A", "correct": False, "tipsAndFeedback": {"chosenFeedback": "", "notChosenFeedback": ""}}, {"text": "B", "correct": True, "tipsAndFeedback": {"chosenFeedback": "", "notChosenFeedback": ""}}], "UI": {"checkAnswerButton": "检查", "showSolutionButton": "查看答案", "tryAgainButton": "重试"}, "l10n": {"correct": "正确", "incorrect": "错误"}}},
+        {"library": "H5P.Blanks 1.14", "misconception": "混淆光合作用吸入和释放的气体", "params": {"text": "Fill *blank*", "questions": ["*blank*"], "behaviour": {"enableRetry": True, "enableSolutionsButton": True}, "l10n": {"checkAnswer": "检查", "showSolution": "查看答案", "tryAgain": "重试"}}},
+    ]
+
+    def qset(stem_suffix=""):
+        cloned = json.loads(json.dumps(questions, ensure_ascii=False))
+        if stem_suffix:
+            cloned[0]["params"]["statement"] += stem_suffix
+            cloned[1]["params"]["statement"] += stem_suffix
+            cloned[2]["params"]["question"] += stem_suffix
+            cloned[3]["params"]["question"] += stem_suffix
+            cloned[4]["params"]["text"] += stem_suffix
+        return {
+            "intro": "Test",
+            "progressText": "第 @current 题 / 共 @total 题",
+            "passPercent": 60,
+            "overallFeedback": [{"from": 0, "to": 100, "feedback": "ok"}],
+            "questions": cloned,
+        }
+
+    def answers(right: bool):
+        if right:
+            vals = ["true", "false", "A", "B", "blank"]
+        else:
+            vals = ["false", "true", "B", "A", "wrong"]
+        return json.dumps({"answers": [{"index": i, "answer": v} for i, v in enumerate(vals)]})
+
+    first = qset()
+    second = qset("（进阶）")
+    # 调用顺序：生成 A → 评测零基础 A → 评测已掌握 A → 生成 B → 评测零基础 B → 评测已掌握 B
+    mock_provider = MockProvider([
+        json.dumps(first, ensure_ascii=False),
+        answers(True), answers(True),
+        json.dumps(second, ensure_ascii=False),
+        answers(False), answers(True),
+    ])
+
+    async def mock_create_provider(db, scenario, user_id):
+        return mock_provider
+
+    monkeypatch.setattr("app.routers.h5p.AIProviderFactory.create_provider", mock_create_provider)
+
+    async with factory() as db:
+        result = await h5p.generate_package(100, db=db, current_user=SimpleNamespace(id=1))
+        assert mock_provider.call_count == 6
+        assert result["content"]["questions"][0]["params"]["statement"] == "Stmt 1（进阶）"
+        eval_summary = result["quality"]["learner_eval"]
+        assert eval_summary["ladder"]["separation"] == 1.0
+        assert eval_summary["easy_indexes"] == []
+        assert [p["name"] for p in eval_summary["personas"]] == ["zero", "master"]
 
 
 @pytest.mark.asyncio
