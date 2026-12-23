@@ -63,6 +63,7 @@ from app.models.memory import ConversationSummary, MemoryDeclaration, UserMemory
 from app.models.progress import MaterialProfile, OutputEvaluation  # noqa: F401
 from app.models.chapter_quiz import ChapterQuizAttempt  # noqa: F401
 from app.models.daily_feedback import DayCompletionAck  # noqa: F401
+from app.models.h5p import H5PPackage  # noqa: F401
 from app.models.motivation import MotivationQuote, MotivationSettings  # noqa: F401
 from app.models.user_profile import UserProfile  # noqa: F401
 from app.models.learning_event import LearningEvent  # noqa: F401

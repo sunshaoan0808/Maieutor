@@ -31,6 +31,11 @@ const mocks = vi.hoisted(() => ({
   deleteBookmark: vi.fn(),
   getReadingProgress: vi.fn(),
   saveReadingProgress: vi.fn(),
+  getChapterH5P: vi.fn(),
+  getH5P: vi.fn(),
+  generateH5P: vi.fn(),
+  uploadH5P: vi.fn(),
+  deleteH5P: vi.fn(),
 }))
 
 vi.mock('../../services/lessonApi', () => ({
@@ -72,6 +77,14 @@ vi.mock('../../services/chapterQuizApi', () => ({
 
 vi.mock('../../services/noteApi', () => ({
   createNote: mocks.createNote,
+}))
+
+vi.mock('../../features/h5p/h5pApi', () => ({
+  getChapterH5P: mocks.getChapterH5P,
+  getH5P: mocks.getH5P,
+  generateH5P: mocks.generateH5P,
+  uploadH5P: mocks.uploadH5P,
+  deleteH5P: mocks.deleteH5P,
 }))
 
 vi.mock('../../app/shell/shellStore', () => ({
@@ -187,6 +200,12 @@ beforeEach(() => {
     percent: 0,
     updated_at: '2026-12-13T00:00:00Z',
   })
+  // H5P mocks
+  mocks.getChapterH5P.mockResolvedValue({ items: [] })
+  mocks.getH5P.mockResolvedValue(null)
+  mocks.generateH5P.mockResolvedValue({} as any)
+  mocks.uploadH5P.mockResolvedValue({} as any)
+  mocks.deleteH5P.mockResolvedValue({ ok: true })
 })
 
 afterEach(async () => {
@@ -520,6 +539,8 @@ describe('LessonPage', () => {
           '1.1 电子封装工程',
           '短段落正文。',
           longBody,
+          '3.3 Total Damage Superposition........................................................... 40',
+          'ABSTRACT',
           '| 列一 | 列二 |\n| --- | --- |',
         ].join('\n\n'),
       },

@@ -45,6 +45,7 @@ import { LessonWrapup } from './LessonWrapup'
 import { LessonTutorCard } from './LessonTutorCard'
 import { ChallengeEntryCard } from '../learning/ChallengeEntryCard'
 import { LessonQuickChecks } from './LessonQuickChecks'
+import { H5PSection } from '../h5p/H5PSection'
 import { usePageChrome } from '../../app/shell/shellStore'
 import { invalidateToday, qk } from '../../app/queryClient'
 import { tr, trf } from '../../i18n'
@@ -170,10 +171,16 @@ function clipAskAnchor(text: string): string {
   return trimmed.length > ASK_ANCHOR_CLIP ? `${trimmed.slice(0, ASK_ANCHOR_CLIP)}…` : trimmed
 }
 
-/** 标题、代码块、表格、图片等非正文段落不挂锚点。 */
+/** 目录行：`3.3 Total Damage.... 40` / `LIST OF TABLES 9` 这类点线+页码行。 */
+const TOC_LEADER = /(?:\.{2,}|…{2,}|·{2,})\s*\d{1,3}$/
+
+/** 标题、代码块、表格、图片、目录行等非正文段落不挂锚点。 */
 function askAnchorBody(text: string): string | null {
   const trimmed = text.trim()
   if (!trimmed || headingText(trimmed) || figureLabelOf(trimmed)) return null
+  if (TOC_LEADER.test(trimmed)) return null
+  // 无句读的短碎片（页眉残留、作者/单位行）不挂锚点，免得整页都是按钮
+  if (!/[。！？.!?；;：:]/.test(trimmed) && trimmed.length < 40) return null
   if (/^(```|~~~)/.test(trimmed)) return null
   if (trimmed.startsWith('|')) return null
   if (/^(!\[|<img\b)/i.test(trimmed)) return null
@@ -1098,7 +1105,7 @@ function LessonView({ goalId, chapterId }: { goalId: number; chapterId: number }
                         >
                           {block.text}
                         </p>
-                        {askBody && (
+                        {askBody && block.kind === undefined && (
                           <div className={s.paragraphAskRow}>
                             <button
                               type="button"
@@ -1222,6 +1229,7 @@ function LessonView({ goalId, chapterId }: { goalId: number; chapterId: number }
             caption={figurePreview?.caption}
             onClose={() => setFigurePreview(null)}
           />
+          <H5PSection chapterId={chapterId} />
           {lesson && (
             <div className={s.cardEntryRow}>
               {existingCards > 0 ? (

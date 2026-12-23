@@ -858,9 +858,10 @@ app.include_router(interview_assessments.router, prefix="/api/learning", tags=["
 from app.routers import learning_handoffs, learning_outcomes
 app.include_router(learning_handoffs.router, prefix="/api/learning", tags=["学习交接卡"])
 app.include_router(learning_outcomes.router, prefix="/api/learning", tags=["目标驱动学习验收与延迟复测"])
-from app.routers import chapter_quiz, daily_feedback
+from app.routers import chapter_quiz, daily_feedback, h5p
 app.include_router(chapter_quiz.router, tags=["章节小测"])
 app.include_router(daily_feedback.router, prefix="/api/learning", tags=["学习反馈"])
+app.include_router(h5p.router, prefix="/api/h5p", tags=["互动课件"])
 app.include_router(plan_proposals.router, prefix="/api/plan-proposals", tags=["学习方案"])
 app.include_router(images.router, prefix="/api/images", tags=["图片上传"])
 app.include_router(obsidian_import.router, prefix="/api/obsidian", tags=["Obsidian 导入"])
