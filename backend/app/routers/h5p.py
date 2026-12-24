@@ -3,6 +3,7 @@ import io
 import json
 import mimetypes
 import os
+import re
 import shutil
 import tempfile
 import zipfile
@@ -123,6 +124,76 @@ def _needs_discrimination_retry(report: dict, question_count: int) -> bool:
     return separation < 0.3 or len(easy_indexes) * 2 > question_count
 
 
+_JSON_ESCAPE_CHARS = set('"\\/bfnrtu')
+
+
+def _repair_json_common_slips(text: str) -> str:
+    """Repair common LLM JSON slips without touching valid JSON.
+
+    Handles unescaped control chars/newlines inside strings, LaTeX-style
+    invalid backslash escapes (e.g. ``\\alpha``), and trailing commas.
+    """
+    out: list[str] = []
+    in_string = False
+    escaping = False
+    for ch in text:
+        if in_string:
+            if escaping:
+                if ch in _JSON_ESCAPE_CHARS:
+                    out.append(ch)
+                else:
+                    out.append("\\" + ch)
+                escaping = False
+                continue
+            if ch == "\\":
+                out.append(ch)
+                escaping = True
+                continue
+            if ch == '"':
+                in_string = False
+                out.append(ch)
+                continue
+            if ch == "\n":
+                out.append("\\n")
+                continue
+            if ch == "\r":
+                out.append("\\r")
+                continue
+            if ch == "\t":
+                out.append("\\t")
+                continue
+            if ord(ch) < 0x20:
+                out.append("\\u%04x" % ord(ch))
+                continue
+            out.append(ch)
+            continue
+        if ch == '"':
+            in_string = True
+            out.append(ch)
+            continue
+        if ch in "}]":
+            while out and out[-1] in " \t\r\n":
+                out.pop()
+            if out and out[-1] == ",":
+                out.pop()
+        out.append(ch)
+    return "".join(out)
+
+
+def _parse_h5p_json(text: str) -> dict:
+    """Parse model JSON, retrying once after repairing common syntax slips."""
+    try:
+        return parse_json(text)
+    except Exception as first_error:
+        repaired = _repair_json_common_slips(str(text or ""))
+        if repaired and repaired != text:
+            try:
+                return parse_json(repaired)
+            except Exception:
+                pass
+        raise first_error
+
+
 async def _generate_h5p_content_with_quality(
     provider,
     language: str,
@@ -131,14 +202,20 @@ async def _generate_h5p_content_with_quality(
     *,
     generation_max_tokens: int,
     eval_max_tokens: int,
+    usage_sink: dict | None = None,
 ) -> tuple[dict, dict | None, bool, int]:
-    """Generate + validate + quick learner evaluation; shared by HTTP and daily pregen."""
+    """Generate + validate + quick learner evaluation; shared by HTTP and daily pregen.
+
+    ``usage_sink`` (optional) is updated in place with cumulative token usage so
+    callers such as the daily worker can still charge failed attempts.
+    """
     prompt = _build_generation_prompt(chapter_title, body)
     content_json = None
     last_error = None
     discrimination_retry_used = False
     learner_eval = None
-    usage = {"tokens": 0}
+    usage = usage_sink if usage_sink is not None else {"tokens": 0}
+    usage.setdefault("tokens", 0)
     for attempt in range(3):
         try:
             text = await provider.chat(
@@ -147,7 +224,12 @@ async def _generate_h5p_content_with_quality(
                 max_tokens=generation_max_tokens,
             )
             usage["tokens"] += _provider_usage_total(provider)
-            candidate = parse_json(text)
+            if bool(getattr(provider, "last_response_truncated", False)):
+                raise ValueError(
+                    f"模型输出达到 max_tokens={generation_max_tokens} 上限被截断，"
+                    "请精简各题反馈文字后输出完整 JSON"
+                )
+            candidate = _parse_h5p_json(text)
             _validate_question_set(candidate)
             validate_generated_question_set(candidate)
         except Exception as e:

@@ -179,6 +179,57 @@ class MockProvider:
         pass
 
 
+class TruncatedProvider:
+    """Provider reporting truncation on every call."""
+
+    last_response_truncated = True
+
+    def __init__(self):
+        self.calls = 0
+
+    async def chat(self, messages, system_prompt=None, **kwargs):
+        self.calls += 1
+        return '{"intro": "x"}'
+
+    def get_last_usage(self):
+        return {"total_tokens": 500}
+
+
+def test_parse_h5p_json_repairs_common_slips():
+    raw = '```json\n{"a": "value,]", "b": "\\alpha + \\sigma", "c": 1,}\n```'
+    parsed = h5p._parse_h5p_json(raw)
+    assert parsed["a"] == "value,]"
+    assert parsed["b"] == "\\alpha + \\sigma"
+    assert parsed["c"] == 1
+
+
+def test_parse_h5p_json_repairs_raw_newlines():
+    raw = '{"a": "line1\nline2"}'
+    parsed = h5p._parse_h5p_json(raw)
+    assert parsed["a"] == "line1\nline2"
+
+
+@pytest.mark.asyncio
+async def test_generate_reports_truncation_and_counts_failed_tokens():
+    provider = TruncatedProvider()
+    sink = {"tokens": 0}
+    with pytest.raises(HTTPException) as exc:
+        await h5p._generate_h5p_content_with_quality(
+            provider,
+            "",
+            "Test Chapter",
+            "body",
+            generation_max_tokens=6000,
+            eval_max_tokens=600,
+            usage_sink=sink,
+        )
+    assert exc.value.status_code == 503
+    assert "截断" in str(exc.value.detail)
+    assert provider.calls == 3
+    assert sink["tokens"] == 1500
+
+
+
 @pytest.mark.asyncio
 async def test_generate_success(isolated, monkeypatch):
     """测试生成成功"""

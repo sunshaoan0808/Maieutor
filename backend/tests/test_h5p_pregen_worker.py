@@ -114,3 +114,95 @@ async def test_pregen_stops_at_chapter_cap(factory, monkeypatch):
 @pytest.mark.asyncio
 async def test_active_users_skips_empty_model(factory):
     assert await h5p_pregen_worker._active_user_ids(factory) == [3]
+
+
+@pytest.mark.asyncio
+async def test_pregen_counts_failed_attempt_tokens(factory, monkeypatch):
+    from fastapi import HTTPException
+
+    async def fake_get_provider(db, user_id):
+        return object(), ""
+
+    async def fake_generate(provider, language, title, body, **kwargs):
+        sink = kwargs.get("usage_sink")
+        if sink is not None:
+            sink["tokens"] = 7000
+        raise HTTPException(status_code=503, detail="互动课件生成失败")
+
+    async def fake_close(provider):
+        return None
+
+    monkeypatch.setattr(h5p, "_get_provider", fake_get_provider)
+    monkeypatch.setattr(h5p, "_generate_h5p_content_with_quality", fake_generate)
+    monkeypatch.setattr(h5p, "_close_provider", fake_close)
+
+    result = await h5p_pregen_worker._run_for_user(
+        factory,
+        1,
+        max_chapters=2,
+        max_tokens=40000,
+        generation_max_tokens=2600,
+        eval_max_tokens=600,
+    )
+
+    assert result["generated"] == 0
+    assert result["failed"] == 3
+    # 每次失败尝试的 token 也计入每日上限
+    assert result["tokens_used"] == 21000
+
+
+@pytest.mark.asyncio
+async def test_failed_chapter_cools_down_then_retries(factory, monkeypatch):
+    from datetime import datetime, timedelta, timezone
+
+    async def fake_get_provider(db, user_id):
+        return object(), ""
+
+    async def fake_generate(provider, language, title, body, **kwargs):
+        raise RuntimeError("bad json")
+
+    async def fake_close(provider):
+        return None
+
+    monkeypatch.setattr(h5p, "_get_provider", fake_get_provider)
+    monkeypatch.setattr(h5p, "_generate_h5p_content_with_quality", fake_generate)
+    monkeypatch.setattr(h5p, "_close_provider", fake_close)
+
+    day1 = datetime(2026, 12, 24, 4, 5, tzinfo=timezone(timedelta(hours=8)))
+    first = await h5p_pregen_worker._run_for_user(
+        factory,
+        1,
+        max_chapters=1,
+        max_tokens=40000,
+        generation_max_tokens=2600,
+        eval_max_tokens=600,
+        now=day1,
+    )
+    assert first["failed"] == 3
+
+    # 冷却期内不再尝试这些失败章节
+    second = await h5p_pregen_worker._run_for_user(
+        factory,
+        1,
+        max_chapters=1,
+        max_tokens=40000,
+        generation_max_tokens=2600,
+        eval_max_tokens=600,
+        now=day1 + timedelta(hours=12),
+    )
+    assert second["failed"] == 0
+    assert second["chapters_seen"] == 0
+    assert second["reason"] == "cooldown"
+
+    # 冷却期结束后重新尝试
+    third = await h5p_pregen_worker._run_for_user(
+        factory,
+        1,
+        max_chapters=1,
+        max_tokens=40000,
+        generation_max_tokens=2600,
+        eval_max_tokens=600,
+        now=day1 + timedelta(hours=25),
+    )
+    assert third["failed"] == 3
+
