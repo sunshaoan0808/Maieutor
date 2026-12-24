@@ -2,6 +2,14 @@
 
 修 bug 流程：先写现象/病根/修法，修完贴验证证据再标已修。
 
+## 2026-12-24 H5P 预生成批次 4/6 章 JSON 失败 + 失败重试不吃限额（已修+已部署）
+
+- **现象**：04:00 CST 首轮自动预生成，user 2 的章节 2/3/5/6 全部失败（3 次重试 ×4 章共 28 次调用、约 3.9 万 token 打水漂），报 `503 互动课件生成失败：Expecting ',' delimiter`；仅章节 4、7 成功（都在 20:06:57 UTC 落库，晚于批次开头，说明中途才成）。失败章节不扣 token、不记失败，第二天还会原样重试同一批。
+- **病根**：①`_generate_h5p_content_with_quality` 不检查 `provider.last_response_truncated`，6000 输出上限截断时只表现为 JSONDecodeError；②生成/失败都不把 token 回写 `usage` sink，worker 只在成功时累加（失败白烧限额）；③`_missing_chapters` 无失败冷却，永远按 id 顺序先试最前面的缺章。
+- **修法**：`h5p.py` 新增 `_parse_h5p_json`/`_repair_json_common_slips`（末尾逗号、裸换行、非法 `\x` 转义修复后再解析），截断时抛明确错误；`_generate_h5p_content_with_quality` 新增 `usage_sink`，每次 provider 调用后立即记账（成功/失败/截断都算）；worker 异常分支也把 sink 里 token 加进 `tokens_used`；新增 `h5p_pregen_chapter_failures` 表（alembic `20261224_116`，`revises 20261222_115`）记录 `failure_count/last_failed_at/last_error`，`_missing_chapters` 过滤 24h 内失败过的章节（`H5P_PREGEN_FAILURE_COOLDOWN_HOURS=24`，冷却期内 `reason=cooldown`）；`H5P_GENERATION_MAX_TOKENS` 默认 6000→8000（cap 仍 8192）。
+- **验证**：`pytest tests/test_h5p*.py` → 39 passed（新增 JSON 修复 2 例、截断记账 1 例、失败 token 计入上限 1 例、失败冷却→重试 1 例）；临时 sqlite `alembic upgrade head` 建表正确、`downgrade 20261222_115` 可回退；生产迁移日志 `20261222_115 -> 20261224_116`、`alembic_version=20261224_116`、`\d h5p_pregen_chapter_failures` 表存在；`maieutor-backend-1` healthy，环境变量 `H5P_GENERATION_MAX_TOKENS=8000`、`H5P_PREGEN_FAILURE_COOLDOWN_HOURS=24`；DB 备份 `/root/backups/mnemox-postgres-20261224T122923Z.dump`（含 metadata/sha256），回滚镜像 tag `maieutor-backend:rollback-20261224-before-h5pfix`。commit `ac304a7`。
+- **状态**：已部署生产；失败章节处于 24h 冷却，明早 04:00 会重新尝试；后续观察是否仍有 JSON 截断。
+
 ## 2026-12-23 H5P 每日后台预生成与 token 限额（已实现+已部署）
 
 - **需求**：每天后台预生成缺失的互动课件，同时控制 token 消耗。
