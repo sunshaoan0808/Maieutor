@@ -371,7 +371,9 @@ class Settings(BaseSettings):
     H5P_PREGEN_ENABLED: bool = True
     H5P_PREGEN_HOUR: int = Field(default=4, ge=0, le=23)
     H5P_PREGEN_MAX_CHAPTERS: int = Field(default=2, ge=1, le=50)
-    H5P_PREGEN_DAILY_MAX_TOKENS: int = Field(default=40000, ge=1000, le=10_000_000)
+    # Checked before each chapter starts, so with MAX_CHAPTERS=2 the cap must cover
+    # two chapters (~34k tokens each measured 2026-12-25) to be a real upper bound.
+    H5P_PREGEN_DAILY_MAX_TOKENS: int = Field(default=80000, ge=1000, le=10_000_000)
     H5P_PREGEN_POLL_SECONDS: int = Field(default=300, ge=30, le=86400)
     H5P_PREGEN_FAILURE_COOLDOWN_HOURS: int = Field(default=24, ge=0, le=720)
 
