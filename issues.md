@@ -2,6 +2,14 @@
 
 修 bug 流程：先写现象/病根/修法，修完贴验证证据再标已修。
 
+## 2026-12-25 H5P 每日预生成 token 限额与章节数口径对齐（已修+已部署）
+
+- **现象**：2026-12-25 04:00 CST 自动批次 user 2 生成章节 2、3（各 5 题、落库正常），但日志 `total_tokens=67798`，超过 `H5P_PREGEN_DAILY_MAX_TOKENS=40000` 69%。
+- **病根**：`_run_for_user` 只在开始下一章前检查 `tokens_used >= max_tokens`，单章真实消耗约 3.4 万（含评测与重试），40000 覆盖不了 2 章，所以“2 章/日”实际吃 6.8 万。
+- **修法**：`H5P_PREGEN_DAILY_MAX_TOKENS` 默认 40000→80000（`backend/app/config.py` + `docker-compose.yml`），与 `H5P_PREGEN_MAX_CHAPTERS=2` 的单日最坏消耗对齐，保留为章级熔断；不改 worker 逻辑。
+- **验证**：`pytest tests/test_h5p_pregen_worker.py`（3 passed）；重建 `maieutor-backend` 镜像并 `up -d --no-deps backend`，`docker exec maieutor-backend-1 env | grep H5P_PREGEN_DAILY_MAX_TOKENS` → 80000，`/health/live` 200，启动日志 `h5p pregen scheduler started hour=4 max_chapters=2 daily_tokens=80000`；DB 备份 `/root/backups/mnemox-postgres-20261225T*.dump`。
+- **状态**：已部署生产；user 2 剩余章节 5、6 待次日 04:00 CST 补齐。
+
 ## 2026-12-24 H5P 预生成批次 4/6 章 JSON 失败 + 失败重试不吃限额（已修+已部署）
 
 - **现象**：04:00 CST 首轮自动预生成，user 2 的章节 2/3/5/6 全部失败（3 次重试 ×4 章共 28 次调用、约 3.9 万 token 打水漂），报 `503 互动课件生成失败：Expecting ',' delimiter`；仅章节 4、7 成功（都在 20:06:57 UTC 落库，晚于批次开头，说明中途才成）。失败章节不扣 token、不记失败，第二天还会原样重试同一批。
