@@ -34,15 +34,65 @@ class _GeneratedLesson(BaseModel):
     quick_checks: list[_GeneratedQuickCheck] = Field(min_length=3, max_length=3)
 
 
+def _even_slice(text: str, width: int) -> str:
+    """取开头和结尾，中间用省略号连接；用于每页内部压缩。"""
+    if len(text) <= width:
+        return text
+    if width <= 12:
+        return text[:width]
+    head = max(1, (width - 1) // 2)
+    tail = max(1, width - 1 - head)
+    return text[:head].rstrip() + "…" + text[-tail:].lstrip()
+
+
 def _source_excerpt(content: str) -> str:
-    """Keep the beginning of the chapter, and the page markers inside it."""
+    """为课时包准备原文。
+
+    不是只截开头：<= MAX_SOURCE_CHARS 全量原样提供；超长时按页均匀取样，
+    覆盖全课首尾（包含首尾页标记），避免 20k 字的大章后半段完全不参与备课。
+    重切后的课时均 <= 6000 字，正常路径不会触发压缩。
+    """
+    content = content or ""
     if len(content) <= MAX_SOURCE_CHARS:
         return content
-    excerpt = content[:MAX_SOURCE_CHARS]
-    markers = list(re.finditer(r"\[第\s*\d+\s*页\]", excerpt))
-    if markers:
-        return excerpt
-    return excerpt
+
+    markers = list(re.finditer(r"\[第\s*\d+\s*页\]", content))
+    if not markers:
+        # 没有页标记时，按 8 个均匀窗口覆盖全文（窗口包含头尾）。
+        windows = 8
+        width = max(60, (MAX_SOURCE_CHARS - 80) // windows - 8)
+        pieces = []
+        for index in range(windows):
+            start = round(index * (len(content) - width) / (windows - 1)) if windows > 1 else 0
+            start = max(0, start)
+            pieces.append(f"[片段 {index + 1}/{windows}]" + _even_slice(content[start:start + width], width))
+        return "\n".join(pieces)[:MAX_SOURCE_CHARS]
+
+    pages: list[tuple[str, str]] = []
+    for index, marker in enumerate(markers):
+        end = markers[index + 1].start() if index + 1 < len(markers) else len(content)
+        body = content[marker.end():end].strip()
+        pages.append((marker.group(0), body))
+
+    marker_cost = sum(len(marker) + 1 for marker, _ in pages)
+    max_pages = max(6, (MAX_SOURCE_CHARS - 80) // 170)
+    if len(pages) > max_pages or marker_cost + 60 * len(pages) > MAX_SOURCE_CHARS:
+        # 页数太多：均匀抽页，但首尾页一定保留。
+        count = min(len(pages), max_pages)
+        indices = sorted({
+            round(i * (len(pages) - 1) / max(1, count - 1)) for i in range(count)
+        } | {0, len(pages) - 1})
+        pages = [pages[i] for i in indices]
+        marker_cost = sum(len(marker) + 1 for marker, _ in pages)
+
+    header = "（原课时超出单次备课上限，以下按页均匀节选并保留首尾页，覆盖全课）\n"
+    budget = max(100, MAX_SOURCE_CHARS - len(header) - marker_cost - len(pages))
+    width = max(16, budget // max(1, len(pages)))
+    rendered = [header.rstrip()]
+    for marker, body in pages:
+        rendered.append(f"{marker} {_even_slice(body, width)}".rstrip())
+    out = "\n".join(rendered)
+    return out[:MAX_SOURCE_CHARS]
 
 
 def _prompt(chapter, material, language: str, chapter_text: str | None = None) -> str:

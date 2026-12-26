@@ -27,6 +27,7 @@ class Goal(Base):
     plan_per_session = Column(Integer, comment="每个学习日的章节数")
     plan_start_date = Column(Date, comment="计划开始日期")
     plan_last_generated_week = Column(Date, comment="最后生成任务的周起始日期")
+    course_outcomes = Column(JSON, nullable=True, comment="课程级学习目标（3–5 条，含对应课时）")
 
     created_at = Column(DateTime, server_default=func.now(), comment="创建时间")
     updated_at = Column(DateTime, server_default=func.now(), onupdate=func.now(), comment="更新时间")

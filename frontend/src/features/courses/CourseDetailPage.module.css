@@ -285,6 +285,61 @@
   color: var(--mx-ink-soft);
 }
 
+.outcomeList {
+  margin: 0.75rem 0 0;
+  padding-left: 1.15rem;
+  display: grid;
+  gap: 0.45rem;
+  font-size: var(--mx-type-caption);
+  color: var(--mx-ink);
+}
+.outcomeItem { padding-left: 0.15rem; line-height: 1.55; overflow-wrap: anywhere; }
+.outcomeMeta {
+  margin-left: 0.45rem;
+  color: var(--mx-ink-soft);
+  font-size: var(--mx-type-meta);
+}
+
+.healthRow { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem 0.75rem; }
+.healthBadge {
+  padding: 0.15rem 0.55rem;
+  border-radius: var(--mx-r-full);
+  font-size: var(--mx-type-meta);
+  font-weight: 600;
+}
+.healthBadgeOk { background: var(--mx-success-soft); color: var(--mx-success); }
+.healthBadgeWarn { background: var(--mx-warning-soft); color: var(--mx-warning); }
+.healthBadgeBlock { background: var(--mx-danger-soft); color: var(--mx-danger); }
+.healthMeta { font-size: var(--mx-type-caption); color: var(--mx-ink-soft); }
+
+.healthIssues {
+  margin: 0.7rem 0 0;
+  padding-left: 1.1rem;
+  display: grid;
+  gap: 0.3rem;
+  font-size: var(--mx-type-caption);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.healthIssueWarn { color: var(--mx-warning); }
+.healthIssueBlock { color: var(--mx-danger); }
+
+.healthActions {
+  margin-top: 0.75rem;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.6rem;
+}
+.healthActions p { margin: 0; flex: 1 1 14rem; }
+.healthError {
+  margin: 0.6rem 0 0;
+  font-size: var(--mx-type-caption);
+  color: var(--mx-danger);
+  overflow-wrap: anywhere;
+}
+
 .reportLink {
   display: inline-flex;
   align-items: center;

@@ -5,8 +5,10 @@ import tempfile
 import unittest
 from datetime import timedelta
 from pathlib import Path
+from unittest.mock import AsyncMock, patch
 
 import httpx
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 from app.auth import create_access_token
@@ -63,10 +65,15 @@ class CoursesApiTests(unittest.IsolatedAsyncioTestCase):
         self.temp.cleanup()
 
     async def create_material(
-        self, user_id: int, title: str, chapters: list[tuple[str, int, str]] | None = None,
+        self,
+        user_id: int,
+        title: str,
+        chapters: list[tuple[str, int, str]] | None = None,
+        *,
+        content: str = "",
     ) -> tuple[int, list[int]]:
         async with self.factory.begin() as db:
-            material = Material(user_id=user_id, title=title, content="", file_type="md")
+            material = Material(user_id=user_id, title=title, content=content, file_type="md")
             db.add(material)
             await db.flush()
             chapter_ids = []
@@ -265,6 +272,99 @@ class CoursesApiTests(unittest.IsolatedAsyncioTestCase):
         action = response.json()
         self.assertEqual(action["kind"], "done")
         self.assertEqual(action["target"], "/coach")
+
+    async def test_course_health_and_repair_rebuild_oversized_lesson(self):
+        source = "第 1 章 印刷工艺\n" + "甲" * 8000
+        material_id, chapter_ids = await self.create_material(
+            self.user_id,
+            "SMT 核心工艺解析",
+            [("第 1 章 印刷工艺", 0, "甲" * 8000)],
+            content=source,
+        )
+        goal_id = await self.create_goal(
+            self.user_id, "SMT 核心工艺解析", material_id,
+            current_chapter_id=chapter_ids[0],
+        )
+        async with self.factory.begin() as db:
+            goal = await db.get(Goal, goal_id)
+            goal.course_outcomes = [{"text": "旧目标", "lesson_ids": [chapter_ids[0]]}]
+
+        health_response = await self.client.get(f"/api/courses/{goal_id}/health", headers=self.auth)
+        self.assertEqual(health_response.status_code, 200, health_response.text)
+        health = health_response.json()
+        self.assertEqual(health["status"], "block")
+        self.assertTrue(health["repairable"])
+        self.assertTrue(health["has_outcomes"])
+        self.assertIn("oversized_lessons", [issue["code"] for issue in health["issues"]])
+
+        blocked = await self.client.post(f"/api/courses/{goal_id}/outcomes/generate", headers=self.auth)
+        self.assertEqual(blocked.status_code, 409, blocked.text)
+
+        repair_response = await self.client.post(
+            f"/api/courses/{goal_id}/curriculum/repair", headers=self.auth,
+        )
+        self.assertEqual(repair_response.status_code, 200, repair_response.text)
+        repair = repair_response.json()
+        self.assertTrue(repair["changed"])
+        self.assertNotEqual(repair["after"]["status"], "block")
+        self.assertEqual(
+            [i for i in repair["after"]["issues"] if i["severity"] == "block"], [],
+        )
+        self.assertEqual(repair["lessons"]["count"], 2)
+        self.assertLessEqual(repair["lessons"]["max_chars"], 6000)
+        self.assertTrue(repair["outcomes_cleared"])
+
+        async with self.factory() as db:
+            chapters = (await db.execute(
+                select(Chapter).where(Chapter.material_id == material_id).order_by(Chapter.order_index)
+            )).scalars().all()
+            self.assertEqual(len(chapters), 2)
+            self.assertEqual(int(chapters[0].id), chapter_ids[0])
+            self.assertTrue(all(chapter.parent_id is None for chapter in chapters))
+
+    async def test_course_outcomes_generate_persists_and_is_visible_in_health(self):
+        material_id, chapter_ids = await self.create_material(
+            self.user_id, "课程资料", [("第 1 章 工艺", 0, "字" * 4000)],
+            content="第 1 章 工艺\n" + "字" * 4000,
+        )
+        goal_id = await self.create_goal(self.user_id, "课程", material_id)
+        outcomes = [{"text": "能解释印刷工艺关键参数", "lesson_ids": [chapter_ids[0]]}]
+
+        with patch(
+            "app.routers.courses.AIProviderFactory.create_provider",
+            new=AsyncMock(return_value=object()),
+        ), patch(
+            "app.routers.courses.close_provider_safely",
+            new=AsyncMock(),
+        ), patch(
+            "app.services.course_outcomes.generate_course_outcomes",
+            new=AsyncMock(return_value=outcomes),
+        ):
+            response = await self.client.post(
+                f"/api/courses/{goal_id}/outcomes/generate", headers=self.auth,
+            )
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json()["outcomes"], outcomes)
+
+        health_response = await self.client.get(f"/api/courses/{goal_id}/health", headers=self.auth)
+        self.assertEqual(health_response.status_code, 200, health_response.text)
+        health = health_response.json()
+        self.assertTrue(health["has_outcomes"])
+        self.assertEqual(health["outcomes"], outcomes)
+
+    async def test_course_health_hides_other_users_course(self):
+        material_id, _ = await self.create_material(
+            self.other_id, "别人的资料", [("第 1 章", 0, "内容" * 10)],
+        )
+        goal_id = await self.create_goal(self.other_id, "别人的课程", material_id)
+
+        response = await self.client.get(f"/api/courses/{goal_id}/health", headers=self.auth)
+        self.assertEqual(response.status_code, 404)
+
+        repair_response = await self.client.post(
+            f"/api/courses/{goal_id}/curriculum/repair", headers=self.auth,
+        )
+        self.assertEqual(repair_response.status_code, 404)
 
     async def test_next_action_suggests_first_course_when_none_exist(self):
         response = await self.client.get("/api/next-action", headers=self.auth)

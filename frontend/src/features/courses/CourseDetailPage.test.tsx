@@ -6,12 +6,17 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { CourseItem } from '../../services/courseApi'
 import type { GoalTaskItem } from '../../services/goalApi'
 import { CourseDetailPage } from './CourseDetailPage'
-import { getCourses } from '../../services/courseApi'
+import { getCourseHealth, getCourses, repairCourseCurriculum } from '../../services/courseApi'
 import { listGoalTasks } from '../../services/goalApi'
 import { getTaskEvaluations } from '../../services/learningApi'
 
 vi.mock('../../app/shell/shellStore', () => ({ usePageChrome: () => undefined }))
-vi.mock('../../services/courseApi', () => ({ getCourses: vi.fn() }))
+vi.mock('../../services/courseApi', () => ({
+  getCourses: vi.fn(),
+  getCourseHealth: vi.fn(),
+  repairCourseCurriculum: vi.fn(),
+  generateCourseOutcomes: vi.fn(),
+}))
 vi.mock('../../services/goalApi', () => ({ listGoalTasks: vi.fn() }))
 vi.mock('../../services/learningApi', () => ({ getTaskEvaluations: vi.fn() }))
 vi.mock('../roadmap/RoadmapPage', () => ({
@@ -40,6 +45,22 @@ const course: CourseItem = {
 
 function task(partial: Partial<GoalTaskItem> & { id: number; title: string }): GoalTaskItem {
   return { goal_id: 12, status: 'pending', ...partial }
+}
+
+const health = {
+  goal_id: 12,
+  material_id: 9,
+  status: 'ok' as const,
+  repairable: false,
+  issues: [],
+  metrics: {
+    top_level_lessons: 12, all_chapter_rows: 12, content_chars: 48000,
+    min_chars: 3200, median_chars: 4000, max_chars: 5600,
+    oversized: 0, empty: 0, misparented: 0, mixed: 0,
+    pack_ready: 12, pack_coverage: 1,
+  },
+  has_outcomes: true,
+  outcomes: [],
 }
 
 const tasks: GoalTaskItem[] = [
@@ -88,8 +109,11 @@ async function renderAt(entry: string) {
 beforeEach(() => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
   vi.mocked(getCourses).mockReset()
+  vi.mocked(getCourseHealth).mockReset()
+  vi.mocked(repairCourseCurriculum).mockReset()
   vi.mocked(listGoalTasks).mockReset()
   vi.mocked(getTaskEvaluations).mockReset()
+  vi.mocked(getCourseHealth).mockResolvedValue(health)
   client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   host = document.createElement('div')
   document.body.append(host)
@@ -156,6 +180,38 @@ describe('CourseDetailPage', () => {
     expect(host.textContent).toContain('已完成任务')
     expect(host.textContent).toContain('试点关卡任务')
     expect(host.textContent).toContain('88 分 · 通过')
+  })
+
+  it('shows course outcomes and a blocking health issue, then repairs the curriculum', async () => {
+    vi.mocked(getCourses).mockResolvedValue({ courses: [course], primary_goal_id: 12 })
+    vi.mocked(listGoalTasks).mockResolvedValue(tasks)
+    vi.mocked(getCourseHealth).mockResolvedValue({
+      ...health,
+      status: 'block',
+      repairable: true,
+      issues: [{ code: 'oversized', severity: 'block', count: 2, message: '2 节超过 6000 字' }],
+      outcomes: [{ text: '能解释印刷工艺的关键参数', lesson_ids: [101, 102] }],
+    })
+    vi.mocked(repairCourseCurriculum).mockResolvedValue({
+      goal_id: 12,
+      changed: true,
+      lessons: { count: 8, reused_rows: 8, created_rows: 0, min_chars: 3200, max_chars: 5600, short_source_lessons: [] },
+    })
+
+    await renderAt('/courses/12?tab=eval')
+
+    expect(host.textContent).toContain('能解释印刷工艺的关键参数')
+    expect(host.textContent).toContain('对应 2 个课时')
+    expect(host.textContent).toContain('2 节超过 6000 字')
+    expect(host.textContent).toContain('需整理')
+
+    const repairButton = Array.from(host.querySelectorAll('button')).find(btn => btn.textContent?.includes('整理课程结构'))
+    expect(repairButton).toBeTruthy()
+    await act(async () => { (repairButton as HTMLButtonElement).click() })
+    await flush()
+
+    expect(vi.mocked(repairCourseCurriculum)).toHaveBeenCalledWith(12)
+    expect(host.textContent).toContain('已整理为 8 节')
   })
 
   it('shows a friendly notice when the course does not exist', async () => {

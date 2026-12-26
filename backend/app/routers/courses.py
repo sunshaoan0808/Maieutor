@@ -5,10 +5,12 @@ from collections import defaultdict
 from datetime import datetime
 from typing import Optional
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy import case, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.ai.base import close_provider_safely
+from app.ai.factory import AIProviderFactory
 from app.auth import get_current_user
 from app.database import get_db
 from app.models.goal import Goal, Task
@@ -25,6 +27,9 @@ from app.schemas.course import (
     CoursesResponse,
     NextActionResponse,
 )
+from app.services.course_outcomes import generate_and_store_course_outcomes
+from app.services.curriculum_quality import audit_curriculum
+from app.services.curriculum_repair import repair_material_curriculum
 from app.services.review_due_count import count_due_reviews
 from app.services.user_today import user_today
 from app.utils.utc import utc_now_db
@@ -226,6 +231,144 @@ async def list_courses(
     snapshot = await _course_snapshot(db, int(current_user.id))
     return CoursesResponse(courses=[CourseItem(**course) for course in snapshot["courses"]],
                            primary_goal_id=snapshot["primary_goal_id"])
+
+
+@router.get("/courses/{goal_id}/health")
+async def get_course_health(
+    goal_id: int,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """课程体检：结构、正文大小、串章、课时包覆盖和课程目标。"""
+    goal = await db.scalar(
+        select(Goal).where(Goal.id == goal_id, Goal.user_id == int(current_user.id))
+    )
+    if goal is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="课程不存在")
+    if goal.material_id is None:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="课程还没有关联资料")
+    material = await db.scalar(
+        select(Material).where(Material.id == int(goal.material_id), Material.user_id == int(current_user.id))
+    )
+    if material is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="课程资料不存在")
+    chapters = list((await db.execute(
+        select(Chapter)
+        .where(Chapter.material_id == material.id)
+        .order_by(Chapter.order_index.asc().nulls_last(), Chapter.id.asc())
+    )).scalars().all())
+    report = audit_curriculum(material, chapters)
+    outcomes = goal.course_outcomes if isinstance(goal.course_outcomes, list) else []
+    report.update({
+        "goal_id": int(goal.id),
+        "material_id": int(material.id),
+        "has_outcomes": bool(outcomes),
+        "outcomes": outcomes,
+        "repairable": report["status"] == "block" and bool(
+            (material.content or "").strip()
+            or any((chapter.content or "").strip() for chapter in chapters)
+        ),
+    })
+    return report
+
+
+@router.post("/courses/{goal_id}/curriculum/repair")
+async def repair_course_curriculum(
+    goal_id: int,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """一键整理课程：从资料原文重建 3000–6000 字顶层课时，保留旧章节 ID。"""
+    goal = await db.scalar(
+        select(Goal).where(Goal.id == goal_id, Goal.user_id == int(current_user.id))
+    )
+    if goal is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="课程不存在")
+    if goal.material_id is None:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="课程还没有关联资料")
+    material = await db.scalar(
+        select(Material).where(Material.id == int(goal.material_id), Material.user_id == int(current_user.id))
+    )
+    if material is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="课程资料不存在")
+    chapters = list((await db.execute(
+        select(Chapter)
+        .where(Chapter.material_id == material.id)
+        .order_by(Chapter.order_index.asc().nulls_last(), Chapter.id.asc())
+    )).scalars().all())
+    try:
+        summary = await repair_material_curriculum(db, material, chapter_rows=chapters)
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+    outcomes_cleared = False
+    if summary.get("changed"):
+        # 重建后课时 ID/标题可能变化，旧目标需要按新结构重新生成。
+        goals = (await db.execute(
+            select(Goal).where(Goal.material_id == material.id, Goal.user_id == int(current_user.id))
+        )).scalars().all()
+        for row in goals:
+            if row.course_outcomes:
+                row.course_outcomes = None
+                outcomes_cleared = True
+        await db.commit()
+    return {
+        "goal_id": int(goal.id),
+        "changed": bool(summary.get("changed")),
+        "reason": summary.get("reason"),
+        "before": summary.get("before"),
+        "after": summary.get("after"),
+        "lessons": summary.get("lessons"),
+        "used_fallback": summary.get("used_fallback", False),
+        "outcomes_cleared": outcomes_cleared,
+    }
+
+
+@router.post("/courses/{goal_id}/outcomes/generate")
+async def generate_course_outcome_set(
+    goal_id: int,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """生成 3–5 条课程级学习目标（可检验，并绑定对应课时）。"""
+    user_id = int(current_user.id)
+    goal = await db.scalar(select(Goal).where(Goal.id == goal_id, Goal.user_id == user_id))
+    if goal is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="课程不存在")
+    if goal.material_id is None:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="课程还没有关联资料")
+    material = await db.scalar(
+        select(Material).where(Material.id == int(goal.material_id), Material.user_id == user_id)
+    )
+    if material is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="课程资料不存在")
+    chapters = list((await db.execute(
+        select(Chapter)
+        .where(Chapter.material_id == material.id, Chapter.parent_id.is_(None))
+        .order_by(Chapter.order_index.asc().nulls_last(), Chapter.id.asc())
+    )).scalars().all())
+    report = audit_curriculum(material, chapters)
+    if any(issue["severity"] == "block" for issue in report["issues"]):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="课程结构还有问题（超长/串章/空章），请先点“整理课程结构”再生成目标",
+        )
+    lesson_chapters = [chapter for chapter in chapters if (chapter.content or "").strip()]
+    if not lesson_chapters:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="课程没有可用课时")
+    provider = None
+    try:
+        provider = await AIProviderFactory.create_provider(db=db, scenario="review", user_id=user_id)
+        language = getattr(current_user, "preferred_language", None) or "zh"
+        outcomes = await generate_and_store_course_outcomes(
+            db, goal, material, lesson_chapters, provider, language=language
+        )
+        await db.commit()
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc)) from exc
+    finally:
+        if provider is not None:
+            await close_provider_safely(provider)
+    return {"goal_id": int(goal.id), "outcomes": outcomes}
 
 
 @router.get("/next-action", response_model=NextActionResponse)

@@ -1,6 +1,6 @@
 import { useMemo, type ReactNode } from 'react'
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
-import { useQueries, useQuery } from '@tanstack/react-query'
+import { useMutation, useQueries, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   ArrowLeft, ArrowRight, BookOpenCheck, CalendarRange, ChartNoAxesColumn,
   Clock, GraduationCap, RefreshCw, TrendingUp,
@@ -8,7 +8,13 @@ import {
 import { Button, Notice, Skeleton } from '../../ui'
 import { usePageChrome } from '../../app/shell/shellStore'
 import { qk } from '../../app/queryClient'
-import { getCourses, type CourseItem } from '../../services/courseApi'
+import {
+  generateCourseOutcomes,
+  getCourseHealth,
+  getCourses,
+  repairCourseCurriculum,
+  type CourseItem,
+} from '../../services/courseApi'
 import { listGoalTasks, type GoalTaskItem } from '../../services/goalApi'
 import { getTaskEvaluations, type OutputEvalResult } from '../../services/learningApi'
 import { courseEntryPath } from './CourseCard'
@@ -334,8 +340,33 @@ function EvalTab({
   evalTargets: GoalTaskItem[]
   evalQueries: ReadonlyArray<EvalQueryLike>
 }) {
+  const queryClient = useQueryClient()
   const completedCount = tasks.filter(t => t.status === 'completed').length
   const pilotGateCount = tasks.filter(t => t.pilot_gate === true).length
+  const health = useQuery({
+    queryKey: ['course-health', course.goal_id],
+    queryFn: () => getCourseHealth(course.goal_id),
+    enabled: Number.isFinite(course.goal_id) && course.goal_id > 0,
+    staleTime: 15_000,
+    retry: false,
+  })
+  const refreshCourse = async () => {
+    await Promise.all([
+      queryClient.invalidateQueries({ queryKey: qk.courses }),
+      queryClient.invalidateQueries({ queryKey: ['goal-tasks', course.goal_id] }),
+      queryClient.invalidateQueries({ queryKey: ['course-health', course.goal_id] }),
+    ])
+  }
+  const repair = useMutation({
+    mutationFn: () => repairCourseCurriculum(course.goal_id),
+    onSuccess: refreshCourse,
+  })
+  const outcomeGen = useMutation({
+    mutationFn: () => generateCourseOutcomes(course.goal_id),
+    onSuccess: refreshCourse,
+  })
+  const data = health.data
+  const outcomes = data?.outcomes ?? []
 
   return (
     <>
@@ -360,6 +391,110 @@ function EvalTab({
               <dd>{trf('{0}/{1} 章', [course.progress.done, course.progress.total])}</dd>
             </div>
           </dl>
+          {health.isPending ? (
+            <Skeleton height={64} radius={10} />
+          ) : outcomes.length > 0 ? (
+            <ol className={s.outcomeList}>
+              {outcomes.map((item, index) => (
+                <li key={index} className={s.outcomeItem}>
+                  <span>{item.text}</span>
+                  {item.lesson_ids.length > 0 && (
+                    <span className={s.outcomeMeta}>
+                      {trf('对应 {0} 个课时', [item.lesson_ids.length])}
+                    </span>
+                  )}
+                </li>
+              ))}
+            </ol>
+          ) : (
+            <div className={s.healthActions}>
+              <p className={s.evalMuted}>
+                {data?.status === 'block'
+                  ? tr('先整理课程结构，再生成 3–5 条可检验的课程目标。')
+                  : tr('还没有可检验的课程目标（3–5 条）。')}
+              </p>
+              <Button
+                variant="secondary"
+                icon={<RefreshCw size={14} aria-hidden />}
+                disabled={outcomeGen.isPending || data?.status === 'block'}
+                onClick={() => outcomeGen.mutate()}
+              >
+                {outcomeGen.isPending ? tr('生成中…') : tr('生成课程目标')}
+              </Button>
+            </div>
+          )}
+          {outcomeGen.isError && (
+            <p className={s.healthError}>
+              {outcomeGen.error instanceof Error ? outcomeGen.error.message : tr('课程目标生成失败')}
+            </p>
+          )}
+        </div>
+      </section>
+
+      <section className={s.section} aria-label={tr('课程体检')}>
+        <h2 className={s.sectionTitle}>{tr('课程体检')}</h2>
+        <div className={s.card}>
+          {health.isPending ? (
+            <Skeleton height={96} radius={12} />
+          ) : health.isError ? (
+            <div className={s.healthActions}>
+              <p className={s.evalMuted}>{tr('体检结果暂时没拿到。')}</p>
+              <Button variant="secondary" icon={<RefreshCw size={14} aria-hidden />} onClick={() => void health.refetch()}>
+                {tr('重试')}
+              </Button>
+            </div>
+          ) : data && (
+            <>
+              <div className={s.healthRow}>
+                <span className={`${s.healthBadge} ${data.status === 'block' ? s.healthBadgeBlock : data.status === 'warn' ? s.healthBadgeWarn : s.healthBadgeOk}`}>
+                  {data.status === 'block' ? tr('需整理') : data.status === 'warn' ? tr('有提醒') : tr('结构合格')}
+                </span>
+                <span className={s.healthMeta}>
+                  {trf('{0} 节 · {1}–{2} 字 · 课时包 {3}/{4}', [
+                    data.metrics.top_level_lessons,
+                    data.metrics.min_chars,
+                    data.metrics.max_chars,
+                    data.metrics.pack_ready,
+                    data.metrics.top_level_lessons,
+                  ])}
+                </span>
+              </div>
+              {data.issues.length > 0 && (
+                <ul className={s.healthIssues}>
+                  {data.issues.map(issue => (
+                    <li key={issue.code} className={issue.severity === 'block' ? s.healthIssueBlock : s.healthIssueWarn}>
+                      {issue.message}
+                    </li>
+                  ))}
+                </ul>
+              )}
+              {data.repairable && (
+                <div className={s.healthActions}>
+                  <p className={s.evalMuted}>{tr('按原文重切成 3000–6000 字的课时，保留旧章节编号和已有记录。')}</p>
+                  <Button
+                    variant="primary"
+                    icon={<RefreshCw size={14} aria-hidden />}
+                    disabled={repair.isPending}
+                    onClick={() => repair.mutate()}
+                  >
+                    {repair.isPending ? tr('整理中…') : tr('整理课程结构')}
+                  </Button>
+                </div>
+              )}
+              {repair.isError && (
+                <p className={s.healthError}>
+                  {repair.error instanceof Error ? repair.error.message : tr('课程结构整理失败')}
+                </p>
+              )}
+              {repair.isSuccess && !repair.isPending && (
+                <p className={s.evalMuted}>
+                  {repair.data.changed
+                    ? trf('已整理为 {0} 节，重新生成课程目标后生效。', [repair.data.lessons?.count ?? data.metrics.top_level_lessons])
+                    : tr('课程结构无需整理。')}
+                </p>
+              )}
+            </>
+          )}
         </div>
       </section>
 
