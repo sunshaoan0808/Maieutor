@@ -291,6 +291,73 @@ async def test_generate_success(isolated, monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_generate_reuses_existing_ai_package(isolated, monkeypatch):
+    """同一章节再次生成应原地更新 AI 包，不新增重复包。"""
+    factory, uploads = isolated
+
+    def make_questionset(statement: str):
+        return {
+            "intro": "Test",
+            "progressText": "第 @current 题 / 共 @total 题",
+            "passPercent": 60,
+            "overallFeedback": [{"from": 0, "to": 49, "feedback": "bad"}, {"from": 50, "to": 100, "feedback": "good"}],
+            "questions": [
+                {"library": "H5P.TrueFalse 1.8", "misconception": "忽略反应发生的位置和条件", "params": {"statement": statement, "correct": True, "behaviour": {"enableRetry": True, "enableSolutionsButton": True}, "l10n": {"true": "正确", "false": "错误"}}},
+                {"library": "H5P.TrueFalse 1.8", "misconception": "忽略反应发生的位置和条件", "params": {"statement": "Stmt 2", "correct": False, "behaviour": {"enableRetry": True, "enableSolutionsButton": True}, "l10n": {"true": "正确", "false": "错误"}}},
+                {"library": "H5P.MultiChoice 1.16", "misconception": "把概念之间的包含关系弄反", "params": {"question": "Q1?", "answers": [{"text": "A", "correct": True, "tipsAndFeedback": {"chosenFeedback": "", "notChosenFeedback": ""}}, {"text": "B", "correct": False, "tipsAndFeedback": {"chosenFeedback": "", "notChosenFeedback": ""}}], "UI": {"checkAnswerButton": "检查", "showSolutionButton": "查看答案", "tryAgainButton": "重试"}, "l10n": {"correct": "正确", "incorrect": "错误"}}},
+                {"library": "H5P.MultiChoice 1.16", "misconception": "把概念之间的包含关系弄反", "params": {"question": "Q2?", "answers": [{"text": "A", "correct": False, "tipsAndFeedback": {"chosenFeedback": "", "notChosenFeedback": ""}}, {"text": "B", "correct": True, "tipsAndFeedback": {"chosenFeedback": "", "notChosenFeedback": ""}}], "UI": {"checkAnswerButton": "检查", "showSolutionButton": "查看答案", "tryAgainButton": "重试"}, "l10n": {"correct": "正确", "incorrect": "错误"}}},
+                {"library": "H5P.Blanks 1.14", "misconception": "混淆光合作用吸入和释放的气体", "params": {"text": "Fill *blank*", "questions": ["*blank*"], "behaviour": {"enableRetry": True, "enableSolutionsButton": True}, "l10n": {"checkAnswer": "检查", "showSolution": "查看答案", "tryAgain": "重试"}}},
+            ],
+        }
+
+    first = make_questionset("First version statement")
+    second = make_questionset("Second version statement")
+    gen_responses = [json.dumps(first), json.dumps(second)]
+    gen_calls = {"n": 0}
+
+    class GenOnlyProvider(MockProvider):
+        async def chat(self, messages, system_prompt=None, **kwargs):
+            if int(kwargs.get("max_tokens") or 0) < 1000:
+                return "{}"
+            idx = gen_calls["n"]
+            gen_calls["n"] += 1
+            self.call_count += 1
+            return gen_responses[idx]
+
+    mock_provider = GenOnlyProvider(gen_responses)
+
+    async def mock_create_provider(db, scenario, user_id):
+        return mock_provider
+
+    monkeypatch.setattr("app.routers.h5p.AIProviderFactory.create_provider", mock_create_provider)
+
+    async with factory() as db:
+        current_user = SimpleNamespace(id=1)
+
+        first_result = await h5p.generate_package(100, db=db, current_user=current_user)
+        second_result = await h5p.generate_package(100, db=db, current_user=current_user)
+
+        assert second_result["id"] == first_result["id"]
+        assert second_result["content"]["questions"][0]["params"]["statement"] == "Second version statement"
+
+        count = await db.scalar(
+            select(func.count(H5PPackage.id)).where(
+                H5PPackage.user_id == 1,
+                H5PPackage.chapter_id == 100,
+                H5PPackage.source == "ai",
+            )
+        )
+        assert count == 1
+
+        pkg = await db.get(H5PPackage, first_result["id"])
+        assert pkg.content_json["questions"][0]["params"]["statement"] == "Second version statement"
+
+        list_result = await h5p.list_packages(100, db=db, current_user=current_user)
+        assert len(list_result["items"]) == 1
+        assert list_result["items"][0]["id"] == first_result["id"]
+
+
+@pytest.mark.asyncio
 async def test_generate_retries_after_quality_failure(isolated, monkeypatch):
     """第一份题卡漏 misconception，应带错误重试并最终保存第二份合规题卡。"""
     factory, uploads = isolated

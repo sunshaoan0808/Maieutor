@@ -285,6 +285,26 @@ async def _save_generated_h5p_package(db, uid: int, chapter, content_json: dict)
     title = f"{chapter.title} · 互动课件"
     if len(title) > 200:
         title = title[:200]
+    existing = (
+        await db.execute(
+            select(H5PPackage)
+            .where(
+                H5PPackage.user_id == uid,
+                H5PPackage.chapter_id == chapter.id,
+                H5PPackage.source == "ai",
+            )
+            .order_by(H5PPackage.id.desc())
+            .limit(1)
+        )
+    ).scalar_one_or_none()
+    if existing is not None:
+        existing.title = title
+        existing.h5p_json = {**(existing.h5p_json or {}), "title": title}
+        existing.content_json = content_json
+        await db.flush()
+        await db.commit()
+        await db.refresh(existing)
+        return existing
     pkg = H5PPackage(
         user_id=uid,
         material_id=chapter.material_id,
