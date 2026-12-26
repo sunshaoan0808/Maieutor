@@ -13,14 +13,27 @@
 | PDF 体检报告未上手机端 UI（仅落库）；`clean` 残字（戇/載/嚋/缐/繮）需 LLM 定向校正；`repair_with_map` 只对新上传生效 | 待做 | 2026-12-10 条 |
 | Chromium <105 的老 Android WebView 高亮不可用（仅提示） | 已知限制，未真机验 | 2026-12-11 条 |
 | 阅读位置 `reading_state` 后端已落（12-13），浏览器双端人工复核未做 | 待做（复核） | 2026-12-12/13 条 |
-| 「我的课程」详情页手机端：讲次标题渲染两遍、窄屏标题被挤成窄列、状态与「去学这一讲」挤在一起、头部 `第 0/6 章` 歧义 | 修复中（S4） | 2026-12-26 课程详情页条 |
+| H5P 同一章重复点击生成会产出多个重复 AI 课件包（`_save_generated_h5p_package` 无幂等/复用） | 已修（待批准提交/部署） | 2026-12-26 H5P 重复生成条 |
 
-## 2026-12-26 课程详情页手机端排版丑 + 讲次标题重复（修复中）
+## 2026-12-26 论文搜索 / 开放获取 PDF 下载 / 学习（新能力，待批准）
+- **需求**：Maieutor 具备“搜索论文 → 下载开放获取 PDF → 作为资料学习”的闭环，不引入 PaperSearch（AGPL-3.0 桌面工具，校内登录/Zotero 依赖本机浏览器）。
+- **做法**：
+  - 后端 `app/services/paper_search.py`：OpenAlex 检索（标题/摘要/作者/年份/DOI/被引/开放获取 PDF，失败或空结果回退 arXiv）；PDF 下载复用公网客户端（DNS 固定、拒绝内网/回环、逐跳校验重定向、最多 3 跳、体积上限、`%PDF-` 魔数校验）；`OPENALEX_API_KEY` 可选。
+  - 路由 `app/routers/papers.py`：`GET /api/papers/search?q=&limit=`；`POST /api/papers/import`（下载 PDF 落 `data/uploads`，按文件 hash 去重复用资料入库路径 `_ingest_saved_material`，自动解析/进 RAG）。
+  - 前端 `PaperSearchDialog`：资料库工具栏和空状态均有「搜索论文」入口；结果含作者/年份/venue/摘要/被引；可下载并学习（无开放 PDF 时禁用并提示），成功后刷新资料库并打开该资料，继续走既有课程/讲次学习链路。
+- **验证**：`pytest tests/test_papers.py tests/test_direction_b_materials_and_pages.py tests/test_transaction_ownership_architecture.py -q` → **12 passed**；真实 OpenAlex 检索返回 3 篇带 PDF 结果，真实 `download_paper_pdf` 拉取 ACL 论文 PDF **702939 bytes**（`%PDF-1.5`）；前端 `PaperSearchDialog.test.tsx` 2 passed、`tsc --noEmit` 0 错；`MaterialsPage.test.tsx` 3 passed / 1 failed（ `creates a Markdown doc inside…` 在 HEAD 同测同样失败，属既有用例问题）。待批准 commit/部署。
 
+## 2026-12-26 H5P 同一章重复生成产生重复 AI 包（已修，待批准）
+- **现象**：18:35/18:37 CST 对第1讲（chapter 54）两次 `POST /api/h5p/chapters/54/generate`，产出两个内容重复的 `h5p_packages`（id 8、9，各 5 题），页面出现重复课件。
+- **病根**：`backend/app/routers/h5p.py::_save_generated_h5p_package` 每次 `db.add(H5PPackage(...))` 新建，没有按 user+chapter+source='ai' 复用。
+- **修法**：改为 upsert——同用户同章节已有 `source='ai'` 包则原地更新 `title/h5p_json/content_json` 保留 id，否则新建；`source='upload'` 不动；补测试断言二次生成后仍只有 1 个 AI 包。
+- **验证**：`pytest tests/test_h5p.py tests/test_h5p_pregen_worker.py -q` → **20 passed**（新增 `test_generate_reuses_existing_ai_package`：同章二次生成复用同一 id、内容更新为第二版、AI 包数量=1、list 仅 1 条）；`upload` 来源包不受影响。待批准 commit/部署。
+
+## 2026-12-26 课程详情页手机端排版丑 + 讲次标题重复（已修+已部署）
 - **现象**：412px 手机端「我的课程」详情页（`/courses/2`，用户贴图文字）：第1讲～第6讲标题各渲染两遍（`第6讲 ... + 结课方案` 前缀重复），标题被挤成窄列换行，状态「待学」与「去学这一讲」并列堆在行尾，整行 105px；头部进度写 `第 0/6 章` 易读成第 0 章。
 - **病根**：`CourseDetailPage.tsx` 列表行同时渲染 `task.title` 与 `task.chapter_title`（后端两者同文）；`.row` 在 380px 下 `rowMain(flex:1 1 14rem)` + 状态 + 链接横向挤压；进度文案取 `trf('第 {0}/{1} 章', [done,total])` 未说明 0 是已学数。
 - **修法**：`chapter_title` 与 title 相同或为 title 前缀时不再渲染；头部改 `已学 {0}/{1} 章`；`@media (max-width:640px)` 下 `.row` 改两列 grid（标题占满首行，状态左、链接右），桌面布局不动；补测试。
-- **验证**：`npx tsc --noEmit` 0 错；`npx vitest run src/features/courses/CourseDetailPage.test.tsx` → 1 file / 7 passed（新增重复标题 3 例）；本地 vite(18186, 代理生产 API) 412×915 实测：每讲只渲染一遍标题、头部 `已学 0/6 章`、行内标题独占首行（348px）、状态左(32,408) 链接右(284,405)、横向溢出 0。桌面 1440 布局未变。**待用户批准 commit + 部署上线**。
+- **验证**：`npx tsc --noEmit` 0 错；`npx vitest run src/features/courses/CourseDetailPage.test.tsx` → 1 file / 7 passed（新增重复标题 3 例）；本地 vite(18186, 代理生产 API) 412×915 实测：每讲只渲染一遍标题、头部 `已学 0/6 章`、行内标题独占首行（348px）、状态左(32,408) 链接右(284,405)、横向溢出 0。桌面 1440 布局未变。**2026-12-26 已部署**：`docker compose build frontend && up -d --no-deps frontend`（container 重建 healthy），`./scripts/deploy_smoke.sh` → total=6 passed=6 failed=0，容器 `assets/CourseDetailPage-CnW5me1C.js` 含「已学 」；生产 412×915 Playwright 复核：6 讲无重复标题（`dup` 全 null）、头部「已学 0/6 章」、横向溢出 0、无 console 错误。commit `1ca7048` 已推 fork。
 
 ## 2026-12-26 巨型文件拆分首刀：`MaterialReader.tsx` 2846 → 2116（已修）
 

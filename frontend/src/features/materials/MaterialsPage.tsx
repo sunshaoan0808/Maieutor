@@ -1,6 +1,6 @@
 import { Suspense, lazy, useEffect, useMemo, useRef, useState, type DragEvent } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
-import { CheckCircle2, ChevronRight, ChevronsDownUp, ChevronsUpDown, CircleAlert, FilePlus2, FileSearch, FileUp, Folder, FolderInput, FolderPlus, FolderUp, GitBranch, Library, Link2, ListChecks, Loader2, MessageSquareText, MoreHorizontal, Pencil, Plus, RefreshCw, Search, SquarePen, TextSearch, Trash2, Upload, X } from 'lucide-react'
+import { BookOpen, CheckCircle2, ChevronRight, ChevronsDownUp, ChevronsUpDown, CircleAlert, FilePlus2, FileSearch, FileUp, Folder, FolderInput, FolderPlus, FolderUp, GitBranch, Library, Link2, ListChecks, Loader2, MessageSquareText, MoreHorizontal, Pencil, Plus, RefreshCw, Search, SquarePen, TextSearch, Trash2, Upload, X } from 'lucide-react'
 import { tr, trf } from '../../i18n'
 import { useAuthStore } from '../../stores/authStore'
 import { Button, IconButton, Skeleton } from '../../ui/controls'
@@ -25,6 +25,7 @@ import {
   splitHighlight,
 } from './materialModel'
 import { ExtractionReportDialog } from './ExtractionReportDialog'
+import { PaperSearchDialog } from './PaperSearchDialog'
 import {
   FOLDER_SEP,
   buildMaterialTree,
@@ -76,6 +77,7 @@ export function MaterialsPage() {
   const [urlDialogOpen, setUrlDialogOpen] = useState(false)
   const [urlInput, setUrlInput] = useState('')
   const [urlTitle, setUrlTitle] = useState('')
+  const [paperSearchOpen, setPaperSearchOpen] = useState(false)
   const userId = useAuthStore(st => st.user?.id)
   const customFolderKey = `mx.materials.folders.${userId ?? 'anon'}`
   const [expandedFolders, setExpandedFolders] = useState<Set<string>>(() => new Set())
@@ -594,6 +596,9 @@ export function MaterialsPage() {
             <IconButton label="网址导入" size="sm" onClick={() => setUrlDialogOpen(true)}>
               <Link2 />
             </IconButton>
+            <IconButton label="搜索论文" size="sm" onClick={() => setPaperSearchOpen(true)}>
+              <BookOpen />
+            </IconButton>
             {folderTree.allFolders.length > 0 && (
               <IconButton label={allExpanded ? '全部折叠' : '全部展开'} size="sm" onClick={toggleExpandAll}>
                 {allExpanded ? <ChevronsDownUp /> : <ChevronsUpDown />}
@@ -664,6 +669,9 @@ export function MaterialsPage() {
                   </Button>
                   <Button variant="ghost" icon={<Link2 />} onClick={() => setUrlDialogOpen(true)}>
                     网址导入
+                  </Button>
+                  <Button variant="ghost" icon={<BookOpen />} onClick={() => setPaperSearchOpen(true)}>
+                    搜索论文
                   </Button>
                 </>
               }
@@ -1392,6 +1400,16 @@ export function MaterialsPage() {
           </Field>
         </div>
       </Dialog>
+
+      <PaperSearchDialog
+        open={paperSearchOpen}
+        onOpenChange={setPaperSearchOpen}
+        onImported={materialId => {
+          void refreshList()
+          select(materialId)
+          setPaperSearchOpen(false)
+        }}
+      />
 
       {qcReportOpen && (
         <ExtractionReportDialog
