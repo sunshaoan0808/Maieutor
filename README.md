@@ -50,7 +50,7 @@
 - **后台静默备课、夜间笔记诊断与原答反馈闭环**：空闲时结合蒸馏骨架与上次停点按章备课；默认启用主模型夜间轻读个人笔记，次日自然抛出反例追问（原笔记绝不擅自篡改）；识别教材课后习题、按难度筛选随堂题，并用 48 小时无提示防泄题独立复测验证真实掌握。
 - **四大主流协议与生产级并发加固**：精简为 OpenAI Chat Completions / OpenAI Responses / Anthropic Messages / Gemini 四大主流协议（兼容自定义厂商与本地 Ollama / LM Studio）；消除后台任务持写锁调用模型，完善预算退避、错误精细分类与断线重放恢复。
 
-[v2.5.0 发布说明](release-notes-v2.5.0.md) · [近两周完整更新与推广亮点汇总](docs/updates/2026/2026-12-20-promotion-14day-summary.md)
+[最新 v2.17.2 发布说明](release-notes-v2.17.2.md) · [近两周完整更新与推广亮点汇总](docs/updates/2026/2026-12-20-promotion-14day-summary.md)
 
 
 | 维度 | 传统 AI 聊天 / 普通笔记工具 | 启问 Maieutor |

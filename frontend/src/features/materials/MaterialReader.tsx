@@ -1,5 +1,5 @@
 import { tr, trf } from '../../i18n'
-import { Suspense, lazy, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from 'react'
+import { Suspense, lazy, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { qk, queryClient } from '../../app/queryClient'
 import { useRightRailObstruction } from '../../app/shell/shellStore'
@@ -13,7 +13,6 @@ import { BookDistillationBar, ChapterDistillationBar } from './DistillationProgr
 import { SelectionPopover, type SelectionPopoverAction, type SelectionTarget } from '../coach/SelectionPopover'
 import { reflowPdfText } from './pdfText'
 import { EpubReader } from './epub/EpubReader'
-import { parsePdfBlocks, pdfBlockMarkdown, pdfBlockNeedsRichText, pdfRunningHeaderBases, runningHeaderBase } from './pdfBlocks'
 import { useCompanion } from '../companion/companionStore'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import {
@@ -23,14 +22,11 @@ import {
   CalendarDays,
   Check,
   ChevronDown,
-  CircleAlert,
-  CircleCheck,
   Eye,
   FileText,
   FolderKanban,
   GraduationCap,
   Highlighter,
-  Info,
   ListTree,
   MessageCircleQuestion,
   MessageSquareText,
@@ -51,13 +47,10 @@ import {
 import {
   ActionStrip,
   Button,
-  Checkbox,
   Confirm,
-  Dialog,
   Empty,
   IconButton,
   InlineEditableTitle,
-  MasteryPips,
   Menu,
   Notice,
   Segmented,
@@ -67,7 +60,6 @@ import {
   toast,
 } from '../../ui'
 import { ImageLightbox } from '../../ui/ImageLightbox'
-import { Prose } from '../../ui/Prose'
 import { createPortal } from 'react-dom'
 import { PdfCanvasViewer } from './PdfCanvasViewer'
 import { useSpeech } from './useSpeech'
@@ -81,7 +73,7 @@ import { encodeLocator, normalizeRects, parseLocator } from './readerLocator'
 import type { EpubJumpTarget, EpubLocation, EpubSelection } from './epub/EpubReader'
 import type { EpubMarkPaint } from './epub/epubMarks'
 import type { PdfPageMark } from './PdfCanvasViewer'
-import { materialAssetUrl, materialFileUrl, updateMaterialDocRole, type MaterialChapter, type MaterialDocRole, type MaterialItem } from '../../services/materialApi'
+import { materialFileUrl, updateMaterialDocRole, type MaterialDocRole, type MaterialItem } from '../../services/materialApi'
 import type { MaterialSearchHit } from '../../services/materialSearchApi'
 import { deleteInsight, listInsights, type MaterialInsight } from '../../services/insightApi'
 import { MaterialSearchPanel } from './MaterialSearchPanel'
@@ -107,18 +99,31 @@ import {
   type MaterialBookmark,
   type MaterialProgress,
 } from '../../services/readerStateApi'
-import type { ChapterProgressSnapshot, LearningAnalysisResponse } from '../../services/learningApi'
-import { ConceptDotsMini, useSinceLastVisit } from '../../ui/ConceptProgress'
+import type { LearningAnalysisResponse } from '../../services/learningApi'
 import { useAuthStore } from '../../stores/authStore'
 import { PlanProposalSheet } from '../learning/PlanProposalSheet'
 import { StudyBar } from './StudyBar'
 import { getLocale } from '../../i18n'
 import { shortDate } from '../../lib/dates'
-import { DOC_ROLE_OPTIONS, KIND_META, displayTitle, docRoleLabel, formatCount, headingId, kindOf, normalizeDocRole, outlineOf, readinessOf, readingMinutes, stripLeadingTitle, textLength, type OutlineEntry } from './materialModel'
+import { DOC_ROLE_OPTIONS, KIND_META, displayTitle, docRoleLabel, formatCount, kindOf, normalizeDocRole, outlineOf, readinessOf, readingMinutes, stripLeadingTitle, textLength, type OutlineEntry } from './materialModel'
 import { buildMaterialTitle, parseMaterialPath } from './folderDrop'
 import { anchorDrifted, buildReadingAnchor, deviceId, relocateOffset } from './readingAnchor'
 import { useMaterialDetail } from './useMaterials'
+import {
+  highlightSearchHit,
+  measureReadingPosition,
+  normalizeMatchText,
+  readEpubSection,
+  scrollReaderToOffset,
+  scrollToOutlineEntry,
+  speechHighlightRange,
+  writeEpubSection,
+} from './readerUtils'
+import { useMaterialTextSelection } from './useMaterialTextSelection'
+import { MaterialText, Outline, ProjectsDialog, StatusIcon } from './readerParts'
 import s from './materials.module.css'
+
+export { speechHighlightRange } from './readerUtils'
 
 const MarkdownLiveEditor = lazy(() =>
   import('../../ui/MarkdownLiveEditor').then(m => ({ default: m.MarkdownLiveEditor })),
@@ -128,403 +133,6 @@ const MarkdownLiveEditor = lazy(() =>
 const RENDER_CHUNK = 60_000
 /** Reading progress is written once the reader has been still for this long. */
 const PROGRESS_SAVE_DELAY = 1500
-
-function normalizeMatchText(value: string): string {
-  return value.toLocaleLowerCase().replace(/[^\p{L}\p{N}]/gu, '')
-}
-
-function scrollToOutlineEntry(
-  root: HTMLElement | null,
-  entry: OutlineEntry,
-  totalLength: number,
-  behavior: ScrollBehavior = 'smooth',
-): boolean {
-  if (!root) return false
-  if (entry.headingIndex !== null) {
-    const headings = root.querySelectorAll<HTMLElement>('h1[id], h2[id], h3[id], h4[id]')
-    const target = headings[entry.headingIndex]
-    if (target) {
-      target.scrollIntoView?.({ block: 'start', behavior })
-      return true
-    }
-  } else {
-    // PDF 前置目录页会把章节名连同页码再印一遍（「1.3 … /6」）。从后往前找标题，
-    // 命中正文那一处，而不是停在扉页的目录行。
-    const wanted = normalizeMatchText(entry.text.replace(/\s*\/\s*\d+$/, ''))
-    if (wanted) {
-      const headings = root.querySelectorAll<HTMLElement>('article h1, article h2, article h3, article h4, article h5')
-      for (let i = headings.length - 1; i >= 0; i -= 1) {
-        const candidate = normalizeMatchText(headings[i].textContent ?? '')
-        // 版面上的小节名可能被追页号（「3.1　钢网的设计（6）」），按前缀也算命中。
-        if (candidate === wanted || candidate.startsWith(wanted)) {
-          headings[i].scrollIntoView?.({ block: 'start', behavior })
-          return true
-        }
-      }
-    }
-    const expected = normalizeMatchText(entry.text)
-    if (expected) {
-      const blocks = root.querySelectorAll<HTMLElement>('article p, article li, article h1, article h2, article h3, article h4')
-      for (const el of blocks) {
-        const candidate = normalizeMatchText(el.textContent ?? '')
-        if (candidate === expected || candidate.startsWith(expected)) {
-          el.scrollIntoView?.({ block: 'start', behavior })
-          return true
-        }
-      }
-    }
-  }
-  if (totalLength > 0 && entry.offset >= 0) {
-    const top = (entry.offset / totalLength) * root.scrollHeight
-    if (typeof root.scrollTo === 'function') {
-      root.scrollTo({ top, behavior })
-    } else {
-      root.scrollTop = top
-    }
-    return true
-  }
-  return false
-}
-
-function closestMaterialProseBody(node: Node | null, root: HTMLElement): HTMLElement | null {
-  const el = node instanceof HTMLElement ? node : node?.parentElement ?? null
-  const found = el?.closest<HTMLElement>('[data-material-prose-body="true"]') ?? null
-  return found && root.contains(found) ? found : null
-}
-
-interface ReadingPosition {
-  offset: number
-  percent: number
-  chapter_title: string | null
-}
-
-/**
- * The body is rendered as one continuous text block, so scroll position maps
- * back onto character offsets by ratio. Good enough to resume reading, and it
- * never needs the rendered text to be measured node by node.
- */
-function measureReadingPosition(
-  el: HTMLElement | null,
-  contentLength: number,
-  outline: OutlineEntry[],
-): ReadingPosition {
-  const height = el?.scrollHeight ?? 0
-  const top = el?.scrollTop ?? 0
-  const ratio = height > 0 ? Math.min(1, Math.max(0, top / height)) : 0
-  const offset = contentLength > 0 ? Math.min(contentLength, Math.round(ratio * contentLength)) : 0
-  let chapter: string | null = null
-  for (const entry of outline) {
-    if (entry.offset > offset) break
-    chapter = entry.text.trim() || chapter
-  }
-  return { offset, percent: Math.round(ratio * 1000) / 10, chapter_title: chapter }
-}
-
-function scrollReaderToOffset(
-  el: HTMLElement | null,
-  offset: number,
-  contentLength: number,
-  behavior: ScrollBehavior = 'smooth',
-): boolean {
-  if (!el) return false
-  const top = (Math.max(0, offset) / Math.max(1, contentLength)) * el.scrollHeight
-  if (typeof el.scrollTo === 'function') {
-    el.scrollTo({ top, behavior })
-  } else {
-    el.scrollTop = top
-  }
-  return true
-}
-
-const SEARCH_HIT_ATTRIBUTE = 'data-material-search-hit'
-/** 插图题注（图 1-2 …）不是章节标题，进正文但不进目录。 */
-const FIGURE_CAPTION_LINE = /^图\s*\d{1,3}\s*[-–—]\s*\d{1,3}/
-
-function searchRangeFor(root: HTMLElement, offset: number, query: string): Range | null {
-  const term = query.trim()
-  if (!term) return null
-  const body = root.querySelector<HTMLElement>('[data-material-prose-body="true"]') ?? root
-  const walker = document.createTreeWalker(body, NodeFilter.SHOW_TEXT)
-  const segments: Array<{ node: Text; start: number; end: number }> = []
-  let total = 0
-  let current = walker.nextNode()
-  while (current) {
-    const node = current as Text
-    const value = node.nodeValue ?? ''
-    if (value) {
-      segments.push({ node, start: total, end: total + value.length })
-      total += value.length
-    }
-    current = walker.nextNode()
-  }
-  if (!segments.length) return null
-
-  if (Number.isSafeInteger(offset) && offset >= 0) {
-    const segment = segments.find(item => offset >= item.start && offset < item.end)
-    if (segment) {
-      const local = offset - segment.start
-      const candidate = (segment.node.nodeValue ?? '').slice(local, local + term.length)
-      if (candidate.toLocaleLowerCase() === term.toLocaleLowerCase()) {
-        const range = document.createRange()
-        range.setStart(segment.node, local)
-        range.setEnd(segment.node, local + term.length)
-        return range
-      }
-    }
-  }
-
-  // Offsets come from the canonical text; extraction/stripping can move the
-  // rendered text (PDF blocks drop running headers, page marks shrink). Pick the
-  // occurrence closest to the requested offset instead of the first one so hit #N
-  // does not jump to hit #1.
-  const matches: Array<{ node: Text; index: number; position: number }> = []
-  for (const segment of segments) {
-    const value = segment.node.nodeValue ?? ''
-    const haystack = value.toLocaleLowerCase()
-    const needle = term.toLocaleLowerCase()
-    let cursor = 0
-    while (cursor <= haystack.length) {
-      const at = haystack.indexOf(needle, cursor)
-      if (at < 0) break
-      matches.push({ node: segment.node, index: at, position: segment.start + at })
-      cursor = at + Math.max(1, needle.length)
-    }
-  }
-  if (!matches.length) return null
-  const anchor = Number.isSafeInteger(offset) && offset >= 0 ? offset : 0
-  const best = matches.reduce((acc, item) =>
-    Math.abs(item.position - anchor) < Math.abs(acc.position - anchor) ? item : acc,
-  )
-  const range = document.createRange()
-  range.setStart(best.node, best.index)
-  range.setEnd(best.node, best.index + term.length)
-  return range
-}
-
-function highlightSearchHit(root: HTMLElement, offset: number, query: string): (() => void) | null {
-  const range = searchRangeFor(root, offset, query)
-  if (!range || range.collapsed) return null
-  const mark = document.createElement('mark')
-  mark.setAttribute(SEARCH_HIT_ATTRIBUTE, 'true')
-  mark.style.background = 'var(--mx-warning-soft, rgba(224, 175, 76, 0.35))'
-  mark.style.color = 'var(--mx-text, inherit)'
-  mark.style.borderRadius = '3px'
-  mark.style.padding = '0 0.04em'
-  try {
-    range.surroundContents(mark)
-  } catch {
-    return null
-  }
-  mark.scrollIntoView?.({ block: 'center', behavior: 'smooth' })
-  return () => {
-    const parent = mark.parentNode
-    if (!parent) return
-    while (mark.firstChild) parent.insertBefore(mark.firstChild, mark)
-    parent.removeChild(mark)
-    parent.normalize()
-  }
-}
-
-/** Locate the spoken sentence inside the prose body for the CSS Highlight API.
- *  Markdown 会把一句话拆进多个文本节点，且浏览器 innerText 与 DOM 空白不一致，
- *  所以这里先拼出连续文本（带节点偏移表），并同时尝试去空白归一化后的匹配。 */
-export function speechHighlightRange(root: HTMLElement, sentence: string): Range | null {
-  const wanted = sentence.trim()
-  if (!wanted) return null
-  const body = root.querySelector<HTMLElement>('[data-material-prose-body="true"]')
-  if (!body) return null
-  const walker = document.createTreeWalker(body, NodeFilter.SHOW_TEXT)
-  const nodes: Text[] = []
-  let current = walker.nextNode()
-  while (current) {
-    nodes.push(current as Text)
-    current = walker.nextNode()
-  }
-  const raw = nodes.map(node => node.nodeValue ?? '').join('')
-  const makeRange = (start: number, end: number): Range | null => {
-    let offset = 0
-    let startNode: Text | null = null
-    let startOffset = 0
-    let endNode: Text | null = null
-    let endOffset = 0
-    for (const node of nodes) {
-      const len = (node.nodeValue ?? '').length
-      if (!startNode && start + 1 <= offset + len) {
-        startNode = node
-        startOffset = start - offset
-      }
-      if (!endNode && end + 1 <= offset + len) {
-        endNode = node
-        endOffset = end - offset
-        break
-      }
-      offset += len
-    }
-    if (!startNode || !endNode) return null
-    const range = document.createRange()
-    range.setStart(startNode, Math.max(0, startOffset))
-    range.setEnd(endNode, Math.max(0, endOffset))
-    return range
-  }
-  const exact = raw.indexOf(wanted)
-  if (exact >= 0) return makeRange(exact, exact + wanted.length)
-  // 空白归一化匹配：把 DOM 里的换行/连续空格压成单空格，再用映射回真实偏移。
-  const map: number[] = []
-  let compact = ''
-  let lastSpace = false
-  for (let i = 0; i < raw.length; i += 1) {
-    const ch = raw[i]
-    const isSpace = ch === ' ' || ch === '\n' || ch === '\t' || ch === '\u00a0'
-    if (isSpace) {
-      if (lastSpace) continue
-      lastSpace = true
-      compact += ' '
-      map.push(i)
-      continue
-    }
-    lastSpace = false
-    compact += ch
-    map.push(i)
-  }
-  const compactWanted = wanted.replace(/\s+/g, ' ')
-  const hit = compact.indexOf(compactWanted)
-  if (hit < 0) return null
-  const start = map[hit]
-  const end = map[hit + compactWanted.length - 1] + 1
-  return makeRange(start, end)
-}
-
-function useMaterialTextSelection(
-  containerRef: RefObject<HTMLElement | null>,
-  scrollRef: RefObject<HTMLElement | null>,
-  enabled: boolean,
-): { target: SelectionTarget | null; dismiss: () => void } {
-  const [target, setTarget] = useState<SelectionTarget | null>(null)
-  const dismiss = useCallback(() => setTarget(null), [])
-
-  useEffect(() => {
-    if (!enabled) {
-      setTarget(null)
-      return
-    }
-    let raf = 0
-    const evaluate = () => {
-      const container = containerRef.current
-      if (!container) return
-      const sel = window.getSelection()
-      if (!sel || sel.isCollapsed || sel.rangeCount === 0) {
-        setTarget(null)
-        return
-      }
-      const rawRange = sel.getRangeAt(0)
-      const startBody = closestMaterialProseBody(rawRange.startContainer, container)
-      const endBody = closestMaterialProseBody(rawRange.endContainer, container)
-      const body = startBody ?? endBody
-      if (!body) {
-        setTarget(null)
-        return
-      }
-      const startIn = body.contains(rawRange.startContainer)
-      const endIn = body.contains(rawRange.endContainer)
-      let targetRange = rawRange
-      if (!startIn || !endIn) {
-        const clamped = rawRange.cloneRange()
-        if (!startIn && body.firstChild) clamped.setStartBefore(body.firstChild)
-        if (!endIn && body.lastChild) clamped.setEndAfter(body.lastChild)
-        targetRange = clamped
-      }
-      const raw = targetRange.toString().replace(/\s+/g, ' ').trim()
-      if (raw.length < 2 || raw.length > 1500) {
-        setTarget(null)
-        return
-      }
-      let rangeRect = targetRange.getBoundingClientRect()
-      if (rangeRect.width === 0 && rangeRect.height === 0) {
-        const rects = targetRange.getClientRects()
-        if (!rects.length) return
-        rangeRect = rects[0]
-      }
-      const scroller = scrollRef.current
-      const minVisibleTop = scroller ? Math.max(8, scroller.getBoundingClientRect().top + 10) : 64
-      const capsuleHeight = 44
-      const gap = 10
-      const canPlaceAbove = rangeRect.top - minVisibleTop >= capsuleHeight + gap
-      const placement: 'top' | 'bottom' = canPlaceAbove ? 'top' : 'bottom'
-      const top = canPlaceAbove ? rangeRect.top - capsuleHeight - gap : rangeRect.bottom + gap
-      const left = rangeRect.left + rangeRect.width / 2
-      const term = raw.length <= 36 ? raw : `${raw.slice(0, 36)}…`
-      setTarget({ text: raw, term, top, left, placement })
-    }
-
-    const schedule = (event: Event) => {
-      const node = event.target as HTMLElement | null
-      if (node?.closest?.('[data-side-pick-popover]')) return
-      if (event.type === 'keyup') {
-        const key = (event as KeyboardEvent).key
-        if (key === 'Escape') return
-        if (node && ['INPUT', 'TEXTAREA'].includes(node.tagName)) return
-      }
-      window.cancelAnimationFrame(raf)
-      raf = window.requestAnimationFrame(evaluate)
-    }
-
-    document.addEventListener('mouseup', schedule)
-    document.addEventListener('touchend', schedule)
-    document.addEventListener('keyup', schedule)
-    // Android long-press selections frequently settle without any mouseup or
-    // touchend (the handles are dragged, then released outside the document).
-    // selectionchange is the only reliable signal there; debounce it so dragging
-    // a handle does not reopen the capsule on every frame.
-    let settle = 0
-    const scheduleFromSelection = () => {
-      const container = containerRef.current
-      if (!container) return
-      const sel = window.getSelection()
-      if (!sel || sel.isCollapsed || sel.rangeCount === 0) return
-      const range = sel.getRangeAt(0)
-      if (
-        !closestMaterialProseBody(range.startContainer, container)
-        && !closestMaterialProseBody(range.endContainer, container)
-      ) return
-      window.clearTimeout(settle)
-      settle = window.setTimeout(() => {
-        window.cancelAnimationFrame(raf)
-        raf = window.requestAnimationFrame(evaluate)
-      }, 400)
-    }
-    document.addEventListener('selectionchange', scheduleFromSelection)
-    return () => {
-      window.cancelAnimationFrame(raf)
-      window.clearTimeout(settle)
-      document.removeEventListener('mouseup', schedule)
-      document.removeEventListener('touchend', schedule)
-      document.removeEventListener('keyup', schedule)
-      document.removeEventListener('selectionchange', scheduleFromSelection)
-    }
-  }, [containerRef, scrollRef, enabled])
-
-  return { target, dismiss }
-}
-
-const epubSectionKey = (materialId: number) => `maieutor:epub:section:${materialId}`
-
-function readEpubSection(materialId: number): number {
-  try {
-    const value = Number(localStorage.getItem(epubSectionKey(materialId)))
-    return Number.isFinite(value) && value > 0 ? Math.floor(value) : 0
-  } catch {
-    // Safari 隐私模式会禁 localStorage，读不到就从第一节开始
-    return 0
-  }
-}
-
-function writeEpubSection(materialId: number, sectionIndex: number): void {
-  try {
-    localStorage.setItem(epubSectionKey(materialId), String(Math.max(0, Math.floor(sectionIndex))))
-  } catch {
-    /* 存不了就算了，不打断阅读 */
-  }
-}
 
 interface ReaderProps {
   material: MaterialItem
@@ -2506,341 +2114,3 @@ export const MaterialReader = memo(function MaterialReader({
   )
 })
 
-function StatusIcon({ tone }: { tone: string }) {
-  if (tone === 'success') return <CircleCheck aria-hidden />
-  if (tone === 'danger' || tone === 'warning') return <CircleAlert aria-hidden />
-  return <Info aria-hidden />
-}
-
-/* PDF figures have no intrinsic dimensions in the extracted markdown, so
-   native lazy-loading considers every zero-height image "near the viewport"
-   and downloads the whole document at once. Gate src behind an observer and
-   keep a sized placeholder so only figures the reader approaches are fetched. */
-function PdfFigure({ materialId, src }: { materialId: number; src: string }) {
-  const ref = useRef<HTMLElement | null>(null)
-  const [shown, setShown] = useState(false)
-  useEffect(() => {
-    if (typeof IntersectionObserver === 'undefined') {
-      setShown(true)
-      return
-    }
-    const node = ref.current
-    if (!node) return
-    const observer = new IntersectionObserver(
-      entries => {
-        if (entries.some(entry => entry.isIntersecting)) {
-          setShown(true)
-          observer.disconnect()
-        }
-      },
-      { rootMargin: '240px 0px' },
-    )
-    observer.observe(node)
-    return () => observer.disconnect()
-  }, [])
-  return (
-    <figure ref={ref} className={s.pdfFigure}>
-      {shown
-        ? <img src={materialAssetUrl(materialId, src)} alt="" loading="lazy" decoding="async" />
-        : <span className={s.pdfFigurePlaceholder} aria-hidden="true" />}
-    </figure>
-  )
-}
-
-/* ============================================================================
-   Text — markdown gets headings with ids for the outline; everything else
-   reads as plain serif text.
-   ========================================================================== */
-function MaterialText({
-  materialId,
-  content,
-  markdown,
-  outlineCount,
-  pdf = false,
-  pdfHeadingIds,
-  onOpenPdfPage,
-}: {
-  materialId: number
-  content: string
-  markdown: boolean
-  outlineCount: number
-  pdf?: boolean
-  pdfHeadingIds?: string[]
-  onOpenPdfPage?: (pageNo: number) => void
-}) {
-  const ref = useRef<HTMLDivElement | null>(null)
-
-  // Give rendered headings the same ids the outline computes.
-  useEffect(() => {
-    if (!markdown || outlineCount < 2 || !ref.current) return
-    // PDF block headings already carry ids from outlineOf; only Markdown needs mapping.
-    if (pdf) return
-    const hs = ref.current.querySelectorAll<HTMLElement>('h1, h2, h3, h4')
-    hs.forEach((h, i) => {
-      if (h.id) return
-      h.id = headingId(h.textContent ?? '', i)
-    })
-  }, [content, markdown, outlineCount, pdf])
-
-  const pdfBlocks = useMemo(() => {
-    if (!pdf || !markdown) return []
-    const blocks = parsePdfBlocks(content)
-    const headers = pdfRunningHeaderBases(blocks)
-    return headers.size === 0
-      ? blocks
-      : blocks.filter(block => {
-          if (block.kind !== 'heading') return true
-          const base = runningHeaderBase(block.text)
-          return !base || !headers.has(base)
-        })
-  }, [pdf, markdown, content])
-
-  if (!markdown) return <p className={s.plain} data-material-prose-body="true">{content}</p>
-  if (pdf) {
-    let headingSeq = 0
-    return (
-      <div ref={ref} className={s.text} data-material-prose-body="true" data-pdf-blocks="true">
-        {pdfBlocks.map((block, index) => {
-          if (block.kind === 'page') {
-            const pageNo = block.pageNo
-            if (pageNo && onOpenPdfPage) {
-              return (
-                <button
-                  key={index}
-                  type="button"
-                  className={s.pdfPageMark}
-                  aria-label={`看第 ${pageNo} 页原页`}
-                  onClick={() => onOpenPdfPage(pageNo)}
-                >
-                  第 {pageNo} 页 · 看原页
-                </button>
-              )
-            }
-            return <div key={index} className={s.pdfPageMark} aria-hidden="true">第 {block.pageNo ?? '?'} 页</div>
-          }
-          if (block.kind === 'heading') {
-            const level = Math.min(2, Math.max(0, block.level))
-            const Tag = (level === 0 ? 'h3' : level === 1 ? 'h4' : 'h5') as 'h3' | 'h4' | 'h5'
-            // 题注不是目录条目，别占 id 序号，否则目录跳转会错位。
-            const inOutline = !FIGURE_CAPTION_LINE.test(block.text)
-            const id = inOutline ? pdfHeadingIds?.[headingSeq] ?? headingId(block.text, headingSeq) : undefined
-            if (inOutline) headingSeq += 1
-            return (
-              <Tag key={index} id={id} className={s.pdfHeading} data-level={level}>
-                {block.text}
-              </Tag>
-            )
-          }
-          if (block.kind === 'figure') {
-            const src = /^!\[[^\]]*\]\(([^)\s]+)/.exec(block.text)?.[1]
-            if (!src) return null
-            return <PdfFigure key={index} materialId={materialId} src={src} />
-          }
-          if (pdfBlockNeedsRichText(block.text)) {
-            return (
-              <Prose key={index} className={s.pdfRich} resolveImageSrc={src => materialAssetUrl(materialId, src)}>
-                {pdfBlockMarkdown(block.text)}
-              </Prose>
-            )
-          }
-          return <p key={index} className={s.pdfPara}>{block.text}</p>
-        })}
-      </div>
-    )
-  }
-  return (
-    <div ref={ref} className={s.text} data-material-prose-body="true">
-      <Prose resolveImageSrc={src => materialAssetUrl(materialId, src)}>{content}</Prose>
-    </div>
-  )
-}
-
-/* ============================================================================
-   Outline — follows the reader with scroll-spy
-   ========================================================================== */
-function Outline({
-  items,
-  scrollRoot,
-  chapters,
-  onJump,
-  onReadingChapterChange,
-}: {
-  items: ReturnType<typeof outlineOf>
-  scrollRoot: React.RefObject<HTMLDivElement | null>
-  chapters?: MaterialChapter[]
-  onJump: (entry: OutlineEntry) => void
-  onReadingChapterChange?: (id: number | null) => void
-}) {
-  const [active, setActive] = useState(0)
-  const minLevel = Math.min(...items.map(i => i.level))
-  const headingToOutlineIndex = useMemo(() => {
-    const map = new Map<number, number>()
-    items.forEach((item, idx) => {
-      if (item.headingIndex !== null) map.set(item.headingIndex, idx)
-    })
-    return map
-  }, [items])
-
-  useEffect(() => {
-    const title = items[active]?.text.trim()
-    const matches = (chapters ?? []).filter(ch => ch.title.trim() === title)
-    onReadingChapterChange?.(matches.length === 1 ? matches[0].id : null)
-  }, [active, chapters, items, onReadingChapterChange])
-
-  useEffect(() => {
-    const root = scrollRoot.current
-    if (!root) return
-    const onScroll = () => {
-      const hs = root.querySelectorAll<HTMLElement>('h1[id], h2[id], h3[id], h4[id]')
-      let currentHeading = -1
-      const top = root.getBoundingClientRect().top + 80
-      hs.forEach((h, i) => {
-        if (h.getBoundingClientRect().top <= top) currentHeading = i
-      })
-      if (currentHeading >= 0) {
-        const mapped = headingToOutlineIndex.get(currentHeading)
-        if (mapped !== undefined) setActive(mapped)
-      } else {
-        setActive(0)
-      }
-    }
-    root.addEventListener('scroll', onScroll, { passive: true })
-    onScroll()
-    return () => root.removeEventListener('scroll', onScroll)
-  }, [scrollRoot, items, headingToOutlineIndex])
-
-  const jump = (i: number) => {
-    const entry = items[i]
-    if (!entry) return
-    setActive(i)
-    onJump(entry)
-  }
-
-  const withMastery = chapters ?? []
-  const userId = useAuthStore(state => state.user?.id ?? null)
-  const snapshots = useMemo(() => withMastery
-    .filter(c => c.mastery_projection?.concepts)
-    .map(c => ({ chapter_id: c.id, concepts: c.mastery_projection!.concepts })), [withMastery])
-  const glow = useSinceLastVisit(userId == null ? null : String(userId), snapshots)
-
-  return (
-    <nav className={s.outline} aria-label="目录">
-      <p className={s.outlineTitle}>目录</p>
-      <ol className={s.outlineList}>
-        {items.map((it, i) => (
-          <li key={`${it.line}-${i}`}>
-            <button
-              type="button"
-              className={s.outlineItem}
-              data-active={i === active || undefined}
-              style={{ '--indent': it.level - minLevel } as CSSProperties}
-              onClick={() => jump(i)}
-            >
-              {it.text}
-            </button>
-          </li>
-        ))}
-      </ol>
-      {withMastery.length > 0 && (
-        <>
-          <p className={s.outlineTitle} style={{ marginTop: '1.5rem' }}>
-            知识点进展
-          </p>
-          <ul className={s.chapters}>
-            {withMastery.map(c => {
-              const projection = c.mastery_projection
-              const concepts = projection?.concepts
-              const fresh = glow.get(c.id)
-              return <li key={c.id} className={s.chapter} data-has-dots={String(!!concepts?.length)}>
-                <span title={c.title}>{c.title}{fresh && <span className={s.chapterFresh}>{trf('新进展 {0}', [fresh.size])}</span>}</span>
-                {concepts?.length
-                  ? <ConceptDotsMini after={projection as ChapterProgressSnapshot} glowIds={fresh} className={s.chapterDots} />
-                  : <span>{c.mastery_level != null
-                    ? <MasteryPips level={Math.round((c.mastery_level / 100) * 5)} />
-                    : projection?.reason === 'no_concepts' ? tr('未拆出知识点') : tr('待验证')}</span>}
-              </li>
-            })}
-          </ul>
-        </>
-      )}
-    </nav>
-  )
-}
-
-/* ============================================================================
-   Projects — which chat projects should always consult this material
-   ========================================================================== */
-function ProjectsDialog({
-  open,
-  onOpenChange,
-  material,
-  projects,
-  onSave,
-}: {
-  open: boolean
-  onOpenChange: (v: boolean) => void
-  material: MaterialItem
-  projects: ChatProject[]
-  onSave: (ids: number[]) => Promise<void>
-}) {
-  const [picked, setPicked] = useState<number[]>([])
-  const [busy, setBusy] = useState(false)
-  useEffect(() => {
-    if (open) setPicked(material.project_ids ?? [])
-  }, [open, material.project_ids])
-
-  const visible = projects.filter(p => !p.is_archived || picked.includes(p.id))
-  let body: ReactNode
-  if (visible.length === 0) {
-    body = <Empty align="start" icon={<FolderKanban />} title="还没有项目" body="在教练对话里新建项目后，就能把资料归进去。" />
-  } else {
-    body = (
-      <ul className={s.projectList}>
-        {visible.map(p => (
-          <li key={p.id} className={s.projectRow}>
-            <span className={s.projectDot} style={{ '--dot': p.color } as CSSProperties} aria-hidden />
-            <Checkbox
-              label={p.name}
-              checked={picked.includes(p.id)}
-              onCheckedChange={v => setPicked(prev => (v ? [...prev, p.id] : prev.filter(x => x !== p.id)))}
-            />
-            <span className={s.projectMeta}>{p.conversation_count} 个对话</span>
-          </li>
-        ))}
-      </ul>
-    )
-  }
-  return (
-    <Dialog
-      open={open}
-      onOpenChange={onOpenChange}
-      title="归入项目"
-      description="项目里的对话会自动参考其中的资料。"
-      width={28}
-      footer={
-        <>
-          <Button variant="ghost" onClick={() => onOpenChange(false)}>
-            取消
-          </Button>
-          <Button
-            variant="primary"
-            loading={busy}
-            disabled={visible.length === 0}
-            onClick={async () => {
-              setBusy(true)
-              try {
-                await onSave(picked)
-              } finally {
-                setBusy(false)
-              }
-            }}
-          >
-            保存
-          </Button>
-        </>
-      }
-    >
-      {body}
-    </Dialog>
-  )
-}

@@ -2,6 +2,32 @@
 
 修 bug 流程：先写现象/病根/修法，修完贴验证证据再标已修。
 
+## 未决 / 已知红（主控维护，2026-12-26 核对）
+
+> 下面这些是日志正文里出现过、且**没有**后续「已修」记录的开放项；修完请从这里删掉并在正文补一条记录。
+
+| 项 | 状态 | 出处（issues.md） |
+| --- | --- | --- |
+| 巨型文件剩余拆分：`chat.py` 3938、`materials.py` 2895、`agent_service.py` 2629（`MaterialReader.tsx` 首刀已完成 2846→2116） | 待做 | 2026-12-26 条 |
+| Wave 2 跳过的学习统计/错题/笔记路由重构 + 4 个教练提交 | 待做 | 2026-12-15 条 |
+| PDF 体检报告未上手机端 UI（仅落库）；`clean` 残字（戇/載/嚋/缐/繮）需 LLM 定向校正；`repair_with_map` 只对新上传生效 | 待做 | 2026-12-10 条 |
+| Chromium <105 的老 Android WebView 高亮不可用（仅提示） | 已知限制，未真机验 | 2026-12-11 条 |
+| 阅读位置 `reading_state` 后端已落（12-13），浏览器双端人工复核未做 | 待做（复核） | 2026-12-12/13 条 |
+
+## 2026-12-26 巨型文件拆分首刀：`MaterialReader.tsx` 2846 → 2116（已修）
+
+- **现象**：`MaterialReader.tsx` 2846 行，主组件约 2000 行；12-20 合并丢 110 行设计 token 的同源风险。
+- **修法**：抽出 `readerUtils.ts`（286 行，含 `speechHighlightRange` 等纯函数 + `readEpubSection/writeEpubSection`）、`useMaterialTextSelection.ts`（115 行）、`readerParts.tsx`（353 行，`StatusIcon/PdfFigure/MaterialText/Outline/ProjectsDialog`）；`MaterialReader.tsx` 保留 `export { speechHighlightRange } from './readerUtils'` 兼容既有 import；行为/DOM/样式零变化。
+- **验证**：`npx tsc --noEmit` → 0；`npx vitest run MaterialReader.test.tsx materialUploadStore.test.tsx` → 2 files / 34 passed。
+- **剩余**：`chat.py` 3938、`materials.py` 2895、`agent_service.py` 2629 等依次拆（未做）。
+
+## 2026-12-26 事务归属门禁转绿 + 部署后 smoke 脚本（已修）
+
+- **现象**：`test_transaction_ownership_architecture` 长期红，`Unregistered service commit owners: ['app.services.h5p_pregen_worker._record_chapter_failure']`（12-23 起）；上线靠人工 curl/grep/现签 JWT 取证。
+- **病根**：`h5p_pregen_worker._record_chapter_failure` 的独立会话 best-effort 记账未登记进 `TRANSACTION_OWNERS`；部署后检查无脚本。
+- **修法**：在 `backend/app/utils/transaction_policy.py` 登记为 `INDEPENDENT_WORKER`（独立会话记每章失败冷却，失败只 warning 不回滚）；新增 `scripts/deploy_smoke.sh`（6 项：/health、/api/today/highlights 未登录 401、首页 200、两容器 healthy、前端 TodayPage chunk 含「今日回顾」、后端容器 today.py 有 `list_recent_highlights`；支持 `--skip-docker`/`BASE_URL` 覆盖）。
+- **验证**：`pytest tests/test_transaction_ownership_architecture.py` → 2 passed；`bash -n` 通过；`./scripts/deploy_smoke.sh` → total=6 passed=6 failed=0。
+
 ## 2026-12-25 H5P 每日预生成 token 限额与章节数口径对齐（已修+已部署）
 
 - **现象**：2026-12-25 04:00 CST 自动批次 user 2 生成章节 2、3（各 5 题、落库正常），但日志 `total_tokens=67798`，超过 `H5P_PREGEN_DAILY_MAX_TOKENS=40000` 69%。

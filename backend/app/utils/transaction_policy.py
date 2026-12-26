@@ -614,4 +614,8 @@ TRANSACTION_OWNERS: dict[str, TransactionOwner] = {
         TransactionOwnerKind.DURABLE_WORKFLOW,
         "Ends the provider-settings transaction after the answer checkpoint and before making the external feedback request.",
     ),
+    'app.services.h5p_pregen_worker._record_chapter_failure': TransactionOwner(
+        TransactionOwnerKind.INDEPENDENT_WORKER,
+        'H5P 预生成 worker 的每章失败冷却记账，使用独立会话提交，失败只记 warning 日志，绝不回滚调用方。',
+    ),
 }
