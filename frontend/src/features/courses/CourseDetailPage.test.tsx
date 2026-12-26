@@ -110,7 +110,7 @@ describe('CourseDetailPage', () => {
     await renderAt('/courses/12')
 
     expect(host.querySelector('h1')?.textContent).toBe('SMT 核心工艺解析')
-    expect(host.textContent).toContain('第 3/21 章')
+    expect(host.textContent).toContain('已学 3/21 章')
     const tabs = Array.from(host.querySelectorAll('[role="tab"]')).map(el => el.textContent)
     expect(tabs).toEqual(['学习', '路线', '计划', '评估'])
     expect(host.querySelector('#course-tab-learn')?.getAttribute('aria-selected')).toBe('true')
@@ -165,5 +165,39 @@ describe('CourseDetailPage', () => {
 
     expect(host.textContent).toContain('没有找到这门课程')
     expect(host.querySelector('a[href="/courses"]')).not.toBeNull()
+  })
+
+  it('renders a lesson title only once when chapter_title equals title', async () => {
+    vi.mocked(getCourses).mockResolvedValue({ courses: [course], primary_goal_id: 12 })
+    vi.mocked(listGoalTasks).mockResolvedValue([
+      task({ id: 201, title: '第 1 章 概述', chapter_title: '第 1 章 概述', chapter_id: 201 }),
+    ])
+
+    await renderAt('/courses/12')
+
+    expect(host.textContent?.split('第 1 章 概述').length).toBe(2)
+  })
+
+  it('does not repeat the lesson title when chapter_title is a prefix of title', async () => {
+    vi.mocked(getCourses).mockResolvedValue({ courses: [course], primary_goal_id: 12 })
+    vi.mocked(listGoalTasks).mockResolvedValue([
+      task({ id: 202, title: '第 6 章 复习与总结', chapter_title: '第 6 章', chapter_id: 202 }),
+    ])
+
+    await renderAt('/courses/12')
+
+    expect(host.textContent?.split('第 6 章').length).toBe(2)
+  })
+
+  it('shows the learned chapter count in the header meta', async () => {
+    vi.mocked(getCourses).mockResolvedValue({
+      courses: [{ ...course, progress: { done: 0, total: 6, percent: 0 } }],
+      primary_goal_id: 12,
+    })
+    vi.mocked(listGoalTasks).mockResolvedValue([])
+
+    await renderAt('/courses/12')
+
+    expect(host.textContent).toContain('已学 0/6 章')
   })
 })

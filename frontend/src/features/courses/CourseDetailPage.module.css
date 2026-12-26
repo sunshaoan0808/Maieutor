@@ -306,3 +306,15 @@
   .footer { justify-content: stretch; }
   .footer > * { width: 100%; }
 }
+
+@media (max-width: 640px) {
+  .row {
+    display: grid;
+    grid-template-columns: 1fr auto;
+    gap: 0.45rem 0.75rem;
+    padding: 0.85rem 1rem;
+  }
+  .rowMain { grid-column: 1 / -1; }
+  .status { justify-self: start; }
+  .rowLink { justify-self: end; }
+}

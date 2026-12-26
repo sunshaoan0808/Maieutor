@@ -140,7 +140,7 @@ export function CourseDetailPage() {
         <div className={s.headMain}>
           <h1 className={s.title}>{course.title}</h1>
           <p className={s.meta}>
-            <span>{total > 0 ? trf('第 {0}/{1} 章', [done, total]) : tr('暂无章节')}</span>
+            <span>{total > 0 ? trf('已学 {0}/{1} 章', [done, total]) : tr('暂无章节')}</span>
             {course.deadline && <span>{trf('截止 {0}', [course.deadline.slice(0, 10)])}</span>}
           </p>
           <div
@@ -264,11 +264,14 @@ function LearnTab({
         <ul className={s.list}>
           {items.map(task => {
             const completed = task.status === 'completed'
+            const title = (task.title || '').trim()
+            const chapter = (task.chapter_title || '').trim()
+            const showChapter = chapter !== '' && chapter !== title && !title.includes(chapter)
             return (
               <li key={task.id} className={s.row}>
                 <div className={s.rowMain}>
                   <span className={s.rowTitle}>{task.title}</span>
-                  {task.chapter_title && <span className={s.rowChapter}>{task.chapter_title}</span>}
+                  {showChapter && <span className={s.rowChapter}>{chapter}</span>}
                 </div>
                 <span className={`${s.status} ${completed ? s.statusDone : ''}`}>
                   {statusLabel(task.status)}
