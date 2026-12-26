@@ -25,6 +25,7 @@ const mocks = vi.hoisted(() => ({
   getLearningRoadmap: vi.fn(),
   getReviewSummary: vi.fn(),
   getTodayPrimaryAction: vi.fn(),
+  getTodayHighlights: vi.fn(),
   useTodayData: vi.fn(),
   askAbout: vi.fn(),
 }))
@@ -77,6 +78,7 @@ vi.mock('../../services/learningRoadmapApi', () => ({
 
 vi.mock('../../services/todayApi', () => ({
   getTodayPrimaryAction: mocks.getTodayPrimaryAction,
+  getTodayHighlights: mocks.getTodayHighlights,
 }))
 
 vi.mock('./useTodayData', () => ({
@@ -245,6 +247,7 @@ beforeEach(() => {
     },
     counts: { due_retests: 0, due_reviews: 5, due_anki: 3, total_due: 8 },
   })
+  mocks.getTodayHighlights.mockResolvedValue({ items: [], total: 0 })
   mocks.useTodayData.mockReturnValue(buildTodayData())
 })
 
@@ -730,5 +733,66 @@ describe('TodayPage redesigned cockpit', () => {
     expect(host.textContent).toContain('继续学习')
     // Should not show '还没有课程' empty state
     expect(host.textContent).not.toContain('还没有课程')
+  })
+
+  it('renders at most five today highlights after the main action and links to the reader', async () => {
+    mocks.getTodayHighlights.mockResolvedValue({
+      total: 7,
+      items: Array.from({ length: 6 }, (_, i) => ({
+        id: 100 + i,
+        material_id: 7,
+        material_title: 'SMT 教材',
+        chapter_id: i === 0 ? 40 : null,
+        quote: `高亮原文 ${i}`,
+        color: 'amber',
+        note: null,
+        start_offset: i * 10,
+        created_at: '2026-12-22T10:00:00Z',
+      })),
+    })
+
+    await act(async () => {
+      root.render(
+        <MemoryRouter>
+          <QueryClientProvider client={qc}>
+            <TooltipProvider>
+              <TodayPage />
+            </TooltipProvider>
+          </QueryClientProvider>
+        </MemoryRouter>,
+      )
+    })
+    await settle()
+
+    const section = host.querySelector('section[aria-label="今日回顾"]')
+    expect(section).not.toBeNull()
+    const links = section!.querySelectorAll('a')
+    expect(links).toHaveLength(5)
+    expect(links[0].getAttribute('href')).toBe('/materials?id=7&chapter=40')
+    expect(links[1].getAttribute('href')).toBe('/materials?id=7')
+    expect(section!.textContent).toContain('高亮原文 0')
+    expect(section!.textContent).toContain('SMT 教材')
+    expect(section!.querySelector('button')).toBeNull()
+
+    const tasksSection = host.querySelector('section[aria-label="今日任务"]')
+    expect(tasksSection).not.toBeNull()
+    expect(tasksSection!.compareDocumentPosition(section!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  })
+
+  it('does not render the today highlights block when empty', async () => {
+    await act(async () => {
+      root.render(
+        <MemoryRouter>
+          <QueryClientProvider client={qc}>
+            <TooltipProvider>
+              <TodayPage />
+            </TooltipProvider>
+          </QueryClientProvider>
+        </MemoryRouter>,
+      )
+    })
+    await settle()
+
+    expect(host.querySelector('section[aria-label="今日回顾"]')).toBeNull()
   })
 })

@@ -3,11 +3,12 @@ from __future__ import annotations
 
 from typing import Any, Optional
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.highlight import MaterialHighlight
+from app.models.material import Material
 
 MAX_QUOTE_LENGTH = 2000
 
@@ -134,3 +135,24 @@ async def delete_highlight(
     await db.delete(row)
     await db.flush()
     return True
+
+
+async def list_recent_highlights(
+    db: AsyncSession, *, user_id: int, limit: int = 5
+) -> tuple[list[tuple[MaterialHighlight, Optional[str]]], int]:
+    """Read the current user's latest highlights across materials plus their total count."""
+    uid = int(user_id)
+    total = await db.scalar(
+        select(func.count()).select_from(MaterialHighlight).where(
+            MaterialHighlight.user_id == uid
+        )
+    )
+    result = await db.execute(
+        select(MaterialHighlight, Material.title)
+        .outerjoin(Material, Material.id == MaterialHighlight.material_id)
+        .where(MaterialHighlight.user_id == uid)
+        .order_by(MaterialHighlight.created_at.desc(), MaterialHighlight.id.desc())
+        .limit(int(limit))
+    )
+    rows = [(row[0], row[1]) for row in result.all()]
+    return rows, int(total or 0)

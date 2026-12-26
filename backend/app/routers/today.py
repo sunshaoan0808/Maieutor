@@ -1,6 +1,7 @@
 """Today cockpit primary-action arbitration route (G3 · C11, C15, D12)."""
 from __future__ import annotations
 
+from typing import Optional
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -12,7 +13,9 @@ from app.database import get_db
 from app.models.user import User
 from app.services.learning_event_service import record_learning_event
 from app.services.learning_session_context import LearningScopeNotFound
+from app.services import highlight_service
 from app.services.today_primary_action_service import resolve_today_primary_action
+from app.utils.utc import UtcDateTime
 
 router = APIRouter()
 
@@ -80,3 +83,49 @@ async def start_action(
                 dedupe_key=f"launch:{data.request_id}")
             return {"recorded": True}
     return {"recorded": False}
+
+
+class TodayHighlightItem(BaseModel):
+    id: int
+    material_id: int
+    material_title: Optional[str] = None
+    chapter_id: Optional[int] = None
+    quote: str
+    color: str
+    note: Optional[str] = None
+    start_offset: int
+    created_at: UtcDateTime
+
+
+class TodayHighlightsResponse(BaseModel):
+    items: list[TodayHighlightItem]
+    total: int
+
+
+@router.get("/highlights", response_model=TodayHighlightsResponse)
+async def get_today_highlights(
+    limit: int = Query(default=5, ge=1, le=20),
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Return the current user's most recent highlights across materials."""
+    rows, total = await highlight_service.list_recent_highlights(
+        db, user_id=int(current_user.id), limit=limit
+    )
+    return TodayHighlightsResponse(
+        items=[
+            TodayHighlightItem(
+                id=int(row.id),
+                material_id=int(row.material_id),
+                material_title=title,
+                chapter_id=row.chapter_id,
+                quote=row.quote,
+                color=row.color,
+                note=row.note,
+                start_offset=int(row.start_offset),
+                created_at=row.created_at,
+            )
+            for row, title in rows
+        ],
+        total=total,
+    )

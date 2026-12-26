@@ -45,7 +45,12 @@ import { TodayDataNotices } from './TodayDataNotices'
 import { CoachSuggestion, todayCoachSuggestion } from './CoachSuggestion'
 import { LearningHandoff } from './LearningHandoff'
 import { NoteMorningProbeCard } from './NoteMorningProbeCard'
-import { getTodayPrimaryAction, type TodayPrimaryActionResponse } from '../../services/todayApi'
+import {
+  getTodayHighlights,
+  getTodayPrimaryAction,
+  type TodayHighlightItem,
+  type TodayPrimaryActionResponse,
+} from '../../services/todayApi'
 import { CourseCard, courseEntryPath } from '../courses/CourseCard'
 import { ChallengeEntryCard } from '../learning/ChallengeEntryCard'
 import { tr, trf } from '../../i18n'
@@ -180,6 +185,14 @@ export function TodayPage() {
     refetchOnWindowFocus: true,
   })
   const primaryAction = primaryActionQuery.data?.primary_action ?? null
+
+  const todayHighlights = useQuery({
+    queryKey: ['today', 'highlights', userId],
+    queryFn: () => getTodayHighlights(5),
+    enabled: userId != null && data.secondaryReady,
+    staleTime: 60_000,
+    retry: false,
+  })
 
   // Review summary: cards, wrong questions, tasks
   const reviewSummary = useQuery({
@@ -377,6 +390,8 @@ export function TodayPage() {
             reviewSummary={reviewSummary}
           />
 
+          <TodayHighlightsCard items={todayHighlights.data?.items ?? []} />
+
           {(hasCoachSuggestion || data.draftCards.length > 0) && (
             <div id="drafts" className={s.proposals}>
               <CoachSuggestion />
@@ -433,6 +448,55 @@ export function TodayPage() {
       </div>
       </details>
     </div>
+  )
+}
+
+function TodayHighlightsCard({ items }: { items: TodayHighlightItem[] }) {
+  const visible = items.slice(0, 5)
+  if (visible.length === 0) return null
+
+  return (
+    <section className={s.bentoCard} aria-label={tr('今日回顾')} style={{ maxWidth: '100%' }}>
+      <div className={s.cardHead}>
+        <div className={s.cardTitleWrap}>
+          <h2 className={s.cardTitle}>{tr('今日回顾')}</h2>
+          <span className={s.cardMeta}>{trf('最近 {0} 条高亮', [visible.length])}</span>
+        </div>
+      </div>
+      <ul className={s.projList}>
+        {visible.map(item => {
+          const href = item.chapter_id != null
+            ? `/materials?id=${item.material_id}&chapter=${item.chapter_id}`
+            : `/materials?id=${item.material_id}`
+          return (
+            <li key={item.id} style={{ minWidth: 0, maxWidth: '100%' }}>
+              <Link to={href} className={s.projRow} style={{ maxWidth: '100%' }}>
+                <span
+                  style={{
+                    display: '-webkit-box',
+                    WebkitLineClamp: 2,
+                    WebkitBoxOrient: 'vertical',
+                    overflow: 'hidden',
+                    overflowWrap: 'anywhere',
+                    wordBreak: 'break-word',
+                    color: 'var(--mx-text)',
+                    fontSize: 'var(--mx-type-meta)',
+                    lineHeight: 1.5,
+                  }}
+                >
+                  {item.quote}
+                </span>
+                {item.material_title && (
+                  <span className={s.projMeta} style={{ display: 'block', marginTop: '0.25rem' }}>
+                    {item.material_title}
+                  </span>
+                )}
+              </Link>
+            </li>
+          )
+        })}
+      </ul>
+    </section>
   )
 }
 

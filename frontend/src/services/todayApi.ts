@@ -102,3 +102,29 @@ export async function getTodayPrimaryAction(
   }
   return await apiFetch<TodayPrimaryActionResponse>(url)
 }
+
+
+export interface TodayHighlightItem {
+  id: number
+  material_id: number
+  material_title: string | null
+  chapter_id: number | null
+  quote: string
+  color: string
+  note: string | null
+  start_offset: number
+  created_at: string
+}
+
+export interface TodayHighlightsResponse {
+  items: TodayHighlightItem[]
+  total: number
+}
+
+export async function getTodayHighlights(limit = 5): Promise<TodayHighlightsResponse> {
+  const safeLimit = Math.min(20, Math.max(1, Math.round(limit)))
+  return await apiFetch<TodayHighlightsResponse>(
+    `/api/today/highlights?limit=${safeLimit}`,
+    { quiet: true },
+  )
+}
