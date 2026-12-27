@@ -286,6 +286,7 @@ function LearnTab({
                   <Link
                     to={`/lesson/${course.goal_id}/${task.chapter_id}`}
                     className={s.rowLink}
+                    aria-label={trf('去学这一讲：{0}', [title || chapter])}
                   >
                     {completed ? tr('再看一遍') : tr('去学这一讲')}
                     <ArrowRight size={13} aria-hidden />
@@ -374,7 +375,6 @@ function EvalTab({
         <h2 className={s.sectionTitle}>{tr('课程目标')}</h2>
         <div className={s.card}>
           <div className={s.goalHead}>
-            <h3 className={s.goalTitle}>{course.title}</h3>
             <span className={s.chip}>
               {course.status === 'completed' ? tr('已完成') : course.status === 'paused' ? tr('已暂停') : tr('进行中')}
             </span>

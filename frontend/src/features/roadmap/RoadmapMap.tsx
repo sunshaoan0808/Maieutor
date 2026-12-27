@@ -94,9 +94,9 @@ function dimensionArcPaths(slots: NodeDimensionSlot[], cx: number, cy: number, r
 }
 
 function progressSummary(masteredNodes: number, totalNodes: number): { label: string; tone: 'start' | 'mid' | 'done' } {
-  if (totalNodes > 0 && masteredNodes >= totalNodes) return { label: '全部已验证', tone: 'done' }
+  if (totalNodes > 0 && masteredNodes >= totalNodes) return { label: '全部已掌握', tone: 'done' }
   if (masteredNodes > 0) return { label: '阶段进行中', tone: 'mid' }
-  return { label: '待开始验证', tone: 'start' }
+  return { label: '待开始自测', tone: 'start' }
 }
 
 export function RoadmapMap({
@@ -258,7 +258,7 @@ export function RoadmapMap({
             aria-valuemin={0}
             aria-valuemax={100}
             aria-label="路线总完成度"
-            title={`已完成 ${stats.clearedStages}/${stats.totalStages} 阶段 · 已验证 ${stats.masteredNodes}/${stats.totalNodes} 节点`}
+            title={`已完成 ${stats.clearedStages}/${stats.totalStages} 阶段 · 已掌握（自测通过） ${stats.masteredNodes}/${stats.totalNodes} 节点`}
           >
             <span className={s.journeyFill} style={{ width: `${Math.max(stats.pct, stats.masteredNodes > 0 ? 4 : 0)}%` }} />
           </div>
@@ -380,11 +380,11 @@ export function RoadmapMap({
                   {territory === 'mastered' ? (
                     <span className={s.stageClearedSeal}>
                       <Check size={12} aria-hidden="true" />
-                      {`已验证 ${band.masteredCount}/${band.count} 节点 · 本阶段已完成`}
+                      {`已掌握（自测通过） ${band.masteredCount}/${band.count} 节点 · 本阶段已完成`}
                     </span>
                   ) : territory === 'active' ? (
                     <span className={s.islandBadge} data-territory="active">
-                      {`已验证 ${band.masteredCount}/${band.count} 节点 · 阶段进行中`}
+                      {`已掌握（自测通过） ${band.masteredCount}/${band.count} 节点 · 阶段进行中`}
                     </span>
                   ) : (
                     <span className={s.islandBadge} data-territory="fog">
@@ -532,7 +532,7 @@ export function RoadmapMap({
                       <span className={s.nodeWaitingLine}>暂无实测证据</span>
                     )}
                     {node.status === 'mastered' && (
-                      <span className={s.masteredStamp}>已验证</span>
+                      <span className={s.masteredStamp} title="需通过独立自测">已掌握</span>
                     )}
                   </span>
                 </span>
@@ -549,13 +549,13 @@ export function RoadmapMap({
           <div className={s.summitCopy}>
             <strong>
               {stats.remainingNodes === 0
-                ? '本路线全部知识节点已完成独立验证'
-                : `已验证 ${stats.masteredNodes} / ${stats.totalNodes} 个节点，其余 ${stats.remainingNodes} 个待推进`}
+                ? '本路线全部知识节点已掌握（自测通过）'
+                : `已掌握（自测通过） ${stats.masteredNodes} / ${stats.totalNodes} 个节点，其余 ${stats.remainingNodes} 个待推进`}
             </strong>
             <span>
               {stats.remainingNodes === 0
                 ? '可前往知识图谱梳理跨概念关联，或切换至下一阶段目标。'
-                : '完成节点独立实测后，对应证据环与路径进度会同步更新。'}
+                : '节点需通过独立自测才算已掌握；完成自测后，对应证据环与路径进度会同步更新。'}
             </span>
           </div>
         </div>
