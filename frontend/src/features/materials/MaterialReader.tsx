@@ -27,6 +27,7 @@ import {
   FolderKanban,
   GraduationCap,
   Highlighter,
+  Languages,
   ListTree,
   MessageCircleQuestion,
   MessageSquareText,
@@ -75,8 +76,10 @@ import type { EpubMarkPaint } from './epub/epubMarks'
 import type { PdfPageMark } from './PdfCanvasViewer'
 import { materialFileUrl, updateMaterialDocRole, type MaterialDocRole, type MaterialItem } from '../../services/materialApi'
 import type { MaterialSearchHit } from '../../services/materialSearchApi'
+import { isEnglishDominantText } from '../../services/materialTranslationApi'
 import { deleteInsight, listInsights, type MaterialInsight } from '../../services/insightApi'
 import { MaterialSearchPanel } from './MaterialSearchPanel'
+import { MaterialTranslationPanel } from './MaterialTranslationPanel'
 import type { ChatProject } from '../../services/conversationApi'
 import { getApiErrorMessage } from '../../services/apiClient'
 import {
@@ -174,6 +177,7 @@ export const MaterialReader = memo(function MaterialReader({
   const [removing, setRemoving] = useState(false)
   const [quizChapterId, setQuizChapterId] = useState<number | null>(null)
   const [readingChapterId, setReadingChapterId] = useState<number | null>(null)
+  const [translationOpen, setTranslationOpen] = useState(false)
   const currentStudy = useQuery({queryKey: qk.currentStudySession, queryFn: getCurrentStudySession})
   const [projectsOpen, setProjectsOpen] = useState(false)
   const [learning, setLearning] = useState(false)
@@ -281,6 +285,10 @@ export const MaterialReader = memo(function MaterialReader({
     // PDF extraction yields one visual line per newline; join them back into paragraphs.
     return reflowPdfText(base)
   }, [isMarkdown, raw, material.title, kind])
+  const translationEligible = useMemo(() => isEnglishDominantText(raw), [raw])
+  useEffect(() => {
+    setTranslationOpen(false)
+  }, [material.id])
   // Prefer the continuously polled retrieval_projection from the shelf list so
   // indexing progress and completion reflect immediately instead of waiting on
   // the 5-minute detail cache.
@@ -1484,6 +1492,18 @@ export const MaterialReader = memo(function MaterialReader({
             {tr(speechSpeaking ? '停止' : '朗读')}
           </Button>
         )}
+        {!editing && translationEligible && (
+          <Button
+            size="sm"
+            variant="secondary"
+            icon={<Languages />}
+            aria-pressed={translationOpen}
+            data-testid="open-translation"
+            onClick={() => setTranslationOpen(open => !open)}
+          >
+            {tr(translationOpen ? '收起翻译' : '翻译')}
+          </Button>
+        )}
         {!editing && outline.length >= 2 && (
           <span className={s.tocToggle}>
             <IconButton label="目录" onClick={() => setTocOpen(true)}>
@@ -1541,6 +1561,10 @@ export const MaterialReader = memo(function MaterialReader({
             {tr('停止')}
           </button>
         </div>
+      )}
+
+      {translationOpen && !editing && (
+        <MaterialTranslationPanel materialId={material.id} onClose={() => setTranslationOpen(false)} />
       )}
 
       {searchOpen && !editing && (

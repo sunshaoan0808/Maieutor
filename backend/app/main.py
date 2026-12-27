@@ -810,7 +810,7 @@ async def health_ready():
 
 # 引入路由
 from app.routers import papers
-from app.routers import materials, material_parse, material_search, deepread, pomodoro, rag, plans, ai_settings, ai_permissions, posters, chat, conversations, chat_projects, wrong_questions, review, goals, study_sessions, memory, notes, learning, images, obsidian_import, auth, motivation, profile, prompt_templates, analytics, interventions, anki, system, agent, agent_memory, coach, concepts, learner_model, knowledge, outbox_operations
+from app.routers import materials, material_parse, material_search, material_translation, deepread, pomodoro, rag, plans, ai_settings, ai_permissions, posters, chat, conversations, chat_projects, wrong_questions, review, goals, study_sessions, memory, notes, learning, images, obsidian_import, auth, motivation, profile, prompt_templates, analytics, interventions, anki, system, agent, agent_memory, coach, concepts, learner_model, knowledge, outbox_operations
 
 from app.routers import plan_proposals
 from app.routers import sync as sync_router
@@ -827,6 +827,7 @@ app.include_router(account_router.router, prefix="/api/account", tags=["账号�
 
 app.include_router(material_parse.router, prefix="/api/materials", tags=["资料解析"])
 app.include_router(material_search.router, prefix="/api/materials", tags=["资料正文检索"])
+app.include_router(material_translation.router, prefix="/api/materials", tags=["资料翻译"])
 from app.routers import folder_mindmaps, material_ocr
 app.include_router(folder_mindmaps.router, prefix="/api/materials", tags=["文件夹思维导图与资料角色"])
 app.include_router(material_ocr.router, prefix="/api/materials", tags=["扫描 PDF 视觉识别"])
