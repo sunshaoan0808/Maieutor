@@ -1,10 +1,20 @@
 # 文档导航
 
-> 更新日期：2026-12-20
+> 更新日期：2026-12-27
 
 > 2026-10-11 起项目更名为**启问 Maieutor**；此前历史文档中的 Mnemox 指同一项目。
 
 本目录只保留当前实现基线、仍有效的架构决策、可复用的验证证据和周期更新。需要判断“现在是什么”和“下一步做什么”时，优先阅读现行基线，不要把历史方案当成待办清单。
+
+## 2026-12-27 全局题目蒸馏与学习行为教练
+
+- [当前路线图](roadmap.md)确定下一批顺序。[设计与验收单](updates/2026/2026-12-27-question-distillation-and-learning-coach.md)列出代码入口、任务依赖、测试夹具和回退策略。当前处于规划阶段。
+- 按任务查看 [P0 专项训练与证据可靠性](updates/2026/2026-12-27-question-distillation-and-learning-coach.md#p0)、[P1 跨卷归纳与行为干预](updates/2026/2026-12-27-question-distillation-and-learning-coach.md#p1)、[P2 自主学习与策略评估](updates/2026/2026-12-27-question-distillation-and-learning-coach.md#p2)。
+
+## 竞品研究与产品验证
+
+- [启问与 DeepTutor 竞品研究](evaluation/deeptutor-competitive-analysis.md)（2026-12-23）分析源码、公开使用反馈和隔离实验，提供首课设计、七日独立迁移的对照方案与复验清单。正式排期见[路线图](roadmap.md)。
+- [从笔记疑点到独立判断的教练优化方案](evaluation/maieutor-coaching-optimization.md)（2026-12-24）保留笔记反例、续学与独立验证的早期提案和复现实验。后续排期以路线图为准。
 
 ## 现行基线
 
