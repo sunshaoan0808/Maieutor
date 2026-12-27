@@ -46,7 +46,7 @@ vi.mock('../../stores/authStore', () => ({
 
 function Harness({ tick }: { tick: number }) {
   const data = useTodayData()
-  return <output data-testid="today-data">{`${tick}:${data.secondaryReady}`}</output>
+  return <output data-testid="today-data">{`${tick}:${data.secondaryReady}:${data.draftCards.map(d => d.title).join('|')}`}</output>
 }
 
 let root: Root
@@ -133,5 +133,28 @@ describe('useTodayData request layering', () => {
     expect(mocks.listDailyTasks).toHaveBeenCalledTimes(1)
     expect(mocks.listReviewTasks).toHaveBeenCalledTimes(1)
     expect(mocks.getCourses).toHaveBeenCalledTimes(1)
+  })
+
+  it('drops a task draft whose normalized title matches an active task', async () => {
+    mocks.afterPaint.ready = true
+    mocks.listDailyTasks.mockResolvedValue([
+      { id: 1, goal_id: 1, title: '  补练  索引  ', status: 'pending' },
+    ])
+    mocks.getAgentBrief.mockResolvedValue({
+      next_actions: [{ id: 'weakness_drill', title: '薄弱点练习', reason: '薄弱点', route: '/wrong-questions' }],
+    })
+    mocks.getAgentActionDraft.mockResolvedValue({
+      requires_confirmation: true,
+      draft: {
+        operation: 'create_task',
+        title: '补练 索引',
+        description: '针对索引薄弱点',
+        estimated_minutes: 15,
+        planned_date: '2026-12-27',
+      },
+    })
+    await render(0)
+    await settle()
+    expect(host.textContent).toMatch(/:$/)
   })
 })

@@ -1353,6 +1353,16 @@ button.qDot:active {
   font-size: var(--mx-type-meta);
   line-height: 1.65;
 }
+.taskOverdue {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-top: 8px;
+  font-size: var(--mx-type-meta);
+  color: var(--mx-text);
+}
+
 .taskEmptyLinks {
   display: flex;
   flex-wrap: wrap;
@@ -1508,6 +1518,12 @@ button.qDot:active {
 }
 .reviewStripAction:hover {
   text-decoration: underline;
+}
+
+.reviewTotal {
+  margin-top: 10px;
+  font-size: var(--mx-type-meta);
+  color: var(--mx-text-muted, var(--mx-text));
 }
 
 .reviewChips {

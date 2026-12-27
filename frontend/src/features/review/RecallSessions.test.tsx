@@ -16,7 +16,7 @@ import { nextReviewLabel } from './reviewFeedback'
 
 const api = vi.hoisted(() => ({
   listReviewTasks: vi.fn(), getDueReviewCount: vi.fn(), beginReviewTask: vi.fn(), completeReviewTask: vi.fn(),
-  getReviewContent: vi.fn(), submitReviewAnswers: vi.fn(), deleteReviewTask: vi.fn(), skipReviewTask: vi.fn(),
+  getReviewContent: vi.fn(), submitReviewAnswers: vi.fn(), deleteReviewTask: vi.fn(), skipReviewTask: vi.fn(), getReviewSummary: vi.fn(),
   listWrongQuestions: vi.fn(), beginWrongQuestionReview: vi.fn(), reviewWrongQuestion: vi.fn(),
   autoTagUnclassifiedWrongQuestions: vi.fn(),
   updateWrongQuestion: vi.fn(), createWrongQuestion: vi.fn(), deleteWrongQuestion: vi.fn(),
@@ -40,6 +40,7 @@ beforeEach(() => {
   api.listWrongQuestions.mockResolvedValue([wrong])
   api.autoTagUnclassifiedWrongQuestions.mockResolvedValue(null)
   api.listReviewTasks.mockResolvedValue([])
+  api.getReviewSummary.mockResolvedValue({ cards_due: 0, wrong_due: 0, tasks_due: 0, total_due: 0, items: [] })
   vi.spyOn(apiClient, 'scopedApiFetch').mockReturnValue(vi.fn().mockResolvedValue([]))
   host = document.createElement('div'); document.body.append(host); root = createRoot(host)
   client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } })
@@ -86,7 +87,7 @@ it('opens just the requested due task, preserves the coach attempt and stops aft
   await click('继续')
   await ready('这一轮复习做完了')
   await click('返回复习列表')
-  await ready('开始复习 2 项')
+  await ready('开始复习错题 2 项')
   expect(api.beginReviewTask).toHaveBeenCalledTimes(1)
 })
 
@@ -120,7 +121,7 @@ it('never starts from the cached due list after a failed permission check', asyn
   expect(api.beginReviewTask).not.toHaveBeenCalled()
   api.listReviewTasks.mockResolvedValue([task(1, '2020-01-01')])
   await click('重试')
-  await ready('开始复习 1 项')
+  await ready('开始复习错题 1 项')
   expect(api.beginReviewTask).not.toHaveBeenCalled()
 })
 
@@ -137,7 +138,7 @@ it('rechecks a fresh Today cache and consumes a skipped target without redirecti
   expect(host.querySelector('[data-location]')?.getAttribute('data-location')).toBe('/review?from=today')
   await act(async () => { client.setQueryData(key, [due, skipped]); await new Promise(resolve => setTimeout(resolve, 0)) })
   expect(api.beginReviewTask).not.toHaveBeenCalled()
-  await click('开始复习 2 项')
+  await click('开始复习错题 2 项')
   await click('显示答案')
   await click('想起来了')
   expect(api.completeReviewTask).toHaveBeenCalledWith(1, 4, null, '', expect.anything())
@@ -169,7 +170,7 @@ it('keeps legacy markers separate from verification during quick recall, feedbac
     ...due, honest_status: 'self_rated', mastery_status_before: 'partial', mastery_status_after: 'mastered',
   })
   await render(<ReviewPage />)
-  await ready('开始复习 2 项')
+  await ready('开始复习错题 2 项')
   expect(host.textContent).toContain('历史标记')
   expect(host.textContent).not.toMatch(/已独立掌握|提示后答对/)
   await act(async () => host.querySelector<HTMLButtonElement>('li button')!.click())
@@ -191,7 +192,7 @@ it('sends a written answer without help and respects the server verdict rather t
   api.listReviewTasks.mockResolvedValue([due])
   api.completeReviewTask.mockResolvedValue({ ...due, honest_status: 'unverified', honest_status_label: '已独立掌握' })
   await render(<ReviewPage />)
-  await ready('开始复习 1 项')
+  await ready('开始复习错题 1 项')
   await click('开始复习')
   answer('我的解释')
   await click('显示答案')
@@ -213,12 +214,12 @@ it('uses due API boundaries unchanged and starts the complete selected all-time 
   }))
   api.listReviewTasks.mockImplementation(async (scope: string) => scope === 'due' ? all.slice(0, 2) : all)
   await render(<ReviewPage />)
-  await ready('开始复习 2 项')
+  await ready('开始复习错题 2 项')
   expect(api.listReviewTasks).toHaveBeenCalledWith('due', 'all')
   expect(host.textContent).not.toContain('任务3')
   await click('全部时间')
-  await ready('开始复习 4 项')
-  await click('开始复习 4 项')
+  await ready('开始复习错题 4 项')
+  await click('开始复习错题 4 项')
   expect(host.textContent).toContain('1 / 4')
 })
 
@@ -228,8 +229,8 @@ it('includes the actual chapter score, quality zero, feedback and schedule in th
     questions: [{ id: 31, type: 'choice', question: '选择', options: ['数字一', '数字二'] }] })
   api.submitReviewAnswers.mockResolvedValue({ schedule_updated: true, score: 0, quality: 0, feedback: '需要重新理解概念', next_review_date: '2026-12-01T12:00:00Z' })
   await render(<ReviewPage />)
-  await ready('开始复习 1 项')
-  await click('开始复习 1 项')
+  await ready('开始复习错题 1 项')
+  await click('开始复习错题 1 项')
   await ready('开始答题')
   await click('开始答题')
   await click('数字二')
@@ -274,8 +275,8 @@ it('protects ReviewPage grading from Ctrl+number and menus, but allows an unmodi
   api.listReviewTasks.mockResolvedValue([task(1, '2026-11-28T12:00:00Z')])
   api.completeReviewTask.mockResolvedValue(task(1, '2026-12-01T12:00:00Z'))
   await render(<ReviewPage />)
-  await ready('开始复习 1 项')
-  await click('开始复习 1 项')
+  await ready('开始复习错题 1 项')
+  await click('开始复习错题 1 项')
   await click('显示答案')
   key(window, '3', { ctrlKey: true })
   const menu = document.createElement('div'); menu.role = 'menu'; host.append(menu)
@@ -315,6 +316,17 @@ it('keeps progressive card keyboard behavior and guards rapid repeated grades', 
   expect(host.textContent).toContain('这一轮做完了')
 })
 
+it('labels wrong-question review and links due memory cards separately', async () => {
+  api.listReviewTasks.mockResolvedValue([task(1, '2020-01-01')])
+  api.getReviewSummary.mockResolvedValue({ cards_due: 6, wrong_due: 1, tasks_due: 0, total_due: 7, items: [] })
+  await render(<ReviewPage />)
+  await ready('开始复习错题 1 项')
+  expect(host.textContent).toContain('错题复习')
+  expect(host.textContent).toContain('另有 6 张记忆卡到期')
+  await click('去做记忆卡')
+  expect(host.querySelector('[data-location]')?.getAttribute('data-location')).toBe('/anki')
+})
+
 it('renders rich markdown answers and explanations via Prose in ReviewPage and WrongQuestionsPage without breaking plain attempt or leaking code hotkeys', async () => {
   const richWrong: WrongQuestionItem = {
     ...wrong,
@@ -326,8 +338,8 @@ it('renders rich markdown answers and explanations via Prose in ReviewPage and W
   api.completeReviewTask.mockResolvedValue(task(1, '2026-12-01T12:00:00Z'))
 
   await render(<ReviewPage />)
-  await ready('开始复习 1 项')
-  await click('开始复习 1 项')
+  await ready('开始复习错题 1 项')
+  await click('开始复习错题 1 项')
 
   // Fill raw plain-text user attempt and verify it stays plain text inside <p>.
   const textarea = host.querySelector<HTMLTextAreaElement>('textarea')!

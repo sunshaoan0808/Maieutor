@@ -5,6 +5,7 @@ import { ArrowRight, Bookmark, CheckCircle2, CircleAlert, RefreshCw, Sparkles } 
 import { Button, Dialog, IconButton, Skeleton, Textarea } from '../../ui'
 import { qk } from '../../app/queryClient'
 import { tr, trf } from '../../i18n'
+import { formatMonthDay } from '../../lib/dates'
 import { useAuthStore } from '../../stores/authStore'
 import { ApiRequestError, getApiErrorMessage } from '../../services/apiClient'
 import {
@@ -127,6 +128,10 @@ function DailyHandoff({ owner }: { owner: number | undefined }) {
     )
   }
 
+  const cardTitle = data.is_today
+    ? tr('今日学习交接')
+    : trf('学习交接 · {0}', [formatMonthDay(data.study_date)])
+
   const sourceTag =
     data.generated_by === 'ai'
       ? tr('AI 自动整理')
@@ -200,13 +205,13 @@ function DailyHandoff({ owner }: { owner: number | undefined }) {
   }
 
   return (
-    <section className={s.card} aria-label={tr('今日学习交接')}>
+    <section className={s.card} aria-label={cardTitle}>
       <header className={s.cardHead}>
         <div className={s.cardHeadLeft}>
           <span className={s.iconBadge} aria-hidden>
             <Bookmark size={15} />
           </span>
-          <h3 className={s.cardTitle}>{tr('今日学习交接')}</h3>
+          <h3 className={s.cardTitle}>{cardTitle}</h3>
           <span className={s.aiPill}>
             <Sparkles size={11} aria-hidden />
             <span>{sourceTag}</span>

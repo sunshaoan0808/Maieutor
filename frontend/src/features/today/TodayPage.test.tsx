@@ -109,7 +109,7 @@ function buildTodayData(
 ) {
   return {
     today: '2026-11-29',
-    dashboard: { data: { today_study_minutes: 15, due_review_count: 1 }, isLoading: false, isError: false },
+    dashboard: { data: { today_study_minutes: 15, due_review_count: 1, due_card_count: 4 }, isLoading: false, isError: false },
     ctx: { data: { active_goal: { id: 1, title: '数据库内核', progress: { pending_task_count: 2 } } }, isLoading: false, isError: false },
     brief: { data: null, isLoading: false, isError: false },
     tasks: { data: [], isLoading: false, isError: false },
@@ -357,6 +357,10 @@ describe('TodayPage redesigned cockpit', () => {
     expect(header.textContent).not.toMatch(/早上好|中午好|下午好|晚上好|夜深了/)
     expect(header.textContent).toContain('不要因为走得太慢而停下脚步')
     expect(header.querySelectorAll('button')).toHaveLength(1)
+    const cardMetric = header.querySelector('a[href="/anki"]')
+    expect(cardMetric).not.toBeNull()
+    expect(cardMetric?.textContent).toContain('记忆卡')
+    expect(cardMetric?.textContent).toContain('4 张')
 
     // No noisy task limit dropdown
     expect(host.querySelector('select[aria-label="今日路线任务上限"]')).toBeNull()
@@ -777,6 +781,72 @@ describe('TodayPage redesigned cockpit', () => {
     const tasksSection = host.querySelector('section[aria-label="今日任务"]')
     expect(tasksSection).not.toBeNull()
     expect(tasksSection!.compareDocumentPosition(section!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  })
+
+  it('opens the today-other section by default and shows overdue tasks with a plan link', async () => {
+    const data = buildTodayData()
+    ;(data as unknown as { tasks: unknown }).tasks = {
+      data: [{
+        id: 7,
+        goal_id: 1,
+        title: '补完索引作业',
+        status: 'pending',
+        task_type: 'learn',
+        planned_date: '2026-11-27',
+      }],
+      isLoading: false,
+      isError: false,
+    }
+    mocks.useTodayData.mockReturnValue(data)
+
+    await act(async () => {
+      root.render(
+        <MemoryRouter>
+          <QueryClientProvider client={qc}>
+            <TooltipProvider>
+              <TodayPage />
+            </TooltipProvider>
+          </QueryClientProvider>
+        </MemoryRouter>,
+      )
+    })
+    await settle()
+
+    const other = [...host.querySelectorAll('details')]
+      .find(node => node.querySelector('summary')?.textContent?.includes('今日其他'))
+    expect(other?.hasAttribute('open')).toBe(true)
+    expect(host.textContent).toContain('1 项逾期任务')
+    const planBtn = [...host.querySelectorAll('button')].find(btn => btn.textContent?.includes('去课程计划'))!
+    await act(async () => planBtn.click())
+    await settle()
+  })
+
+  it('shows total due once and hides zero task review rows', async () => {
+    mocks.getReviewSummary.mockResolvedValue({
+      cards_due: 5,
+      wrong_due: 3,
+      tasks_due: 0,
+      total_due: 8,
+      items: [],
+    })
+
+    await act(async () => {
+      root.render(
+        <MemoryRouter>
+          <QueryClientProvider client={qc}>
+            <TooltipProvider>
+              <TodayPage />
+            </TooltipProvider>
+          </QueryClientProvider>
+        </MemoryRouter>,
+      )
+    })
+    await settle()
+
+    expect(host.textContent).toContain('共 8 项到期')
+    expect(host.textContent).not.toContain('复习任务 0 条')
+    expect(host.textContent).toContain('到期记忆卡 5 张')
+    expect(host.textContent).toContain('错题 3 道')
   })
 
   it('does not render the today highlights block when empty', async () => {

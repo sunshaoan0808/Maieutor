@@ -223,6 +223,12 @@ it('preserves an ambiguous draft and displays only one copy of the grounded clos
   expect(editor().value).toBe('下次先做那个')
 })
 
+it('shows the real study date instead of today when the handoff is not from today', async () => {
+  await renderCard({ ...original, is_today: false, study_date: '2026-12-20' })
+  expect(host.querySelector('h3')?.textContent).toBe('学习交接 · 12月20日')
+  expect(host.textContent).not.toContain('今日学习交接')
+})
+
 it('coalesces resume, online and returning to a visible page and detaches on logout', async () => {
   const clock = vi.spyOn(performance, 'now').mockReturnValue(1000)
   const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')

@@ -199,15 +199,23 @@ export function useTodayData() {
 
   const draftCards: DraftCard[] = useMemo(() => {
     const out: DraftCard[] = []
+    const normalizeTitle = (value: string) => value.trim().toLowerCase().replace(/\s+/g, ' ')
+    const activeTaskTitles = new Set(
+      (tasks.data ?? [])
+        .filter(t => t.status === 'pending' || t.status === 'in_progress')
+        .map(t => normalizeTitle(t.title)),
+    )
     drafts.forEach((q, i) => {
       const res = q.data
       const action = writeActions[i]
       if (!res || !action || !res.requires_confirmation || res.draft.operation !== 'create_task') return
+      const title = res.draft.title || action.title
+      if (activeTaskTitles.has(normalizeTitle(title))) return
       out.push({
         id: `${action.id}:${res.draft.title}`,
         actionId: action.id,
         kind: '任务',
-        title: res.draft.title || action.title,
+        title,
         body: sentence([
           res.draft.description,
           res.draft.estimated_minutes ? `预计 ${res.draft.estimated_minutes} 分钟` : '',
@@ -218,7 +226,7 @@ export function useTodayData() {
       })
     })
     return out
-  }, [drafts, writeActions, sources])
+  }, [drafts, writeActions, sources, tasks.data])
 
   const memories = useMemo(() => {
     const groups = parseCoreProfile(core.data)
