@@ -450,6 +450,23 @@ class MaterialParseQueue:
                     safe_exception_summary(exc),
                 )
 
+            try:
+                from app.services.material_auto_translation_service import (
+                    maybe_enqueue_auto_translation,
+                )
+
+                if await maybe_enqueue_auto_translation(
+                    db, int(user_id), int(material_id)
+                ):
+                    await db.commit()
+            except Exception as exc:
+                await db.rollback()
+                logger.warning(
+                    "资料解析完成后的自动翻译排队降级 material=%s: %s",
+                    material_id,
+                    safe_exception_summary(exc),
+                )
+
 
 _parse_queue: MaterialParseQueue | None = None
 

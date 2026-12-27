@@ -104,6 +104,11 @@ def _coach_idle_digest_worker_allowed() -> bool:
     return bool(settings.COACH_IDLE_DIGEST_ENABLED and not _is_sqlite())
 
 
+def _material_auto_translation_worker_allowed() -> bool:
+    """Automatic small-English translation runs outside unit tests."""
+    return settings.ENVIRONMENT.lower() not in {"test", "testing"}
+
+
 def _agent_runtime_worker_allowed() -> bool:
     """The server scheduler is a PostgreSQL production capability.
 
@@ -266,6 +271,7 @@ async def lifespan(app: FastAPI):
     agent_job_recovery_worker = None
     knowledge_extraction_worker = None
     knowledge_projection_worker = None
+    material_auto_translation_worker = None
     parse_queue = None
     coach_idle_digest_worker = None
     memory_index_worker = None
@@ -280,6 +286,7 @@ async def lifespan(app: FastAPI):
     app.state.agent_job_recovery_worker = None
     app.state.knowledge_extraction_worker = None
     app.state.knowledge_projection_worker = None
+    app.state.material_auto_translation_worker = None
 
     # A process may have stopped between two durable Kernel steps. Reclaim
     # only expired leases; a still-live owner keeps renewing its own lease.
@@ -487,6 +494,30 @@ async def lifespan(app: FastAPI):
             await parse_queue.start()
         except Exception as exc:
             logger.warning("资料解析队列启动失败: %s", safe_exception_summary(exc))
+        if _material_auto_translation_worker_allowed():
+            try:
+                from app.services.material_auto_translation_service import (
+                    MaterialAutoTranslationWorker,
+                    backfill_small_english_materials,
+                )
+
+                material_auto_translation_worker = MaterialAutoTranslationWorker(
+                    async_session_maker,
+                    poll_interval_seconds=10.0,
+                )
+                app.state.material_auto_translation_worker = material_auto_translation_worker
+                material_auto_translation_worker.start()
+                try:
+                    await backfill_small_english_materials(async_session_maker)
+                except Exception as exc:
+                    logger.warning(
+                        "小体量英文资料自动翻译回填失败: %s",
+                        safe_exception_summary(exc),
+                    )
+            except Exception as exc:
+                logger.warning(
+                    "自动翻译 worker 启动失败: %s", safe_exception_summary(exc)
+                )
         if settings.CHAPTER_PREP_WORKER_ENABLED and settings.ENVIRONMENT.lower() not in {"test", "testing"}:
             from app.services.chapter_prep_worker import ChapterPrepWorker
             chapter_prep_worker = ChapterPrepWorker(
@@ -624,6 +655,15 @@ async def lifespan(app: FastAPI):
             await drain_background_runners(timeout=BACKGROUND_DRAIN_TIMEOUT_SECONDS)
         except Exception as exc:
             logger.warning("后台任务收尾失败: %s", safe_exception_summary(exc))
+        if material_auto_translation_worker is not None:
+            try:
+                await material_auto_translation_worker.stop()
+                logger.info("material auto translation worker stopped")
+            except Exception as exc:
+                logger.warning(
+                    "material auto translation worker shutdown failed: %s",
+                    safe_exception_summary(exc),
+                )
         if chapter_prep_worker is not None:
             try:
                 await chapter_prep_worker.stop()
@@ -780,6 +820,7 @@ async def health():
         ("knowledge_projection_worker", _knowledge_projection_worker_allowed()),
         ("chapter_prep_worker", settings.CHAPTER_PREP_WORKER_ENABLED
          and settings.ENVIRONMENT.lower() not in {"test", "testing"}),
+        ("material_auto_translation_worker", _material_auto_translation_worker_allowed()),
     )
     healthy = True
     for name, required in checks:

@@ -490,6 +490,21 @@ class MaterialService:
                 material = reloaded
             logger.warning("资料概念抽取降级 id=%s: %s", material_id, safe_exception_summary(exc))
 
+        try:
+            from app.services.material_auto_translation_service import (
+                maybe_enqueue_auto_translation,
+            )
+
+            if await maybe_enqueue_auto_translation(
+                self.db, int(user_id), material_id
+            ):
+                await self.db.commit()
+        except Exception as exc:
+            await self.db.rollback()
+            logger.warning(
+                "资料自动翻译排队降级 id=%s: %s", material_id, safe_exception_summary(exc)
+            )
+
         return material
 
     async def _apply_pdf_health_report(self, material: Material, file_path: str) -> None:
