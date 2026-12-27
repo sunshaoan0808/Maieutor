@@ -8,6 +8,7 @@ pattern as deepread) and reused until the source text changes.
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import inspect
 import json
@@ -204,32 +205,65 @@ async def run_translation(
     ai: Any,
     chunks: Sequence[TranslationChunk],
     max_calls: int = DEFAULT_MAX_CALLS,
+    max_concurrency: int = 4,
     progress: Progress | None = None,
     on_chunk: ChunkCallback | None = None,
 ) -> TranslationResult:
     chunks = list(chunks[:max_calls]) if len(chunks) > max_calls else list(chunks)
     if not chunks:
         raise ValueError("资料没有可翻译的正文")
-    pieces: list[str] = []
+
+    semaphore = asyncio.Semaphore(max(1, max_concurrency))
+
+    async def translate_one(chunk: TranslationChunk) -> tuple[int, str | None]:
+        async with semaphore:
+            translated = await _call_with_retry(ai, chunk.body, chunk.label)
+        return chunk.index, translated
+
+    # Translate bounded chunks concurrently so a 30+ page paper finishes in
+    # a couple of model round-trips instead of one round-trip per chunk.
+    tasks = [asyncio.create_task(translate_one(chunk)) for chunk in chunks]
+    results: dict[int, str | None] = {}
     failed: list[int] = []
-    calls = 0
-    for i, chunk in enumerate(chunks, 1):
-        translated = await _call_with_retry(ai, chunk.body, chunk.label)
-        calls += 1
-        if translated is None:
-            failed.append(i)
-            continue
-        if chunk.heading:
-            translated = f"## {chunk.heading}\n\n{translated}"
-        pieces.append(translated)
-        if on_chunk is not None:
-            maybe = on_chunk(i, translated)
-            if inspect.isawaitable(maybe):
-                await maybe
-        if progress is not None:
-            maybe = progress(i, len(chunks))
-            if inspect.isawaitable(maybe):
-                await maybe
+    pieces: list[str] = []
+    next_emit = 0
+    completed = 0
+    calls = len(chunks)
+    pending: set[asyncio.Task] = set(tasks)
+    try:
+        while pending:
+            done, pending = await asyncio.wait(pending, return_when=asyncio.FIRST_COMPLETED)
+            for task in done:
+                index, translated = await task
+                results[index] = translated
+                completed += 1
+            # Emit pieces strictly in source order even when a later chunk
+            # returns first, so the reading panel never interleaves paragraphs.
+            while next_emit < len(chunks) and next_emit in results:
+                translated = results.pop(next_emit)
+                chunk = chunks[next_emit]
+                position = next_emit + 1
+                next_emit += 1
+                if translated is None:
+                    failed.append(position)
+                    continue
+                if chunk.heading:
+                    translated = f"## {chunk.heading}\n\n{translated}"
+                pieces.append(translated)
+                if on_chunk is not None:
+                    maybe = on_chunk(position, translated)
+                    if inspect.isawaitable(maybe):
+                        await maybe
+            if progress is not None:
+                maybe = progress(completed, len(chunks))
+                if inspect.isawaitable(maybe):
+                    await maybe
+    except Exception:
+        for task in pending:
+            task.cancel()
+        await asyncio.gather(*pending, return_exceptions=True)
+        raise
+
     if not pieces:
         raise RuntimeError(f"翻译失败：{len(chunks)} 段全部失败")
     content = "\n\n".join(pieces)

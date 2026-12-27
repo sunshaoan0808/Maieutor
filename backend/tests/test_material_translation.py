@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import tempfile
 import unittest
@@ -20,6 +21,7 @@ from app.models.note import Note
 from app.models.user import User
 from app.routers.material_translation import router  # noqa: F401 - registration smoke
 from app.services.material_translation_service import (
+    TranslationChunk,
     TranslationResult,
     TranslationSegment,
     _note_tags,
@@ -98,6 +100,34 @@ class TranslationServiceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(ai.calls), 1)
         self.assertEqual(seen_chunks[0][0], 1)
         self.assertEqual(seen_progress, [(1, 1)])
+
+    async def test_run_translation_parallel_keeps_source_order(self):
+        class DelayedAI:
+            async def chat(self, **kwargs):
+                body = kwargs["messages"][0]["content"]
+                if "SECOND" in body:
+                    await asyncio.sleep(0.02)
+                elif "FIRST" in body:
+                    await asyncio.sleep(0.04)
+                else:
+                    await asyncio.sleep(0.01)
+                return "译文-" + body
+
+        chunks = [
+            TranslationChunk(index=0, label="A", body="FIRST", heading="A"),
+            TranslationChunk(index=1, label="B", body="SECOND"),
+            TranslationChunk(index=2, label="C", body="THIRD"),
+        ]
+        seen: list[int] = []
+
+        async def on_chunk(index: int, content: str):
+            seen.append(index)
+
+        result = await run_translation(ai=DelayedAI(), chunks=chunks, on_chunk=on_chunk)
+        self.assertEqual(seen, [1, 2, 3])
+        self.assertLess(result.content.index("FIRST"), result.content.index("SECOND"))
+        self.assertLess(result.content.index("SECOND"), result.content.index("THIRD"))
+        self.assertTrue(result.content.startswith("## A"))
 
 
 class TranslationApiTests(unittest.IsolatedAsyncioTestCase):
