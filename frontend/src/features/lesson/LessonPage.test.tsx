@@ -560,6 +560,8 @@ describe('LessonPage', () => {
           '短段落正文。',
           longBody,
           '3.3 Total Damage Superposition........................................................... 40',
+          '3.1 Metallographic Characterization (Pre-Pull Test)',
+          'Fig 2. Low magnification SEM image of the pin soldered to the Alloy 52',
           'ABSTRACT',
           '| 列一 | 列二 |\n| --- | --- |',
         ].join('\n\n'),

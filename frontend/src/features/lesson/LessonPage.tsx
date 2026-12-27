@@ -118,6 +118,9 @@ function contentBlocks(content: string): ContentBlock[] {
 
 /** 目录用：小节标题形如「1.1 电子封装工程」「第 2 章 …」 */
 const OUTLINE_HEADING = /^(第\s*\d+\s*章|\d+(?:\.\d+)*)[\s\u3000]/;
+/** 英文论文图注/表注独占一段时也不挂「问教练」：Fig 2. … / Table 3. … */
+const CAPTION_LEAD = /^(?:图|表|Figure|Fig\.?|Table|Tab\.?)\s*\d+(?:\s*[-－—–]\s*\d+)?\s*[.:：、]/i;
+const HEADING_MAX_LEN = 80;
 /** 图注：独占一段的「图 1-1 电子封装工程」 */
 const FIGURE_CAPTION = /^图\s*(\d+)\s*[-－—]\s*(\d+)/
 
@@ -132,7 +135,7 @@ function outlineItems(blocks: ContentBlock[]): OutlineItem[] {
   blocks.forEach((block, index) => {
     if (block.page !== null) return
     const text = block.text.replace(/\s+/g, ' ').trim()
-    if (!text || text.length > 40) return
+    if (!text || text.length > HEADING_MAX_LEN) return
     const match = text.match(OUTLINE_HEADING)
     if (!match) return
     items.push({ id: `blk-${index}`, text, level: (match[1].match(/\./g) || []).length })
@@ -142,7 +145,7 @@ function outlineItems(blocks: ContentBlock[]): OutlineItem[] {
 
 function headingText(text: string): boolean {
   const trimmed = text.trim()
-  return trimmed.length <= 40 && OUTLINE_HEADING.test(trimmed)
+  return trimmed.length <= HEADING_MAX_LEN && OUTLINE_HEADING.test(trimmed)
 }
 
 function figureLabelOf(text: string): string | null {
@@ -178,6 +181,7 @@ const TOC_LEADER = /(?:\.{2,}|…{2,}|·{2,})\s*\d{1,3}$/
 function askAnchorBody(text: string): string | null {
   const trimmed = text.trim()
   if (!trimmed || headingText(trimmed) || figureLabelOf(trimmed)) return null
+  if (CAPTION_LEAD.test(trimmed)) return null
   if (TOC_LEADER.test(trimmed)) return null
   // 无句读的短碎片（页眉残留、作者/单位行）不挂锚点，免得整页都是按钮
   if (!/[。！？.!?；;：:]/.test(trimmed) && trimmed.length < 40) return null
