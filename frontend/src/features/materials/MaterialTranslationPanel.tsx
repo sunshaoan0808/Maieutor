@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Languages, RefreshCw, X } from 'lucide-react'
+import { Languages, MessageCircle, RefreshCw, X } from 'lucide-react'
 import { Button, IconButton } from '../../ui'
 import { Prose } from '../../ui/Prose'
 import { tr, trf } from '../../i18n'
@@ -9,109 +9,15 @@ import {
   streamMaterialTranslation,
   type MaterialTranslationEvent,
 } from '../../services/materialTranslationApi'
-import { reflowPdfText } from './pdfText'
+import { buildBilingualPages } from './bilingualPages'
+import type { BilingualPage } from './bilingualPages'
 import s from './materials.module.css'
 
 type Status = 'loading' | 'streaming' | 'ready' | 'error'
 type TranslationView = 'bilingual' | 'chinese'
 
-export type BilingualPage = {
-  page: number
-  endPage?: number
-  source: string[]
-  translation: string[]
-}
-
-const PAGE_MARK = /^\[?\s*(?:#{1,6}\s*)?第\s*(\d+)\s*页\s*\]?$/
-const IMAGE_LINE = /^!\[[^\]]*\]\([^)]*\)$/
-
-function joinBlock(lines: string[]): string {
-  return lines.reduce((acc, line) => {
-    if (!acc) return line
-    const left = acc.slice(-1)
-    const right = line.charAt(0)
-    const cjk = /[\u3000-\u9fff\uff00-\uffef]/.test(left) && /[\u3000-\u9fff\uff00-\uffef]/.test(right)
-    return cjk ? `${acc}${line}` : `${acc} ${line}`
-  }, '').replace(/\s+/g, ' ').trim()
-}
-
-function parsePageBlocks(text: string): Map<number, string[]> {
-  const pages = new Map<number, string[]>()
-  let current: number | null = null
-  let buffer: string[] = []
-
-  const flush = () => {
-    const block = joinBlock(buffer)
-    buffer = []
-    if (!block || /^\d{1,3}$/.test(block)) return
-    if (current == null) return
-    pages.get(current)?.push(block)
-  }
-
-  for (const rawLine of text.split(/\r?\n/)) {
-    const line = rawLine.trim()
-    const pageMatch = line.match(PAGE_MARK)
-    if (pageMatch) {
-      flush()
-      current = Number(pageMatch[1])
-      if (!pages.has(current)) pages.set(current, [])
-      continue
-    }
-    if (!line) {
-      flush()
-      continue
-    }
-    if (
-      IMAGE_LINE.test(line) ||
-      /^#{1,6}\s/.test(line) ||
-      /^第\s*\d+\s*小节/.test(line)
-    ) {
-      flush()
-      continue
-    }
-    buffer.push(line)
-  }
-  flush()
-  return pages
-}
-
-/**
- * Pair the English source and its Chinese translation by PDF page.
- * Page markers are preserved by both the extractor and the translation prompt,
- * so this stays reliable even when paragraph counts differ between languages.
- */
-export function buildBilingualPages(
-  source: string,
-  translation: string,
-  range?: [number, number] | null,
-): BilingualPage[] {
-  if (!source.trim() || !translation.trim()) return []
-  const reflowed = reflowPdfText(source)
-  const sourcePages = parsePageBlocks(reflowed)
-  const translationPages = parsePageBlocks(translation)
-  if (!translationPages.size) return []
-  if (range) {
-    const [start, end] = range
-    const sourceBlocks = sourcePages.size
-      ? [...sourcePages.entries()]
-          .filter(([page]) => page >= start && page <= end)
-          .flatMap(([, blocks]) => blocks)
-      : parsePageBlocks(`[第 1 页]\n${reflowed}`).get(1) ?? []
-    const translationBlocks = [...translationPages.entries()]
-      .filter(([page]) => page >= start && page <= end)
-      .flatMap(([, blocks]) => blocks)
-    if (!sourceBlocks.length) return []
-    return [{ page: start, endPage: end, source: sourceBlocks, translation: translationBlocks }]
-  }
-  if (!sourcePages.size) return []
-  return [...sourcePages.keys()]
-    .sort((a, b) => a - b)
-    .map(page => ({
-      page,
-      source: sourcePages.get(page) ?? [],
-      translation: translationPages.get(page) ?? [],
-    }))
-}
+export { buildBilingualPages }
+export type { BilingualPage }
 
 /** Collapsible Chinese translation for English-dominant materials. */
 export function MaterialTranslationPanel({
@@ -119,11 +25,15 @@ export function MaterialTranslationPanel({
   source,
   pageRange,
   onClose,
+  onAskParagraph,
+  canAskParagraph,
 }: {
   materialId: number
   source?: string
   pageRange?: [number, number] | null
   onClose: () => void
+  onAskParagraph?: (text: string) => void
+  canAskParagraph?: (text: string) => boolean
 }) {
   const [view, setView] = useState<TranslationView>('bilingual')
   const [status, setStatus] = useState<Status>('loading')
@@ -297,24 +207,41 @@ export function MaterialTranslationPanel({
                     ? trf('第 {0}–{1} 页', [page.page, page.endPage])
                     : trf('第 {0} 页', [page.page])}
                 </div>
-                <div className={s.bilingualGrid}>
-                  <div className={s.bilingualCol}>
-                    <div className={s.bilingualLang}>{tr('英文原文')}</div>
+                {page.translation.length === 0 ? (
+                  <>
                     {page.source.map((text, index) => (
-                      <p key={index} className={s.bilingualText} lang="en">{text}</p>
+                      <p key={index} className={s.bilingualEn} lang="en">{text}</p>
                     ))}
+                    <p className={s.bilingualMissing}>{tr('本页暂无中文译文')}</p>
+                  </>
+                ) : (
+                  <div className={s.bilingualPairs}>
+                    {page.pairs.map((pair, index) => {
+                      const showAsk = Boolean(onAskParagraph) && (canAskParagraph ? canAskParagraph(pair.source) : true)
+                      return (
+                        <div key={index} className={s.bilingualPair} data-testid="bilingual-pair">
+                          <p className={s.bilingualEn} lang="en">{pair.source}</p>
+                          {showAsk && (
+                            <button
+                              type="button"
+                              className={s.bilingualAsk}
+                              aria-label={tr('就这一段问教练')}
+                              onClick={() => onAskParagraph?.(pair.source)}
+                            >
+                              <MessageCircle size={12} aria-hidden />
+                              <span>{tr('问教练')}</span>
+                            </button>
+                          )}
+                          {pair.translation ? (
+                            <p className={s.bilingualZh} lang="zh-CN">{pair.translation}</p>
+                          ) : (
+                            <p className={s.bilingualMissing}>{tr('本段暂无中文译文')}</p>
+                          )}
+                        </div>
+                      )
+                    })}
                   </div>
-                  <div className={s.bilingualCol}>
-                    <div className={s.bilingualLang}>{tr('中文译文')}</div>
-                    {page.translation.length > 0 ? (
-                      page.translation.map((text, index) => (
-                        <p key={index} className={s.bilingualText} lang="zh-CN">{text}</p>
-                      ))
-                    ) : (
-                      <p className={s.bilingualMissing}>{tr('本页暂无中文译文')}</p>
-                    )}
-                  </div>
-                </div>
+                )}
               </article>
             ))
           ) : (

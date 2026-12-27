@@ -6983,5 +6983,7 @@
   "本页暂无中文译文": "No Chinese translation for this page yet.",
   "翻译显示方式": "Translation layout",
   "中英对照 · 第 {0}/{1} 段": "English · 中文 · Part {0}/{1}",
-  "第 {0}–{1} 页": "Pages {0}–{1}"
+  "第 {0}–{1} 页": "Pages {0}–{1}",
+  "本段暂无中文译文": "No Chinese translation for this paragraph yet.",
+  "就这一段问教练": "Ask coach about this paragraph"
 }

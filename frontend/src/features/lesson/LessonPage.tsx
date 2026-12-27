@@ -1083,15 +1083,26 @@ function LessonView({ goalId, chapterId }: { goalId: number; chapterId: number }
                 </div>
               )}
             </div>
-            {translationEligible && translationOpen && (
+            {translationEligible && translationOpen ? (
               <MaterialTranslationPanel
                 materialId={materialId as number}
                 source={chapterText}
                 pageRange={translationPageRange}
                 onClose={() => setTranslationOpen(false)}
+                canAskParagraph={text => Boolean(askAnchorBody(text))}
+                onAskParagraph={text => {
+                  const askBody = askAnchorBody(text)
+                  if (!askBody) return
+                  const where = [coachInfo.materialTitle, coachInfo.chapterTitle]
+                    .filter(Boolean)
+                    .join(' ')
+                  askCoach(
+                    `关于这段内容：${clipAskAnchor(askBody)}\n（来源：${where || tr('本课原文')}）`,
+                    chapter?.id ?? null,
+                  )
+                }}
               />
-            )}
-            {blocks.length === 0 ? (
+            ) : blocks.length === 0 ? (
               <p className={s.cardMuted}>{tr('本章还没有可阅读的原文。')}</p>
             ) : (
           <div
