@@ -207,13 +207,101 @@ async def fetch_public_url_text(url: str) -> dict:
     raise ValueError('网页读取失败')
 
 
+_IMG_URL_ATTRS = ('data-src', 'data-original', 'data-actualsrc', 'data-lazy-src', 'src')
+_PX_DIM_RE = re.compile(r'^\s*(\d+(?:\.\d+)?)\s*(?:px)?\s*$', re.IGNORECASE)
+_DISALLOWED_IMG_SCHEMES = ('data:', 'javascript:', 'vbscript:', 'blob:', 'about:', 'file:', '#')
+
+
+def _parse_px_dimension(value: str | None) -> float | None:
+    if not value:
+        return None
+    match = _PX_DIM_RE.match(value)
+    if not match:
+        return None
+    try:
+        return float(match.group(1))
+    except ValueError:
+        return None
+
+
+def _is_tracking_pixel_attrs(attr_map: dict[str, str]) -> bool:
+    width = _parse_px_dimension(attr_map.get('width'))
+    height = _parse_px_dimension(attr_map.get('height'))
+    if width is not None and width <= 2:
+        return True
+    if height is not None and height <= 2:
+        return True
+    return False
+
+
+def _first_srcset_url(srcset: str) -> str:
+    text = (srcset or '').strip()
+    if not text:
+        return ''
+    first_token = text.split()[0].rstrip(',')
+    if ',' in first_token:
+        parts = re.split(r',(?=(?:https?://|//|/))', first_token, maxsplit=1)
+        first_token = parts[0].strip()
+    return first_token.strip()
+
+
+def _clean_markdown_image_alt(raw_alt: str | None) -> str:
+    cleaned = re.sub(r'\s+', ' ', str(raw_alt or '')).strip()
+    cleaned = cleaned.replace('[', '(').replace(']', ')')
+    cleaned = cleaned[:120].strip()
+    return cleaned or '图片'
+
+
+def _extract_img_url_and_alt(attr_map: dict[str, str], base_url: str = '') -> tuple[str | None, str]:
+    if _is_tracking_pixel_attrs(attr_map):
+        return None, ''
+    candidates: list[str] = []
+    for key in _IMG_URL_ATTRS:
+        val = attr_map.get(key)
+        if val:
+            candidates.append(val)
+    for key in ('data-srcset', 'srcset'):
+        srcset = attr_map.get(key)
+        if srcset:
+            first = _first_srcset_url(srcset)
+            if first:
+                candidates.append(first)
+
+    for raw in candidates:
+        cand = raw.strip()
+        if not cand:
+            continue
+        lowered = cand.lower()
+        if lowered.startswith(_DISALLOWED_IMG_SCHEMES):
+            continue
+        if base_url:
+            resolved = urljoin(base_url, cand)
+        elif cand.startswith('//'):
+            resolved = f'https:{cand}'
+        else:
+            resolved = cand
+        scheme = urlsplit(resolved).scheme.lower()
+        if scheme and scheme not in ('http', 'https'):
+            continue
+        safe_url = (
+            resolved.replace(' ', '%20')
+            .replace('\t', '%09')
+            .replace('(', '%28')
+            .replace(')', '%29')
+        )
+        alt = _clean_markdown_image_alt(attr_map.get('alt') or attr_map.get('title'))
+        return safe_url, alt
+    return None, ''
+
+
 class _MarkdownClipper(HTMLParser):
     """Extract clean article Markdown and page title from public HTML."""
 
     _SKIP_TAGS = {'script', 'style', 'noscript', 'svg', 'template', 'iframe', 'nav', 'footer', 'aside', 'form'}
 
-    def __init__(self) -> None:
+    def __init__(self, base_url: str = '') -> None:
         super().__init__(convert_charrefs=True)
+        self._base_url = (base_url or '').strip()
         self._skip = 0
         self._in_title = False
         self._in_pre = False
@@ -249,6 +337,11 @@ class _MarkdownClipper(HTMLParser):
             self._parts.append('\n')
         elif t in ('td', 'th'):
             self._parts.append(' | ')
+        elif t == 'img':
+            attr_map = {k.lower(): (v or '').strip() for k, v in attrs if k}
+            img_url, img_alt = _extract_img_url_and_alt(attr_map, base_url=self._base_url)
+            if img_url:
+                self._parts.append(f'\n\n![{img_alt}]({img_url})\n\n')
 
     def handle_endtag(self, tag: str) -> None:
         t = tag.lower()
@@ -333,7 +426,7 @@ async def fetch_public_url_markdown(url: str) -> dict:
                     host_fallback = urlsplit(current).hostname or 'web-article'
                     is_html = 'html' in content_type or 'xhtml' in content_type
                     if is_html:
-                        clipper = _MarkdownClipper()
+                        clipper = _MarkdownClipper(base_url=current)
                         clipper.feed(raw_html)
                         title = clipper.title or host_fallback
                         body = clipper.render()

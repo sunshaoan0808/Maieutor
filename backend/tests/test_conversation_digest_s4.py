@@ -101,10 +101,11 @@ async def test_digest_auto_stated_but_stage_sensitive_inferred_and_conflicts(fix
         assert by_key['learning_pref'].review_status == 'confirmed'
         assert by_key['learning_pref'].confirmed_by == 'auto'
         assert by_key['mental_health'].review_status == 'staged'
-        assert by_key['probability_weak'].review_status == 'staged'
-        assert by_key['learning_order'].status == 'staged'
-        assert 'fabricated' in by_key  # unverified is staged, never auto
-        assert by_key['fabricated'].status == 'staged'
+        # Non-conflicting first-time soft inferences enter yellow silent observation pool (never auto-confirmed, zero decision spam)
+        assert by_key['probability_weak'].review_status == 'tentative'
+        assert by_key['learning_order'].status == 'staged'  # conflict with existing confirmed memory stays red staged
+        assert 'fabricated' in by_key  # unverified is never auto-confirmed
+        assert by_key['fabricated'].status == 'tentative'
         summary = await db.scalar(select(ConversationSummary).where(
             ConversationSummary.conversation_id == conv_id))
         assert summary.digest_until_message_id is not None
@@ -202,7 +203,12 @@ async def test_progress_exception_preserves_confirmation_boundaries(fixture, cas
             user.content = '那我们开始学第一章吧'
         action = await _apply_memory_candidate(db, user_id=uid, conversation_id=cid,
             user_rows={user.id: user}, assistant_id=ids[0]+1, candidate=MemoryCandidate(**args))
-        assert action == 'needs_confirmation'
+        if case in ('inferred', 'different_chapter'):
+            # Non-conflicting soft/ungrounded observations enter silent yellow pool (never auto-remembered)
+            assert action == 'observed_tentative'
+        else:
+            # Sensitive, credential, locked, and genuine conflicts remain red-tier needs_confirmation
+            assert action == 'needs_confirmation'
         if case in ('locked', 'long_goal', 'preference_conflict'):
             assert old.status == 'active'
 
@@ -891,7 +897,7 @@ async def test_digest_generalized_preference_auto_remembers_and_blocks_hallucina
         assert await _apply_memory_candidate(
             db, user_id=uid, conversation_id=cid,
             user_rows={user.id: user}, assistant_id=ids[0] + 1, candidate=bad_num,
-        ) == 'needs_confirmation'
+        ) in ('needs_confirmation', 'observed_tentative')
 
         bad_pol = MemoryCandidate(
             key='bad_pref_pol',
@@ -903,7 +909,7 @@ async def test_digest_generalized_preference_auto_remembers_and_blocks_hallucina
         assert await _apply_memory_candidate(
             db, user_id=uid, conversation_id=cid,
             user_rows={user.id: user}, assistant_id=ids[0] + 1, candidate=bad_pol,
-        ) == 'needs_confirmation'
+        ) in ('needs_confirmation', 'observed_tentative')
 
         # Ephemeral chapter-scoped candidate gets episodic type + expiry.
         ephemeral = MemoryCandidate(

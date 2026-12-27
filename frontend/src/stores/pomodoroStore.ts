@@ -2,6 +2,7 @@ import { create } from 'zustand'
 import { createJSONStorage, persist } from 'zustand/middleware'
 import * as pomodoroApi from '../services/pomodoroApi'
 import type { PomodoroStartResponse } from '../services/pomodoroApi'
+import type { CoachStartedPomodoro } from '../services/chatApi'
 import { clearPomodoroReminder, setPomodoroReminder } from '../services/desktopReminder'
 import { getDesktopPreference, setDesktopPreference } from '../services/desktopPreferences'
 import { captureApiSession } from '../services/sessionScope'
@@ -93,6 +94,7 @@ interface PomodoroState {
 
   // Actions
   startTimer: (taskName: string, duration: number, taskId?: number | null, coachActionAttemptId?: string | null) => void
+  syncStartedFromCoach: (pomodoro: CoachStartedPomodoro) => void
   cancelAccidentalStart: () => boolean
   startBreakTimer: (durationOverride?: number) => void
   setBreakDuration: (duration: number) => void
@@ -392,6 +394,53 @@ export const usePomodoroStore = create<PomodoroState>()(
             state.startedAt === null || Date.now() - state.startedAt >= ACCIDENTAL_START_GRACE_MS) return false
         get().resetTimer()
         return true
+      },
+
+      syncStartedFromCoach: (pomodoro: CoachStartedPomodoro) => {
+        if (!pomodoro || typeof pomodoro.id !== 'number') return
+        const current = get()
+        if (current.isRunning && current.currentBackendId === pomodoro.id) return
+        const now = Date.now()
+        const nextDuration = Math.max(1, Math.min(180, Math.round(Number(pomodoro.duration) || 25)))
+        const taskName = pomodoro.task_name?.trim() || '专注学习'
+        const totalSeconds = nextDuration * 60
+        const parsedStart = parseTimestamp(pomodoro.started_at)
+        let startedMs = now
+        let remainingTime = Math.max(60, totalSeconds)
+        if (Number.isFinite(parsedStart) && parsedStart <= now) {
+          const elapsedMs = now - parsedStart
+          if (elapsedMs > 5_000 && elapsedMs < totalSeconds * 1000) {
+            startedMs = parsedStart
+            remainingTime = Math.max(60, totalSeconds - Math.floor(elapsedMs / 1000))
+          }
+        }
+        set({
+          isRunning: true,
+          isPaused: false,
+          timerMode: 'focus',
+          currentTask: taskName,
+          currentTaskId: pomodoro.task_id ?? null,
+          currentBackendId: pomodoro.id,
+          currentStudySessionId: null,
+          currentCoachActionAttemptId: null,
+          currentStartRequestKey: null,
+          pendingCompletion: null,
+          duration: nextDuration,
+          focusDuration: nextDuration,
+          remainingTime,
+          startedAt: startedMs,
+          pausedAt: null,
+          pausedTotalMs: 0,
+          needsOvertimeConfirm: false,
+          backendOnline: true,
+          lastSyncError: null,
+        })
+        scheduleDesktopReminder(taskName, remainingTime / 60, 'focus')
+        void queryClient.invalidateQueries({ queryKey: qk.pomodoroDaily(7) })
+        void queryClient.invalidateQueries({ queryKey: qk.dayProgress })
+        void queryClient.invalidateQueries({ queryKey: qk.dashboard })
+        void queryClient.invalidateQueries({ queryKey: qk.currentStudySession })
+        void queryClient.invalidateQueries({ queryKey: ['today'] })
       },
 
       startBreakTimer: (durationOverride?: number) => {

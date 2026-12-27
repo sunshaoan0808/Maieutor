@@ -2162,6 +2162,33 @@ async def execute_agent_write_draft(db: AsyncSession, user_id: int, intent: str,
                 'created': {'wrong_question': {'id': response['id']}},
                 'route': '/wrong-questions', 'message': '已新增错题'}
 
+    if intent == 'import_material':
+        from app.services.coach_extended_tools import execute_import_material
+
+        return await execute_import_material(db, user_id, draft)
+
+    if intent == 'add_concept_links':
+        from app.services.coach_extended_tools import execute_add_concept_links
+
+        return await execute_add_concept_links(db, user_id, draft)
+
+    if intent == 'complete_task':
+        from app.services.coach_extended_tools import execute_complete_task
+
+        return await execute_complete_task(db, user_id, draft)
+
+    if intent == 'create_learning_roadmap':
+        from app.services.coach_extended_tools import execute_create_learning_roadmap
+
+        return await execute_create_learning_roadmap(db, user_id, draft)
+
+    from app.services.coach_omniscient_tools import (
+        OMNISCIENT_WRITE_DRAFT_INTENTS,
+        execute_omniscient_write_draft,
+    )
+    if intent in OMNISCIENT_WRITE_DRAFT_INTENTS:
+        return await execute_omniscient_write_draft(db, user_id, intent, draft)
+
     if intent == "create_note":
         await lock_user_mutation(db, user_id)
         duplicate_note_id = draft.get("duplicate_note_id")

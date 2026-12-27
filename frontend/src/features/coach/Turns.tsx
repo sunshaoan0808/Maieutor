@@ -2,14 +2,14 @@ import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode
 import { useShell } from '../../app/shell/shellStore'
 import { tr, trf, useLocaleStore } from '../../i18n'
 import { useNavigate } from 'react-router-dom'
-import { Brain, Check, Copy, FileInput, FileText, GitBranch, Globe, Library, Loader2, MessageCircleQuestion, MoreHorizontal, NotebookPen, Pencil, RefreshCw, Sparkles, X } from 'lucide-react'
+import { Brain, Check, ChevronLeft, ChevronRight, Copy, FileInput, FileText, GitBranch, Globe, Library, Loader2, MessageCircleQuestion, MoreHorizontal, NotebookPen, Pencil, RefreshCw, Sparkles, X } from 'lucide-react'
 import { ActionStrip, BrandMark, Button, IconButton, Menu, Textarea, toast, prefersReducedMotion, type MenuEntry } from '../../ui'
 import { Prose } from '../../ui/Prose'
 import { materialAssetUrl } from '../../services/materialApi'
-import type { ChatMessage } from '../../services/chatApi'
+import type { AssistantMessageVariant, ChatMessage } from '../../services/chatApi'
 import type { TurnContext } from './useChatController'
 import s from './coach.module.css'
-import { ThinkingStep, TurnProcess } from './TurnProcess'
+import { AgentWorkTray, ThinkingStep, TurnProcess } from './TurnProcess'
 import { MemoryChips } from './MemoryChips'
 import { QuestionSetCard, readQuestionSets } from './QuestionSetCard'
 import { MindmapBlockCard, readMindmapBlocks } from './MindmapBlockCard'
@@ -189,7 +189,7 @@ export const UserTurn = memo(function UserTurn({
   const submit = () => {
     const next = draft.trim()
     setEditing(false)
-    if (next && next !== message.content) onEdit?.(next)
+    if (next) onEdit?.(next)
   }
   if (editing) {
     return (
@@ -214,7 +214,7 @@ export const UserTurn = memo(function UserTurn({
             <Button size="sm" variant="ghost" onClick={() => setEditing(false)}>
               取消
             </Button>
-            <Button size="sm" variant="primary" onClick={submit}>
+            <Button size="sm" variant="primary" disabled={!draft.trim()} onClick={submit}>
               从这里重新提问
             </Button>
           </div>
@@ -307,6 +307,9 @@ export const CoachTurn = memo(function CoachTurn({
   failureProvider,
   failureModel,
   onRegenerate,
+  variants,
+  variantIndex,
+  onSelectVariant,
   onBranch,
   onQuote,
   onSideAsk,
@@ -342,6 +345,9 @@ export const CoachTurn = memo(function CoachTurn({
   practiceFeedback?: CoachPracticeFeedback[]
   drafts?: ChatActionDraft[]
   onRegenerate?: () => void
+  variants?: AssistantMessageVariant[]
+  variantIndex?: number
+  onSelectVariant?: (messageId: number) => void
   onBranch?: () => void
   onQuote?: () => void
   onComment?: (term: string, sourceExcerpt: string) => void
@@ -368,6 +374,19 @@ export const CoachTurn = memo(function CoachTurn({
     if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current)
   }, [])
   const draftPreviewPath = roadmapPreviewPath ?? content.match(/\/roadmap\?goal_id=\d+&draft=\d+/)?.[0] ?? null
+  const activeVariantPos = useMemo(() => {
+    if (!variants || variants.length <= 1) return -1
+    if (messageId != null) {
+      const byId = variants.findIndex(v => v.id === messageId)
+      if (byId >= 0) return byId
+    }
+    if (variantIndex != null) {
+      const byIndex = variants.findIndex(v => v.variant_index === variantIndex)
+      if (byIndex >= 0) return byIndex
+    }
+    const byActive = variants.findIndex(v => v.is_active)
+    return byActive >= 0 ? byActive : variants.length - 1
+  }, [variants, messageId, variantIndex])
   const needsAI = status === 'needs_ai'
   const showImportRoadmap = Boolean(
     onImportRoadmap && /(?:["']stages["']\s*:|^#{1,2}\s*(?:阶段|S\d|Stage))/im.test(content),
@@ -436,10 +455,30 @@ export const CoachTurn = memo(function CoachTurn({
     && !!content.trim() && !!conversationId && !!messageId && !!questionSets
   const standaloneQuestionSet = blocks.length > 0 && !runId && !hasInterleavedTimeline && blocks.every(b => b.source_refs.length > 0)
   const incomplete = !streaming && !needsAI && (status === 'interrupted' || status === 'streaming')
-  const lastToolsIdx = timeline ? timeline.map(item => item.type).lastIndexOf('tools') : -1
-  const lastTimelineItem = timeline ? timeline[timeline.length - 1] : null
+  const normalizedTimeline = useMemo(
+    () => (timeline ? timeline.filter(item => item.type !== 'text' || item.text.trim().length > 0) : null),
+    [timeline],
+  )
+  const lastToolsIdx = normalizedTimeline ? normalizedTimeline.map(item => item.type).lastIndexOf('tools') : -1
+  const firstTextIdx = normalizedTimeline ? normalizedTimeline.findIndex(item => item.type === 'text') : -1
+  const lastTextIdx = normalizedTimeline
+    ? normalizedTimeline.reduce((acc, item, idx) => (item.type === 'text' ? idx : acc), -1)
+    : -1
+  const processPrefixItems = normalizedTimeline
+    ? (firstTextIdx === -1 ? normalizedTimeline : normalizedTimeline.slice(0, firstTextIdx))
+    : []
+  const trailingTimelineItems = normalizedTimeline && firstTextIdx >= 0 ? normalizedTimeline.slice(firstTextIdx) : []
+  const useUnifiedWorkTray = Boolean(
+    hasInterleavedTimeline
+    && normalizedTimeline
+    && processPrefixItems.length > 0
+    && processPrefixItems.every(item => item.type === 'thinking' || item.type === 'tools')
+    && trailingTimelineItems.every(item => item.type === 'text'),
+  )
+  const lastTimelineItem = normalizedTimeline ? normalizedTimeline[normalizedTimeline.length - 1] : null
   const waitingAfterTools = Boolean(
     streaming
+    && !useUnifiedWorkTray
     && lastTimelineItem?.type === 'tools'
     && lastTimelineItem.steps.length > 0
     && lastTimelineItem.steps.every(step => step.status && !['running', 'started'].includes(step.status)),
@@ -486,10 +525,45 @@ export const CoachTurn = memo(function CoachTurn({
               block={block} userId={questionSets.userId} conversationId={conversationId}
               messageId={questionSets.messageId} onAppend={questionSets.onAppend} />
           ))
-        ) : hasInterleavedTimeline && timeline ? (
+        ) : useUnifiedWorkTray && timeline ? (
           <div className={s.proseWrap}>
             <div data-coach-prose-body={!streaming ? 'true' : undefined} data-turn-index={turnIndex}>
-              {timeline.map((item, idx) => {
+              <AgentWorkTray
+                items={processPrefixItems}
+                streaming={!!streaming}
+                hasFinalAnswer={trailingTimelineItems.length > 0}
+                startedAt={context?.startedAt}
+                elapsedMs={context?.elapsedMs}
+                actionProgress={context?.actionProgress}
+                hasQuestionSet={blocks.length > 0}
+                hasMindmap={mindmapBlocks.length > 0}
+                stopReason={context?.stopReason}
+                execution={context?.execution}
+                status={status}
+                runId={runId}
+                conversationId={conversationId}
+                onResumed={onResumed}
+              />
+              {trailingTimelineItems.map((item, idx) => (
+                item.type === 'text' ? (
+                  <div key={item.id}>
+                    <Prose
+                      streaming={!!streaming && idx === trailingTimelineItems.length - 1}
+                      resolveImageSrc={resolveCoachImageSrc}
+                      onOpenMaterial={onOpenMaterial ? openCitedMaterial : undefined}
+                      onSaveMindmap={onSaveMindmap}
+                    >
+                      {item.text}
+                    </Prose>
+                  </div>
+                ) : null
+              ))}
+            </div>
+          </div>
+        ) : hasInterleavedTimeline && normalizedTimeline ? (
+          <div className={s.proseWrap}>
+            <div data-coach-prose-body={!streaming ? 'true' : undefined} data-turn-index={turnIndex}>
+              {normalizedTimeline.map((item, idx) => {
                 if (item.type === 'thinking') {
                   return (
                     <ThinkingStep
@@ -508,6 +582,7 @@ export const CoachTurn = memo(function CoachTurn({
                       steps={item.steps}
                       hasQuestionSet={blocks.length > 0}
                       hasMindmap={mindmapBlocks.length > 0}
+                      hasReplyStarted={lastTextIdx > idx}
                       stopReason={isLastTools ? context?.stopReason : undefined}
                       active={!!streaming}
                       execution={isLastTools ? context?.execution : undefined}
@@ -521,7 +596,7 @@ export const CoachTurn = memo(function CoachTurn({
                 return (
                   <div key={item.id}>
                     <Prose
-                      streaming={!!streaming && idx === timeline.length - 1}
+                      streaming={!!streaming && idx === normalizedTimeline.length - 1}
                       resolveImageSrc={resolveCoachImageSrc}
                       onOpenMaterial={onOpenMaterial ? openCitedMaterial : undefined}
                       onSaveMindmap={onSaveMindmap}
@@ -711,6 +786,37 @@ export const CoachTurn = memo(function CoachTurn({
               <IconButton label={tr('重新生成')} size="sm" className={s.toolBtn} onClick={onRegenerate}>
                 <RefreshCw />
               </IconButton>
+            )}
+            {variants && variants.length > 1 && onSelectVariant && (
+              <div className={s.variantPager} role="group" aria-label={tr('切换回答版本')}>
+                <button
+                  type="button"
+                  className={s.variantPagerBtn}
+                  aria-label={tr('查看上一版回答')}
+                  title={tr('查看上一版回答')}
+                  disabled={activeVariantPos <= 0}
+                  onClick={() => {
+                    if (activeVariantPos > 0) onSelectVariant(variants[activeVariantPos - 1].id)
+                  }}
+                >
+                  <ChevronLeft size={13} strokeWidth={1.75} aria-hidden="true" />
+                </button>
+                <span className={s.variantPagerCount} aria-live="polite">
+                  {activeVariantPos + 1} / {variants.length}
+                </span>
+                <button
+                  type="button"
+                  className={s.variantPagerBtn}
+                  aria-label={tr('查看下一版回答')}
+                  title={tr('查看下一版回答')}
+                  disabled={activeVariantPos >= variants.length - 1}
+                  onClick={() => {
+                    if (activeVariantPos < variants.length - 1) onSelectVariant(variants[activeVariantPos + 1].id)
+                  }}
+                >
+                  <ChevronRight size={13} strokeWidth={1.75} aria-hidden="true" />
+                </button>
+              </div>
             )}
             {overflowItems.length > 0 && (
               <Menu

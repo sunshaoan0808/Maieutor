@@ -390,6 +390,11 @@ async def execute_coach_read_tool(user_id: int, name: str, args: dict[str, Any],
                     'quiz_accuracy': round(sum(known) / len(known), 3) if known else None,
                     'note': '复习次数来自 review.completed 事件；项目数按 review_key 去重。reviews_remembered 是调度质量≥3的次数，包含自评和辅助练习，不能据此判定答对或独立掌握。按用户时区自然日统计，days=7为本自然周。正确率只统计有明确对错的测验；无数据不推断连续天数。'}
 
+        # Omniscient Tier-1 read-only tools (memory audit, DNA, immutable study logs, catalog, note reader, review cards)
+        from app.services.coach_omniscient_tools import OMNISCIENT_READ_TOOL_NAMES, execute_omniscient_read_tool
+        if name in OMNISCIENT_READ_TOOL_NAMES:
+            return await execute_omniscient_read_tool(db, user_id, name, args)
+
         # Remaining tools are the previously reviewed AgentKernel read
         # implementations with enforced owner scope, run in separate sessions.
         from app.agents.agent_kernel import _execute_tool

@@ -88,6 +88,7 @@ def coach_preferences_to_dict(row: CoachPreference | None) -> dict[str, Any]:
         "silent_reflection_enabled": bool(row.silent_reflection_enabled),
         "memory_compaction_mode": row.memory_compaction_mode or "semi_auto",
         "cross_domain_transfer_enabled": bool(row.cross_domain_transfer_enabled),
+        "auto_file_materials": bool(getattr(row, "auto_file_materials", True)),
         "last_awakened_at": _utc_iso(row.last_awakened_at),
         "proactivity_level": (row.proactivity_level if row.proactivity_level in {"medium", "active"} else "medium") if row.proactive_enabled else "quiet",
         "ai_judgement_enabled": bool(row.ai_judgement_enabled),
@@ -170,7 +171,7 @@ async def update_coach_preferences(db: AsyncSession, user_id: int, patch: dict[s
         row.proactive_enabled = bool(patch["proactive_enabled"])
         row.proactivity_level = "medium" if row.proactive_enabled else "quiet"
         row.proactivity_onboarded = True
-    for field in ("silent_reflection_enabled", "cross_domain_transfer_enabled"):
+    for field in ("silent_reflection_enabled", "cross_domain_transfer_enabled", "auto_file_materials"):
         if field in patch:
             if patch[field] is None:
                 raise ValueError(f"{field} must be a boolean")

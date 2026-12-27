@@ -272,6 +272,198 @@
   color: var(--mx-live);
   animation: spin 1.05s linear infinite;
 }
+
+/* ── Unified Antigravity-style live work tray ── */
+.workTray {
+  margin: 4px 0 12px;
+  color: var(--mx-text-3, #7c8591);
+  font-size: 13px;
+  line-height: 1.6;
+}
+.workHeader {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 7px;
+  max-width: 100%;
+  min-width: 0;
+  padding: 5px 10px 5px 7px;
+  margin-left: -7px;
+  border: 0;
+  border-radius: var(--mx-r-md, 10px);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition:
+    color var(--mx-t-fast) var(--mx-ease-tactile),
+    background-color var(--mx-t-fast) var(--mx-ease-tactile),
+    transform var(--mx-t-instant) var(--mx-ease-tactile);
+}
+.workHeader:hover {
+  background: var(--mx-hover);
+  color: var(--mx-text-2);
+}
+.workHeader:active {
+  transform: scale(0.99);
+}
+.workHeader:focus-visible {
+  outline: 2px solid var(--mx-focus-color);
+  outline-offset: 2px;
+}
+.workTray[data-working='true'] .workHeading {
+  color: var(--mx-text);
+  font-weight: 560;
+}
+.workHeading {
+  font-weight: 520;
+  color: var(--mx-text-2);
+  font-variant-numeric: tabular-nums;
+}
+.workStepPill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 1.5px 8px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 520;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.01em;
+  color: var(--mx-text-2);
+  background: color-mix(in srgb, var(--mx-hover) 90%, transparent);
+  box-shadow: inset 0 0 0 0.5px color-mix(in srgb, var(--mx-hairline) 85%, transparent);
+}
+.workTray[data-working='true'] .workStepPill {
+  color: var(--mx-text);
+  background: color-mix(in srgb, var(--mx-live) 11%, var(--mx-surface));
+  box-shadow: inset 0 0 0 0.5px color-mix(in srgb, var(--mx-live) 34%, transparent);
+}
+.workStepRing {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  border: 1.5px solid currentColor;
+  opacity: 0.85;
+  flex: none;
+}
+.workTray[data-working='true'] .workStepRing {
+  border-color: var(--mx-live);
+  animation: liveMarkerPulse 1.4s var(--mx-ease-in-out) infinite;
+}
+.workCollapse {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  overflow-anchor: none;
+  transition:
+    grid-template-rows 280ms var(--mx-ease-apple),
+    opacity 200ms var(--mx-ease-apple);
+}
+.workCollapse[data-expanded='true'] {
+  grid-template-rows: 1fr;
+  opacity: 1;
+}
+.workCollapseInner {
+  overflow: hidden;
+  min-height: 0;
+}
+.workCard {
+  margin: 6px 0 4px;
+  padding: 10px 14px;
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--mx-surface-2, var(--mx-surface)) 58%, transparent);
+  backdrop-filter: blur(16px) saturate(140%);
+  -webkit-backdrop-filter: blur(16px) saturate(140%);
+  border: 0.5px solid color-mix(in srgb, var(--mx-hairline) 95%, transparent);
+  box-shadow:
+    inset 0 1px 0 0 color-mix(in srgb, #ffffff 35%, transparent),
+    0 1px 3px rgba(0, 0, 0, 0.03);
+  display: grid;
+  gap: 10px;
+}
+.workTray[data-working='true'] .workCard {
+  border-color: color-mix(in srgb, var(--mx-live) 28%, var(--mx-hairline));
+}
+.workThought {
+  display: grid;
+  gap: 4px;
+  animation: timelineReveal 220ms var(--mx-ease-apple) both;
+}
+.workThoughtHead {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11.5px;
+  font-weight: 540;
+  color: var(--mx-text-3);
+  letter-spacing: 0.02em;
+}
+.workThought[data-active='true'] .workThoughtHead {
+  color: var(--mx-text-2);
+}
+.workThoughtBody {
+  margin-left: 5px;
+  padding: 2px 0 2px 11px;
+  border-left: 1.5px solid var(--mx-hairline);
+  color: var(--mx-text-2);
+  font-size: 12.5px;
+  line-height: 1.65;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 180px;
+  overflow-y: auto;
+  transition: border-color var(--mx-t-base) var(--mx-ease-apple);
+}
+.workThought[data-active='true'] .workThoughtBody {
+  border-left-color: color-mix(in srgb, var(--mx-live) 56%, var(--mx-hairline));
+}
+.workSteps {
+  display: grid;
+  gap: 7px;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.workStepRow {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  animation: timelineStepIn 220ms var(--mx-ease-apple) both;
+}
+.workStepIcon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 19px;
+  flex: none;
+}
+.workLiveFooter {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding-top: 6px;
+  border-top: 0.5px solid color-mix(in srgb, var(--mx-hairline) 75%, transparent);
+  color: var(--mx-text-2);
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+.workCardFooter {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px 11px;
+  padding-top: 6px;
+  border-top: 0.5px solid color-mix(in srgb, var(--mx-hairline) 75%, transparent);
+  font-size: 12px;
+}
+.workCardFooter span {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
 @keyframes spin { to { transform: rotate(360deg); } }
 @keyframes timelineReveal {
   from {
@@ -299,11 +491,18 @@
     animation: none !important;
   }
   .stepsCollapse,
+  .workCollapse,
+  .workHeader,
   .thinkingToggle,
   .toggle,
   .chevron,
   .recover {
     transition: none;
+  }
+  .workTray[data-working='true'] .workStepRing,
+  .workThought,
+  .workStepRow {
+    animation: none !important;
   }
 }
 @media (max-width: 420px) {

@@ -920,7 +920,18 @@ async def _apply_memory_candidate(db: AsyncSession, *, user_id: int, conversatio
         and _EPHEMERAL_CONDITIONAL_RE.search(value)
     ):
         return None
-    auto = explicitly_stated and not sensitive and not conflicted
+    from app.services.memory_decision_policy import (
+        classify_memory_autonomy_tier,
+        record_or_promote_tentative_memory,
+    )
+    touches_locked = bool(active and active.is_locked)
+    tier = classify_memory_autonomy_tier(
+        has_conflict=conflicted,
+        touches_locked=touches_locked,
+        explicit_user_statement=explicitly_stated,
+        sensitive=sensitive,
+    )
+    auto = tier == 'green'
     duplicate = next((item for item in others
                       if item.status == 'staged' and (
                           item.memory_value.strip() == value
@@ -930,10 +941,6 @@ async def _apply_memory_candidate(db: AsyncSession, *, user_id: int, conversatio
         return None
     now = utc_now_db()
     confidence = 0.85 if explicitly_stated else 0.6
-    silently_archived = False
-    if not auto and enforce_daily_cap:
-        _, _, remaining = await get_daily_decision_budget(db, user_id, now=now)
-        silently_archived = remaining <= 0
     # High importance does not veto an explicit, nonsensitive user-stated fact.
     expiry = (now + timedelta(days=21)) if candidate.category == 'goal' and \
         any(token in value for token in ('这周', '本周', '今天', '当前正在')) else None
@@ -954,31 +961,33 @@ async def _apply_memory_candidate(db: AsyncSession, *, user_id: int, conversatio
     if (generalized_pref or reusable_style) and evidence:
         evidence_entry['quote'] = evidence[:300]
     evidence_json = json.dumps([evidence_entry], ensure_ascii=False)
-    if silently_archived:
-        row = UserMemory(
-            user_id=user_id, memory_key=key, memory_value=value,
-            category=candidate.category, confidence=confidence,
-            status='ignored',
-            review_status='ignored',
-            confirmed_by=None,
-            memory_kind=candidate.kind, importance=candidate.importance,
+    if tier == 'yellow':
+        obs_row, outcome = await record_or_promote_tentative_memory(
+            db,
+            user_id=user_id,
+            memory_key=key,
+            memory_value=value,
+            category=candidate.category,
+            confidence=confidence,
+            memory_kind=candidate.kind,
+            importance=candidate.importance,
             memory_type=memory_type,
-            source_conversation_id=conversation_id,
             source_type='conversation_digest',
             source_id=f'digest:{conversation_id}:{key}'[:100],
-            evidence=evidence_json,
-            expires_at=expiry,
-            is_locked=0, last_seen_at=now,
+            source_conversation_id=conversation_id,
+            evidence_entry=evidence_entry,
+            now=now,
         )
-        db.add(row)
-        await db.flush()
-        decl = await record_automatic_memory_declaration(
-            db, memory=row, user_id=user_id, created_by='model',
-            model_version='conversation-digest-v1',
-        )
-        decl.valid_to = now
-        decl.resolution_reason = 'daily_decision_cap_reached'
-        return None
+        if outcome == 'promoted_green':
+            db.add(ChatMemoryEvent(
+                user_id=user_id,
+                conversation_id=conversation_id,
+                message_id=assistant_id or None,
+                memory_id=obs_row.id,
+                action='auto_remembered',
+            ))
+            return 'auto_remembered'
+        return 'observed_tentative'
     row = UserMemory(
         user_id=user_id, memory_key=key, memory_value=value,
         category=candidate.category, confidence=confidence,
@@ -1001,6 +1010,13 @@ async def _apply_memory_candidate(db: AsyncSession, *, user_id: int, conversatio
         model_version='conversation-digest-v1',
         supersede_current=auto and (progress_update or trivial_update))
     action = 'auto_remembered' if auto and row.status == 'active' else 'needs_confirmation'
+    if action == 'auto_remembered':
+        try:
+            from app.services.learner_dna_distillation_service import maybe_queue_learner_dna_distillation
+
+            await maybe_queue_learner_dna_distillation(db, int(user_id), trigger='conversation_digest')
+        except Exception:
+            pass
     db.add(ChatMemoryEvent(user_id=user_id, conversation_id=conversation_id,
                            message_id=assistant_id or None, memory_id=row.id, action=action))
     return action

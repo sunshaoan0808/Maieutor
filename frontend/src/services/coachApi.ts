@@ -583,6 +583,7 @@ export interface CoachPreferences {
   silent_reflection_enabled?: boolean
   memory_compaction_mode?: 'semi_auto' | 'manual' | 'off'
   cross_domain_transfer_enabled?: boolean
+  auto_file_materials?: boolean
   last_awakened_at?: string | null
   updated_at?: string | null
 }

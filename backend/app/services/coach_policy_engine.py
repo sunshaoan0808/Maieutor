@@ -101,6 +101,7 @@ def default_coach_preferences() -> dict[str, Any]:
         "silent_reflection_enabled": True,
         "memory_compaction_mode": "semi_auto",
         "cross_domain_transfer_enabled": True,
+        "auto_file_materials": True,
         "last_awakened_at": None,
         "proactivity_level": "quiet",
         "ai_judgement_enabled": True,

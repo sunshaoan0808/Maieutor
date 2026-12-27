@@ -437,7 +437,7 @@ async def create_draft(
         candidate = overlay_diagnostic(candidate, run)
         direction = candidate["direction"]["key"]
         template_version = candidate.get("template_version") or TEMPLATE_VERSION
-        summary, generated_by = "已按当前目标、先修关系与个人证据生成候选路线；无证据节点保持待诊断。", "rules"
+        summary, generated_by = "已按当前目标和学习进度生成建议路线；还没测过的节点默认标为未测。", "rules"
         if use_ai_summary and can_release:
             generation_basis = sha256(draft_snapshot(candidate))
             coverage = safe_coverage(run) if run else {}

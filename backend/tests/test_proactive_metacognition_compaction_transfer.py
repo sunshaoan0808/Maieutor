@@ -354,7 +354,8 @@ async def test_evolve_is_pending_and_apply_dismiss_work(env):
                               memory_value=f"缓存判断的薄弱环节{i}", category="weakness",
                               confidence=0.9, evidence=json.dumps([{"retest_id": links[0][1]}])))
         await db.commit()
-    data = (await env.client.post("/api/memory/compaction/scan")).json()
+    # Manual scan with apply_safe_auto=False keeps evolve proposals pending for explicit apply/dismiss.
+    data = (await env.client.post("/api/memory/compaction/scan", json={"apply_safe_auto": False})).json()
     evolve = [p for p in data["proposals"] if p["compaction_type"] == "evolve"]
     assert len(evolve) == 2 and not any(p["auto_applied"] for p in evolve)
     response = await env.client.post("/api/memory/compaction/apply", json={"proposal_ids": [evolve[0]["id"]]})
@@ -1399,3 +1400,168 @@ async def test_simple_low_risk_enrichment_with_caveats_and_chapter_filename_auto
         await db.commit()
     assert result["auto_merged_groups"] == 1
     assert result["pending_proposals"] == 0
+
+
+@pytest.mark.asyncio
+async def test_agent_feedback_json_and_activity_summaries_never_enter_compaction_and_stale_proposals_vanish(env):
+    from app.services.memory_compaction_service import list_compaction_proposals, scan_memory_compaction
+
+    raw_json_1 = json.dumps({
+        "action_id": "weakness_drill",
+        "action_type": "practice",
+        "topic": "边界集 + 保留集",
+        "outcome": "accepted",
+        "notes": "已创建任务：专项练习",
+        "recorded_at": "2026-12-20T02:39:25Z",
+    }, ensure_ascii=False)
+    raw_json_2 = json.dumps({
+        "action_id": "weakness_drill",
+        "action_type": "practice",
+        "topic": "边界集 + 保留集",
+        "outcome": "accepted",
+        "notes": "已创建任务：专项练习",
+        "recorded_at": "2026-12-26T03:06:10Z",
+    }, ensure_ascii=False)
+
+    async with env.factory() as db:
+        fb1 = UserMemory(
+            user_id=env.owner, memory_key="agent_feedback_2026-12-20_1_weakness_drill",
+            memory_value=raw_json_1, category="agent_feedback", confidence=0.8,
+            status="active", review_status="confirmed", is_locked=0,
+        )
+        fb2 = UserMemory(
+            user_id=env.owner, memory_key="agent_feedback_2026-12-26_2_weakness_drill",
+            memory_value=raw_json_2, category="agent_feedback", confidence=0.8,
+            status="active", review_status="confirmed", is_locked=0,
+        )
+        act1 = UserMemory(
+            user_id=env.owner, memory_key="agent_recent_learning_activity",
+            memory_value="最近新增 147 条学习事件，最常见事件是 pomodoro.completed（144 次）。",
+            category="pattern", confidence=0.72, status="active", review_status="confirmed", is_locked=0,
+        )
+        act2 = UserMemory(
+            user_id=env.owner, memory_key="agent_dominant_learning_category",
+            memory_value="近期学习行为以 study 类为主（144/147）。",
+            category="pattern", confidence=0.70, status="active", review_status="confirmed", is_locked=0,
+        )
+        merged_old = UserMemory(
+            user_id=env.owner, memory_key="old_pref_a",
+            memory_value="偏好先看框架再展开细节", category="preference", confidence=0.85,
+            status="merged", review_status="confirmed", is_locked=0,
+        )
+        still_active = UserMemory(
+            user_id=env.owner, memory_key="old_pref_b",
+            memory_value="偏好先立框架再补原理", category="preference", confidence=0.85,
+            status="active", review_status="confirmed", is_locked=0,
+        )
+        db.add_all([fb1, fb2, act1, act2, merged_old, still_active])
+        await db.flush()
+        # Simulate pre-existing legacy pending proposals in DB (raw JSON + dead merged source).
+        db.add_all([
+            MemoryCompactionProposal(
+                id="cmp_legacy_json", user_id=env.owner, compaction_type="dedupe",
+                status="pending", auto_applied=False, title="边界集与保留集需优先练习",
+                reason="legacy telemetry", target_memory_id=fb1.id, source_memory_ids=[fb1.id, fb2.id],
+                snapshot_before={"memories": [memory_snapshot(fb1), memory_snapshot(fb2)], "conflict": True},
+                proposed_key=fb1.memory_key, proposed_value=f"{raw_json_1}; {raw_json_2}",
+                proposed_category="agent_feedback", proposed_confidence=0.83, merged_evidence=[],
+                created_at=env.now,
+            ),
+            MemoryCompactionProposal(
+                id="cmp_legacy_dead", user_id=env.owner, compaction_type="enrich",
+                status="pending", auto_applied=False, title="僵尸待确认提案",
+                reason="source already merged", target_memory_id=merged_old.id,
+                source_memory_ids=[merged_old.id, still_active.id],
+                snapshot_before={"memories": [memory_snapshot(merged_old), memory_snapshot(still_active)], "conflict": False},
+                proposed_key=merged_old.memory_key, proposed_value="合并后",
+                proposed_category="preference", proposed_confidence=0.88, merged_evidence=[],
+                created_at=env.now,
+            ),
+        ])
+        await db.commit()
+
+    # Even BEFORE rescanning, list_compaction_proposals hides both raw-JSON and dead-source proposals.
+    async with env.factory() as db:
+        listed = await list_compaction_proposals(db, env.owner)
+    assert listed["proposals"] == []
+
+    # Scanning skips all telemetry/JSON rows and dismisses stale proposals cleanly.
+    async with env.factory() as db:
+        scanned = await scan_memory_compaction(db, env.owner, apply_safe_auto=True, now=env.now, use_llm=False)
+        await db.commit()
+    assert scanned["scanned_memories"] == 1  # only still_active is eligible
+    assert scanned["proposals"] == []
+    async with env.factory() as db:
+        assert (await db.get(MemoryCompactionProposal, "cmp_legacy_json")).status == "dismissed"
+        assert (await db.get(MemoryCompactionProposal, "cmp_legacy_dead")).status == "dismissed"
+
+
+@pytest.mark.asyncio
+async def test_similar_non_conflicting_memories_auto_merge_while_ambiguous_or_contradictory_stay_pending(env):
+    from app.services.memory_compaction_service import scan_memory_compaction
+
+    async with env.factory() as db:
+        s1 = UserMemory(
+            user_id=env.owner, memory_key="goal_ai_map",
+            memory_value="围绕 AI 应用开发求职整理核心知识地图",
+            category="goal", confidence=0.85, status="active", review_status="confirmed", is_locked=0,
+        )
+        s2 = UserMemory(
+            user_id=env.owner, memory_key="goal_ai_route",
+            memory_value="围绕 AI 应用开发求职同步推进学习路线与掌握度更新",
+            category="goal", confidence=0.85, status="active", review_status="confirmed", is_locked=0,
+        )
+        a1 = UserMemory(
+            user_id=env.owner, memory_key="ambig_a",
+            memory_value="刷题时偶尔希望直接给答案对照",
+            category="preference", confidence=0.80, status="active", review_status="confirmed", is_locked=0,
+        )
+        a2 = UserMemory(
+            user_id=env.owner, memory_key="ambig_b",
+            memory_value="做新题时更希望一步步启发不要直接给答案",
+            category="preference", confidence=0.80, status="active", review_status="confirmed", is_locked=0,
+        )
+        db.add_all([s1, s2, a1, a2])
+        await db.commit()
+        s1_id, s2_id, a1_id, a2_id = s1.id, s2.id, a1.id, a2.id
+
+    fake = _ScriptedFakeProvider([
+        json.dumps({"groups": [
+            {
+                "source_ids": [s1_id, s2_id],
+                "compaction_type": "enrich",
+                "confidence": 0.80,
+                "risk_level": "medium",
+                "has_true_conflict": False,
+                "generalized_scope": "global",
+                "title": "整合 AI 求职知识地图与学习路线",
+                "reason": "两条目标互补且无矛盾，由教练自动合并。",
+                "proposed_value": "围绕 AI 应用开发求职，同步梳理核心知识地图、推进学习路线并更新掌握度。",
+            },
+            {
+                "source_ids": [a1_id, a2_id],
+                "compaction_type": "enrich",
+                "confidence": 0.68,
+                "risk_level": "high",
+                "has_true_conflict": True,
+                "generalized_scope": "global",
+                "title": "刷题是否直接给答案存在矛盾",
+                "reason": "两条习惯存在明显冲突，需由学习者亲自确认适用场景。",
+                "proposed_value": "刷题时视场景决定是否给答案",
+            },
+        ]}, ensure_ascii=False),
+    ])
+
+    async with env.factory() as db:
+        result = await scan_memory_compaction(
+            db, env.owner, apply_safe_auto=True, now=env.now, provider=fake,
+        )
+        await db.commit()
+    assert result["auto_merged_groups"] == 1
+    assert result["pending_proposals"] == 1
+    assert len(result["proposals"]) == 1
+    assert result["proposals"][0]["title"] == "刷题是否直接给答案存在矛盾"
+    async with env.factory() as db:
+        assert (await db.get(UserMemory, s2_id)).status == "merged"
+        assert (await db.get(UserMemory, a1_id)).status == "active"
+        assert (await db.get(UserMemory, a2_id)).status == "active"

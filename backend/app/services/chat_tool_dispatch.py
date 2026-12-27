@@ -127,6 +127,13 @@ def resolve_turn_tool_capabilities(
         )
         updated_prompt += MATERIAL_IMAGE_REFERENCE_RULE
 
+    if enabled_tools:
+        updated_prompt += (
+            "\n【客观学习事实只读红线】真实发生过的历史番茄钟时长与状态、历史测验与练习得分、"
+            "FSRS 复习排程日志、每日学习统计、已完成任务及历史对话原文均为永久只读客观事实，绝不可篡改或伪造。"
+            "若用户要求修改或补造（如把 40 分钟专注改成 60 分钟），须礼貌拒绝并引导基于真实记录做复盘。"
+        )
+
     supports_tools = (
         getattr(provider, "codec", None) is not None
         and provider.supports_tool_calling()
@@ -254,6 +261,10 @@ def build_coach_tool_dispatcher(
             return await execute_anchor_case_tool(
                 user_id, name, args, conversation_id=conversation_id
             )
+        if name == "start_pomodoro":
+            from app.services.coach_extended_tools import execute_start_pomodoro_tool
+
+            return await execute_start_pomodoro_tool(user_id, args)
         if name in COACH_ROADMAP_TOOLS:
             is_builtin_roadmap_skill = (
                 selected_skill is not None

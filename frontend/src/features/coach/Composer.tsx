@@ -153,9 +153,6 @@ export const Composer = forwardRef<
     compact?: boolean
     showFooterHint?: boolean
     onDraftChange?: (hasText: boolean) => void
-    onStartResizeWidth?: (side: 'left' | 'right', startX: number) => void
-    onResetWidth?: () => void
-    resizingWidthPx?: number | null
   }
 >(function Composer(
   {
@@ -185,9 +182,6 @@ export const Composer = forwardRef<
     userId,
     compact,
     onDraftChange,
-    onStartResizeWidth,
-    onResetWidth,
-    resizingWidthPx = null,
   },
   ref,
 ) {
@@ -789,43 +783,6 @@ export const Composer = forwardRef<
           <div className={s.dropHint} role="status">
             <ImagePlus size={20} aria-hidden />{tr('松开添加图片')}
           </div>
-        )}
-        {!compact && onStartResizeWidth && (
-          <>
-            <button
-              type="button"
-              className={s.chatResizeHandle}
-              data-side="left"
-              data-active={resizingWidthPx !== null || undefined}
-              aria-label={tr('向左或向右拖拽调整聊天框宽度')}
-              title={tr('拖拽调整聊天框宽度 · 双击恢复默认')}
-              onPointerDown={e => {
-                if (e.button !== 0) return
-                e.preventDefault()
-                onStartResizeWidth('left', e.clientX)
-              }}
-              onDoubleClick={() => onResetWidth?.()}
-            />
-            <button
-              type="button"
-              className={s.chatResizeHandle}
-              data-side="right"
-              data-active={resizingWidthPx !== null || undefined}
-              aria-label={tr('向左或向右拖拽调整聊天框宽度')}
-              title={tr('拖拽调整聊天框宽度 · 双击恢复默认')}
-              onPointerDown={e => {
-                if (e.button !== 0) return
-                e.preventDefault()
-                onStartResizeWidth('right', e.clientX)
-              }}
-              onDoubleClick={() => onResetWidth?.()}
-            />
-          </>
-        )}
-        {resizingWidthPx !== null && (
-          <span className={s.chatWidthLiveBadge} role="status" aria-live="polite">
-            {resizingWidthPx} px
-          </span>
         )}
         {quotes.length > 0 && (
           <div className={s.quoteStack} role="region" aria-label="引用回复">

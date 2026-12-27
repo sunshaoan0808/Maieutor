@@ -5,7 +5,7 @@ from dataclasses import dataclass
 import re
 from typing import AbstractSet, Literal, Callable, Any, Sequence
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
 
 class ToolArguments(BaseModel):
@@ -53,7 +53,11 @@ class ToolSpec:
     version: int = 1
     idempotent: bool = True
     retry_policy: str = "no_automatic_retry"
-    kind: Literal['read', 'write_draft', 'memory_direct', 'practice_direct', 'roadmap_draft', 'session_write'] = 'read'
+    kind: Literal[
+        'read', 'write_draft', 'memory_direct', 'practice_direct',
+        'roadmap_draft', 'session_write', 'case_evolution', 'policy_direct',
+        'pomodoro_direct',
+    ] = 'read'
     label: str = ''
     result_cap: int = 8000
     parallel_safe: bool = True
@@ -424,6 +428,165 @@ COACH_READ_TOOLS['update_distillation_policy'] = ToolSpec(
     label='调整提炼与洞察策略',
 )
 
+
+class StartPomodoroArguments(ToolArguments):
+    task_name: str = Field(min_length=1, max_length=120)
+    duration_minutes: int = Field(default=25, ge=5, le=180)
+    task_id: int | None = Field(default=None, gt=0)
+    chapter_id: int | None = Field(default=None, gt=0)
+
+    @field_validator('task_name')
+    @classmethod
+    def _clean_task_name(cls, value: str) -> str:
+        cleaned = ' '.join(value.split()).strip()
+        if not cleaned:
+            raise ValueError('task_name 不能为空')
+        return cleaned
+
+
+COACH_READ_TOOLS['start_pomodoro'] = ToolSpec(
+    'start_pomodoro',
+    '立即为用户启动一个番茄钟计时器并同步到界面开始倒计时（若当前已有进行中的番茄钟则不会覆盖）。'
+    '仅在用户明确要求现在开始专注/计时/学习指定时长时调用。',
+    StartPomodoroArguments,
+    permission='owner_write_explicit',
+    risk_level='bounded_write',
+    kind='pomodoro_direct',
+    parallel_safe=False,
+    label='启动番茄钟',
+)
+
+
+class InspectMemorySystemArguments(ToolArguments):
+    include_tentative: bool = Field(default=True)
+    include_proposals: bool = Field(default=True)
+    limit: int = Field(default=40, ge=1, le=80)
+
+
+class InspectLearnerDnaArguments(ToolArguments):
+    include_rendered_prompt: bool = Field(default=False)
+
+
+class InspectStudyRecordsArguments(ToolArguments):
+    days: int = Field(default=14, ge=1, le=90)
+    include_pomodoros: bool = Field(default=True)
+    include_quizzes: bool = Field(default=True)
+    include_handoffs: bool = Field(default=True)
+    limit: int = Field(default=30, ge=1, le=60)
+
+
+class BrowseWorkspaceCatalogArguments(ToolArguments):
+    include_materials: bool = Field(default=True)
+    include_notes: bool = Field(default=True)
+    folder_filter: str | None = Field(default=None, max_length=120)
+    limit: int = Field(default=80, ge=1, le=200)
+
+
+class ReadNoteArguments(ToolArguments):
+    note_id: int | None = Field(default=None, gt=0)
+    title_query: str | None = Field(default=None, max_length=120)
+    offset: int = Field(default=0, ge=0, le=200000)
+    length: int = Field(default=6000, ge=200, le=12000)
+
+    @model_validator(mode='after')
+    def _require_identifier(self) -> 'ReadNoteArguments':
+        if self.note_id is None and not (self.title_query or '').strip():
+            raise ValueError('必须提供 note_id 或非空 title_query')
+        return self
+
+
+class BrowseReviewCardsArguments(ToolArguments):
+    deck: str | None = Field(default=None, max_length=100)
+    query: str | None = Field(default=None, max_length=120)
+    only_leeches: bool = Field(default=False)
+    limit: int = Field(default=40, ge=1, le=100)
+
+
+COACH_READ_TOOLS['inspect_memory_system'] = ToolSpec(
+    'inspect_memory_system',
+    '全景只读体检用户的长期记忆库：返回各分类/状态统计、已确认记忆、已锁定记忆、静默观察池（黄灯）摘要、待合并建议、真正冲突列表与教练实际看到的指令预览。',
+    InspectMemorySystemArguments,
+    permission='owner_read',
+    risk_level='read_only',
+    kind='read',
+    parallel_safe=True,
+    label='记忆全景体检',
+)
+COACH_READ_TOOLS['inspect_learner_dna'] = ToolSpec(
+    'inspect_learner_dna',
+    '深度只读查看用户学习 DNA 完整档案、版本号、更新时间、证据就绪度（对话轮次/门槛进度）、跨章迁移规则与高发踩坑点。',
+    InspectLearnerDnaArguments,
+    permission='owner_read',
+    risk_level='read_only',
+    kind='read',
+    parallel_safe=True,
+    label='诊断学习DNA',
+)
+COACH_READ_TOOLS['inspect_study_records'] = ToolSpec(
+    'inspect_study_records',
+    '严格只读查看真实历史学习流水：逐条番茄钟专注记录（含完成/中断分布与高效时段）、章节测验与练习得分明细、每日学习交接单与每日学习趋势。严禁尝试修改或伪造任何历史记录。',
+    InspectStudyRecordsArguments,
+    permission='owner_read',
+    risk_level='read_only',
+    kind='read',
+    parallel_safe=True,
+    label='查客观学习流水',
+)
+COACH_READ_TOOLS['browse_workspace_catalog'] = ToolSpec(
+    'browse_workspace_catalog',
+    '无需关键词即可通览用户的整个资料库文件夹树、各篇资料蒸馏进度以及全部笔记目录清单。',
+    BrowseWorkspaceCatalogArguments,
+    permission='owner_read',
+    risk_level='read_only',
+    kind='read',
+    parallel_safe=True,
+    label='浏览资料与笔记目录',
+)
+COACH_READ_TOOLS['read_note'] = ToolSpec(
+    'read_note',
+    '按 note_id 或标题读取指定笔记的完整正文、标签、关联笔记与更新时间，用于深度复盘或修订前核对原文。',
+    ReadNoteArguments,
+    permission='owner_read',
+    risk_level='read_only',
+    kind='read',
+    parallel_safe=True,
+    label='读笔记全文',
+)
+COACH_READ_TOOLS['browse_review_cards'] = ToolSpec(
+    'browse_review_cards',
+    '全量只读浏览复习卡/Anki 牌组，自动识别高失误/反复记不住的顽固易忘卡（leech）；复习排程与 FSRS 统计为只读事实。',
+    BrowseReviewCardsArguments,
+    permission='owner_read',
+    risk_level='read_only',
+    kind='read',
+    parallel_safe=True,
+    label='浏览复习卡与易忘卡',
+)
+
+_MINDMAP_LABEL_ALIASES = ('title', 'name', 'text', 'topic')
+_MINDMAP_DETAIL_ALIASES = ('description', 'note', 'summary')
+_MINDMAP_CHILDREN_ALIASES = ('subtopics', 'items', 'nodes', 'subbranches', 'sub_branches')
+_MINDMAP_FROM_ALIASES = ('from', 'source', 'src')
+_MINDMAP_TO_ALIASES = ('to', 'target', 'dst')
+_MINDMAP_REL_LABEL_ALIASES = ('relation', 'text', 'type', 'description')
+_SAFE_FIELD_NAME_RE = re.compile(r'^[A-Za-z_][A-Za-z0-9_]{0,40}$')
+
+
+def _collapse_mindmap_text(value: str, max_length: int) -> str:
+    return ' '.join(value.split()).strip()[:max_length]
+
+
+def _extract_mindmap_label(item: Any) -> str:
+    if isinstance(item, str):
+        return _collapse_mindmap_text(item, 80)
+    if isinstance(item, dict):
+        for key in ('label', *_MINDMAP_LABEL_ALIASES):
+            val = item.get(key)
+            if isinstance(val, str) and val.strip():
+                return _collapse_mindmap_text(val, 80)
+    return ''
+
+
 class MindmapLeafArg(ToolArguments):
     model_config = ConfigDict(str_strip_whitespace=True)
     label: str = Field(min_length=1, max_length=80)
@@ -431,62 +594,194 @@ class MindmapLeafArg(ToolArguments):
     image_url: str | None = Field(default=None, max_length=300)
     image_label: str | None = Field(default=None, max_length=120)
 
+    @model_validator(mode='before')
+    @classmethod
+    def _normalize_mindmap_node(cls, data: Any) -> Any:
+        if isinstance(data, str):
+            return {'label': _collapse_mindmap_text(data, 80)}
+        if not isinstance(data, dict):
+            return data
+        normalized = dict(data)
+        for alias in _MINDMAP_LABEL_ALIASES:
+            if alias in normalized and (isinstance(normalized[alias], str) or normalized[alias] is None):
+                val = normalized.pop(alias)
+                cur = normalized.get('label')
+                if (not isinstance(cur, str) or not cur.strip()) and isinstance(val, str):
+                    normalized['label'] = val
+        for alias in _MINDMAP_DETAIL_ALIASES:
+            if alias in normalized and (isinstance(normalized[alias], str) or normalized[alias] is None):
+                val = normalized.pop(alias)
+                cur = normalized.get('detail')
+                if (not isinstance(cur, str) or not cur.strip()) and isinstance(val, str) and val.strip():
+                    normalized['detail'] = val
+        for alias in _MINDMAP_CHILDREN_ALIASES:
+            if alias in normalized and (isinstance(normalized[alias], list) or normalized[alias] is None):
+                val = normalized.pop(alias)
+                if ('children' not in normalized or normalized.get('children') is None) and isinstance(val, list):
+                    normalized['children'] = val
+        if isinstance(normalized.get('label'), str):
+            normalized['label'] = _collapse_mindmap_text(normalized['label'], 80)
+        if isinstance(normalized.get('detail'), str):
+            cleaned_detail = _collapse_mindmap_text(normalized['detail'], 500)
+            normalized['detail'] = cleaned_detail or None
+        if isinstance(normalized.get('image_label'), str):
+            cleaned_img_label = _collapse_mindmap_text(normalized['image_label'], 120)
+            normalized['image_label'] = cleaned_img_label or None
+        if cls is MindmapLeafArg:
+            if 'children' in normalized and (isinstance(normalized['children'], list) or normalized['children'] is None):
+                overflow = normalized.pop('children')
+                if isinstance(overflow, list) and overflow and not normalized.get('detail'):
+                    folded = [lbl for lbl in (_extract_mindmap_label(item) for item in overflow) if lbl][:5]
+                    if folded:
+                        normalized['detail'] = _collapse_mindmap_text(f"细项：{'；'.join(folded)}", 500)
+        elif 'children' in normalized and normalized['children'] is None:
+            normalized.pop('children')
+        return normalized
+
 
 class MindmapPointArg(MindmapLeafArg):
-    children: list[MindmapLeafArg] = Field(default_factory=list, max_length=12)
+    children: list[MindmapLeafArg] = Field(default_factory=list, max_length=14)
 
 
 class MindmapSubBranchArg(MindmapLeafArg):
-    children: list[MindmapPointArg] = Field(default_factory=list, max_length=14)
+    children: list[MindmapPointArg] = Field(default_factory=list, max_length=16)
 
 
 class MindmapBranchArg(MindmapLeafArg):
-    children: list[MindmapSubBranchArg] = Field(min_length=1, max_length=14)
+    children: list[MindmapSubBranchArg] = Field(min_length=1, max_length=18)
 
 
 class MindmapRelationArg(ToolArguments):
+    model_config = ConfigDict(str_strip_whitespace=True)
     from_label: str = Field(min_length=1, max_length=80)
     to_label: str = Field(min_length=1, max_length=80)
     label: str = Field(default="", max_length=36)
 
+    @model_validator(mode='before')
+    @classmethod
+    def _normalize_relation(cls, data: Any) -> Any:
+        if not isinstance(data, dict):
+            return data
+        normalized = dict(data)
+        for target, aliases in (
+            ('from_label', _MINDMAP_FROM_ALIASES),
+            ('to_label', _MINDMAP_TO_ALIASES),
+            ('label', _MINDMAP_REL_LABEL_ALIASES),
+        ):
+            for alias in aliases:
+                if alias in normalized and (isinstance(normalized[alias], str) or normalized[alias] is None):
+                    val = normalized.pop(alias)
+                    cur = normalized.get(target)
+                    if (not isinstance(cur, str) or not cur.strip()) and isinstance(val, str):
+                        normalized[target] = val
+        if 'label' in normalized and normalized['label'] is None:
+            normalized.pop('label')
+        if isinstance(normalized.get('from_label'), str):
+            normalized['from_label'] = _collapse_mindmap_text(normalized['from_label'], 80)
+        if isinstance(normalized.get('to_label'), str):
+            normalized['to_label'] = _collapse_mindmap_text(normalized['to_label'], 80)
+        if isinstance(normalized.get('label'), str):
+            normalized['label'] = _collapse_mindmap_text(normalized['label'], 36)
+        return normalized
+
 
 class PresentMindmapArguments(ToolArguments):
+    model_config = ConfigDict(str_strip_whitespace=True)
     title: str = Field(min_length=1, max_length=120)
-    branches: list[MindmapBranchArg] = Field(min_length=1, max_length=12)
-    relations: list[MindmapRelationArg] = Field(default_factory=list, max_length=16)
+    branches: list[MindmapBranchArg] = Field(min_length=1, max_length=16)
+    relations: list[MindmapRelationArg] = Field(default_factory=list, max_length=20)
     material_id: int | None = Field(default=None, gt=0)
     chapter_id: int | None = Field(default=None, gt=0)
+
+    @model_validator(mode='before')
+    @classmethod
+    def _normalize_mindmap_root(cls, data: Any) -> Any:
+        if not isinstance(data, dict):
+            return data
+        normalized = dict(data)
+        for alias in ('topic', 'name', 'label'):
+            if alias in normalized and (isinstance(normalized[alias], str) or normalized[alias] is None):
+                val = normalized.pop(alias)
+                cur = normalized.get('title')
+                if (not isinstance(cur, str) or not cur.strip()) and isinstance(val, str):
+                    normalized['title'] = val
+        for alias in ('children', 'nodes'):
+            if alias in normalized and (isinstance(normalized[alias], list) or normalized[alias] is None):
+                val = normalized.pop(alias)
+                if ('branches' not in normalized or normalized.get('branches') is None) and isinstance(val, list):
+                    normalized['branches'] = val
+        if 'relations' in normalized and normalized['relations'] is None:
+            normalized.pop('relations')
+        if isinstance(normalized.get('title'), str):
+            normalized['title'] = _collapse_mindmap_text(normalized['title'], 120)
+        return normalized
+
+
+def _format_presentation_error(name: str, error: dict[str, Any], hints: dict[str, str]) -> tuple[str, str]:
+    path, field = '', 'arguments'
+    loc = error['loc']
+    for idx, part in enumerate(loc):
+        if isinstance(part, int):
+            path += f'[{part}]'
+        elif isinstance(part, str) and part in hints:
+            field = part
+            path += ('.' if path else '') + part
+        elif (
+            error['type'] == 'extra_forbidden'
+            and idx == len(loc) - 1
+            and isinstance(part, str)
+            and _SAFE_FIELD_NAME_RE.match(part)
+        ):
+            path += ('.' if path else '') + part
+    hint = hints.get(field, '请提供符合工具定义的对象')
+    if error['type'] == 'extra_forbidden':
+        if name == 'present_mindmap':
+            hint = (
+                '请删除工具定义以外的字段'
+                '（节点仅允许 label/children/detail/image_url/image_label，'
+                '顶层仅允许 title/branches/relations/material_id/chapter_id）'
+            )
+        else:
+            hint = '请删除工具定义以外的字段'
+    return field, f'{path or field}：{hint}。'
 
 
 def presentation_argument_refinement(name: str, exc: ValidationError) -> dict[str, str]:
     """Safe feedback shared by native tools and direct structured candidates."""
-    error = exc.errors(include_input=False, include_url=False, include_context=False)[0]
+    errors = exc.errors(include_input=False, include_url=False, include_context=False)
     hints = {
         'title': '请提供 1–80 字标题' if name == 'present_question_set' else '请提供 1–120 字标题',
         'questions': '请提供 1–5 个含 text 和 format 的题目对象',
         'text': '请提供 1–1200 字非空题干',
         'format': '请指定 single_choice、boolean 或 free_text',
         'options': '请使用非空字符串数组，单选 2–6 项、判断 2 项、简答不带选项',
-        'branches': '请提供 1–12 个含 label 和 children 的一级分支',
+        'branches': '请提供 1–16 个含 label 和 children 的一级分支',
         'children': '请按层级提供含 label 的子节点数组，一级分支至少有一个子节点',
-        'label': '请提供非空的简短知识点名称',
-        'relations': '请提供至多 16 条含 from_label 和 to_label 的关系',
+        'label': (
+            '请提供非空的简短知识点名称（节点字段名为 label，不要用 title）'
+            if name == 'present_mindmap'
+            else '请提供非空的简短知识点名称'
+        ),
+        'relations': '请提供至多 20 条含 from_label 和 to_label 的关系',
         'from_label': '请指定起点名称', 'to_label': '请指定终点名称',
         'detail': '请提供不超过 500 字的说明', 'image_label': '请提供不超过 120 字的图注',
         'image_url': '请提供不超过 300 字的站内链接',
         'chapter_id': '请提供正整数章节编号或省略', 'material_id': '请提供正整数资料编号或省略',
     }
-    path, field = '', 'arguments'
-    for part in error['loc']:
-        if isinstance(part, int):
-            path += f'[{part}]'
-        elif part in hints:
-            field = part
-            path += ('.' if path else '') + part
-    hint = hints.get(field, '请提供符合工具定义的对象')
-    if error['type'] == 'extra_forbidden':
-        hint = '请删除工具定义以外的字段'
-    return {'status': 'needs_refinement', 'error': f'invalid_{field}', 'message': f'{path or field}：{hint}。'}
+    primary_field, primary_msg = _format_presentation_error(name, errors[0], hints)
+    messages = [primary_msg]
+    if name == 'present_mindmap' and len(errors) > 1:
+        for err in errors[1:]:
+            _, extra_msg = _format_presentation_error(name, err, hints)
+            if extra_msg not in messages:
+                messages.append(extra_msg)
+            if len(messages) >= 2:
+                break
+    return {
+        'status': 'needs_refinement',
+        'error': f'invalid_{primary_field}',
+        'message': ' '.join(messages),
+    }
 
 
 COACH_READ_TOOLS['present_question_set'] = ToolSpec(
@@ -583,6 +878,263 @@ class AddWrongQuestionArguments(ToolArguments):
     knowledge_point: str = Field(default='', max_length=100)
 
 
+class ImportMaterialArguments(ToolArguments):
+    mode: Literal['url', 'markdown']
+    title: str = Field(min_length=1, max_length=180)
+    url: str | None = Field(default=None, max_length=2000)
+    content: str | None = Field(default=None, max_length=40000)
+    folder_path: str | None = Field(default=None, max_length=200)
+    source_url: str | None = Field(default=None, max_length=2000)
+
+    @model_validator(mode='after')
+    def _validate_mode_fields(self) -> 'ImportMaterialArguments':
+        if not self.title.strip():
+            raise ValueError('title 不能为空')
+        if self.mode == 'url':
+            raw_url = (self.url or '').strip()
+            if not raw_url or not raw_url.lower().startswith(('http://', 'https://')):
+                raise ValueError('mode=url 时必须提供以 http:// 或 https:// 开头的 url')
+        elif self.mode == 'markdown':
+            if not (self.content or '').strip():
+                raise ValueError('mode=markdown 时 content 不能为空')
+            if self.source_url is not None and self.source_url.strip():
+                if not self.source_url.strip().lower().startswith(('http://', 'https://')):
+                    raise ValueError('source_url 必须以 http:// 或 https:// 开头')
+        return self
+
+
+class DraftConceptItem(ToolArguments):
+    name: str = Field(min_length=1, max_length=80)
+    summary: str = Field(default='', max_length=300)
+    domain: str | None = Field(default=None, max_length=60)
+
+    @field_validator('name')
+    @classmethod
+    def _clean_name(cls, value: str) -> str:
+        cleaned = ' '.join(value.split()).strip()
+        if not cleaned:
+            raise ValueError('概念名称不能为空')
+        return cleaned
+
+
+class DraftConceptEdge(ToolArguments):
+    source: str = Field(min_length=1, max_length=80)
+    target: str = Field(min_length=1, max_length=80)
+    relation_type: Literal['prerequisite', 'extends', 'contrasts', 'causes', 'part_of', 'related'] = 'related'
+    note: str = Field(default='', max_length=240)
+
+    @field_validator('source', 'target')
+    @classmethod
+    def _clean_endpoint(cls, value: str) -> str:
+        cleaned = ' '.join(value.split()).strip()
+        if not cleaned:
+            raise ValueError('关系端点不能为空')
+        return cleaned
+
+
+class AddConceptLinksArguments(ToolArguments):
+    concepts: list[DraftConceptItem] = Field(min_length=1, max_length=8)
+    edges: list[DraftConceptEdge] = Field(default_factory=list, max_length=12)
+
+
+class CompleteTaskArguments(ToolArguments):
+    task_id: int = Field(gt=0)
+    title: str = Field(min_length=1, max_length=160)
+    note: str = Field(default='', max_length=400)
+
+    @field_validator('title')
+    @classmethod
+    def _clean_title(cls, value: str) -> str:
+        cleaned = ' '.join(value.split()).strip()
+        if not cleaned:
+            raise ValueError('任务标题不能为空')
+        return cleaned
+
+
+class DraftRoadmapNode(ToolArguments):
+    title: str = Field(min_length=1, max_length=120)
+    objective: str = Field(default='', max_length=400)
+    why: str = Field(default='', max_length=400)
+
+    @field_validator('title')
+    @classmethod
+    def _clean_title(cls, value: str) -> str:
+        cleaned = ' '.join(value.split()).strip()
+        if not cleaned:
+            raise ValueError('节点标题不能为空')
+        return cleaned
+
+
+class DraftRoadmapStage(ToolArguments):
+    title: str = Field(min_length=1, max_length=100)
+    objective: str = Field(default='', max_length=400)
+    nodes: list[DraftRoadmapNode] = Field(min_length=1, max_length=6)
+
+    @field_validator('title')
+    @classmethod
+    def _clean_title(cls, value: str) -> str:
+        cleaned = ' '.join(value.split()).strip()
+        if not cleaned:
+            raise ValueError('阶段标题不能为空')
+        return cleaned
+
+
+class CreateLearningRoadmapArguments(ToolArguments):
+    goal_title: str = Field(min_length=1, max_length=120)
+    goal_description: str = Field(default='', max_length=1000)
+    material_id: int | None = Field(default=None, gt=0)
+    stages: list[DraftRoadmapStage] = Field(min_length=2, max_length=6)
+
+    @field_validator('goal_title')
+    @classmethod
+    def _clean_goal_title(cls, value: str) -> str:
+        cleaned = ' '.join(value.split()).strip()
+        if not cleaned:
+            raise ValueError('学习目标标题不能为空')
+        return cleaned
+
+
+class MemoryManageOperation(ToolArguments):
+    op: Literal[
+        'update', 'delete', 'lock', 'unlock',
+        'approve_compaction', 'dismiss_compaction', 'resolve_conflict',
+    ]
+    memory_id: int | None = Field(default=None, gt=0)
+    proposal_id: str | None = Field(default=None, max_length=80)
+    memory_value: str | None = Field(default=None, max_length=2000)
+    current_value: str | None = Field(default=None, max_length=2000)
+    category: str | None = Field(default=None, max_length=50)
+    reason: str | None = Field(default=None, max_length=240)
+
+    @model_validator(mode='after')
+    def _validate_op_fields(self) -> 'MemoryManageOperation':
+        if self.op in ('approve_compaction', 'dismiss_compaction'):
+            if not (self.proposal_id or '').strip():
+                raise ValueError(f'{self.op} 必须提供 proposal_id')
+            return self
+        if self.memory_id is None:
+            raise ValueError(f'{self.op} 必须提供 memory_id')
+        if self.op == 'update' and not (self.memory_value or '').strip():
+            raise ValueError('update 操作必须提供非空 memory_value')
+        return self
+
+
+class ManageMemoriesArguments(ToolArguments):
+    summary: str = Field(default='', max_length=240)
+    operations: list[MemoryManageOperation] = Field(min_length=1, max_length=15)
+
+
+_ALLOWED_DNA_PATCH_KEYS = frozenset({
+    'identity_summary', 'thinking_style', 'learning_preferences',
+    'transfer_rules', 'pitfalls_and_blindspots', 'voice_and_boundaries',
+    'cognitive_traits', 'calibration_shots', 'study_rhythms',
+    'learning_principles', 'preferred_scaffolding',
+})
+
+
+class UpdateLearnerDnaArguments(ToolArguments):
+    mode: Literal['patch', 'refresh'] = 'patch'
+    reason: str = Field(default='', max_length=240)
+    patch: dict[str, Any] | None = None
+
+    @model_validator(mode='after')
+    def _validate_dna_update(self) -> 'UpdateLearnerDnaArguments':
+        if self.mode == 'patch':
+            if not isinstance(self.patch, dict) or not self.patch:
+                raise ValueError('patch 模式下必须提供非空 patch 修订字段')
+            if 'user_id' in self.patch:
+                raise ValueError('不允许传入 user_id')
+            bad = [k for k in self.patch if k not in _ALLOWED_DNA_PATCH_KEYS]
+            if bad:
+                raise ValueError(f'不支持的 DNA 修订字段: {", ".join(bad)}')
+        return self
+
+
+class UpdateNoteArguments(ToolArguments):
+    note_id: int = Field(gt=0)
+    title: str | None = Field(default=None, max_length=200)
+    content: str | None = Field(default=None, max_length=20000)
+    mode: Literal['replace', 'append'] = 'replace'
+    tags: list[str] | None = Field(default=None, max_length=12)
+    reason: str | None = Field(default=None, max_length=240)
+
+    @model_validator(mode='after')
+    def _require_change(self) -> 'UpdateNoteArguments':
+        if self.title is None and self.content is None and self.tags is None:
+            raise ValueError('至少提供 title、content 或 tags 中的一项修改')
+        return self
+
+
+class MaterialMoveItem(ToolArguments):
+    material_id: int = Field(gt=0)
+    current_title: str | None = Field(default=None, max_length=240)
+    target_folder: str = Field(default='', max_length=160)
+    new_name: str | None = Field(default=None, max_length=180)
+
+
+class OrganizeMaterialsArguments(ToolArguments):
+    summary: str = Field(default='', max_length=240)
+    moves: list[MaterialMoveItem] = Field(min_length=1, max_length=30)
+
+
+class UpdateReviewCardArguments(ToolArguments):
+    card_id: int = Field(gt=0)
+    front: str | None = Field(default=None, max_length=2000)
+    back: str | None = Field(default=None, max_length=4000)
+    hint: str | None = Field(default=None, max_length=500)
+    deck: str | None = Field(default=None, max_length=100)
+    reason: str | None = Field(default=None, max_length=240)
+
+    @model_validator(mode='after')
+    def _require_card_change(self) -> 'UpdateReviewCardArguments':
+        if self.front is None and self.back is None and self.hint is None and self.deck is None:
+            raise ValueError('至少提供 front、back、hint 或 deck 中的一项修改')
+        return self
+
+
+class UpdateWrongQuestionArguments(ToolArguments):
+    wrong_question_id: int = Field(gt=0)
+    error_reason: str | None = Field(default=None, max_length=80)
+    analysis: str | None = Field(default=None, max_length=4000)
+    notes: str | None = Field(default=None, max_length=2000)
+    tags: list[str] | None = Field(default=None, max_length=12)
+    mastery_status: Literal['unmastered', 'reviewing', 'mastered'] | None = None
+
+    @model_validator(mode='after')
+    def _require_wq_change(self) -> 'UpdateWrongQuestionArguments':
+        if (
+            self.error_reason is None
+            and self.analysis is None
+            and self.notes is None
+            and self.tags is None
+            and self.mastery_status is None
+        ):
+            raise ValueError('至少提供一项错题复盘或标签更新字段')
+        return self
+
+
+class UpdateTaskArguments(ToolArguments):
+    task_id: int = Field(gt=0)
+    title: str | None = Field(default=None, max_length=200)
+    due_date: str | None = Field(default=None, max_length=20)
+    priority: Literal['high', 'medium', 'low'] | None = None
+    estimated_minutes: int | None = Field(default=None, ge=5, le=480)
+    description: str | None = Field(default=None, max_length=1500)
+    reason: str | None = Field(default=None, max_length=240)
+
+    @model_validator(mode='after')
+    def _require_task_change(self) -> 'UpdateTaskArguments':
+        if (
+            self.title is None
+            and self.due_date is None
+            and self.priority is None
+            and self.estimated_minutes is None
+            and self.description is None
+        ):
+            raise ValueError('至少提供一项任务调整字段')
+        return self
+
+
 COACH_DRAFT_TOOLS: dict[str, ToolSpec] = {
     spec.name: spec for spec in [
         ToolSpec('create_note', '创建一条待用户确认的学习笔记草案',
@@ -603,6 +1155,39 @@ COACH_DRAFT_TOOLS: dict[str, ToolSpec] = {
         ToolSpec('add_wrong_question', '准备新错题草案，用户确认后才收入错题本',
                  AddWrongQuestionArguments, kind='write_draft', risk_level='pending_write',
                  requires_confirmation=True, parallel_safe=False, label='准备错题草案'),
+        ToolSpec('import_material', '准备将外部网页（图文全本地化转 MD）或整理好的 Markdown 讲义收入资料库，用户确认后入库并触发 RAG/蒸馏',
+                 ImportMaterialArguments, kind='write_draft', risk_level='pending_write',
+                 requires_confirmation=True, parallel_safe=False, label='准备收入资料库草案'),
+        ToolSpec('add_concept_links', '将核心概念节点及先修/扩展/对比/因果/组成/关联关系整理为确认草案，用户确认后写入知识星图',
+                 AddConceptLinksArguments, kind='write_draft', risk_level='pending_write',
+                 requires_confirmation=True, parallel_safe=False, label='准备知识星图草案'),
+        ToolSpec('complete_task', '准备将指定任务标记为已完成并同步今日计划与复习安排，用户确认后打卡生效',
+                 CompleteTaskArguments, kind='write_draft', risk_level='pending_write',
+                 requires_confirmation=True, parallel_safe=False, label='准备完成任务打卡'),
+        ToolSpec('create_learning_roadmap', '从零为用户设计多阶段学习路线草案，用户确认后创建目标与路线版本并可直达路线画布',
+                 CreateLearningRoadmapArguments, kind='write_draft', risk_level='pending_write',
+                 requires_confirmation=True, parallel_safe=False, label='准备新建学习路线草案'),
+        ToolSpec('manage_memories', '批量准备长期记忆修订、删除、锁定/解锁、确认/忽略合并建议或化解冲突草案，用户确认后生效',
+                 ManageMemoriesArguments, kind='write_draft', risk_level='pending_write',
+                 requires_confirmation=True, parallel_safe=False, label='准备整理长期记忆草案'),
+        ToolSpec('update_learner_dna', '准备修订学习 DNA 指定字段或触发后台重新提纯草案（保留版本快照可回退），用户确认后生效',
+                 UpdateLearnerDnaArguments, kind='write_draft', risk_level='pending_write',
+                 requires_confirmation=True, parallel_safe=False, label='准备更新学习DNA草案'),
+        ToolSpec('update_note', '准备修订或追加润色已有笔记的标题、正文或标签草案，用户确认后更新原笔记',
+                 UpdateNoteArguments, kind='write_draft', risk_level='pending_write',
+                 requires_confirmation=True, parallel_safe=False, label='准备修订笔记草案'),
+        ToolSpec('organize_materials', '准备批量整理资料库归属目录或规范命名草案（绝不删内容或改学习记录），用户确认后生效',
+                 OrganizeMaterialsArguments, kind='write_draft', risk_level='pending_write',
+                 requires_confirmation=True, parallel_safe=False, label='准备整理资料目录草案'),
+        ToolSpec('update_review_card', '准备精修已有复习卡/Anki 题面、答案、提示或牌组草案；绝不改动 FSRS 排程或历史复习记录',
+                 UpdateReviewCardArguments, kind='write_draft', risk_level='pending_write',
+                 requires_confirmation=True, parallel_safe=False, label='准备精修复习卡草案'),
+        ToolSpec('update_wrong_question', '准备补充或修订错题的错因分析、复盘笔记、标签或掌握标注草案；绝不篡改历史测验得分',
+                 UpdateWrongQuestionArguments, kind='write_draft', risk_level='pending_write',
+                 requires_confirmation=True, parallel_safe=False, label='准备补充错题复盘草案'),
+        ToolSpec('update_task', '准备调整未完成任务的标题、截止日期、优先级、预计耗时或说明草案；严禁修改已完成任务',
+                 UpdateTaskArguments, kind='write_draft', risk_level='pending_write',
+                 requires_confirmation=True, parallel_safe=False, label='准备调整任务草案'),
     ]
 }
 
@@ -790,9 +1375,23 @@ LOADABLE_SKILL_SUMMARIES: dict[str, str] = {
     "deepread": "原文核心论点、前提假设与难句深度精读",
     "quiz": "围绕当前主题生成递进自测题卡",
     "roadmap": "学习路线结构梳理与局部草案修改",
+    "self_audit": "跨长期记忆、学习DNA、番茄钟/测验流水与易忘卡做全面学习体检并输出改进方案",
 }
 
 _CONTEXTUAL_TOOL_HINTS: tuple[tuple[re.Pattern[str], tuple[str, ...]], ...] = (
+    (re.compile(r"(?:体检|检查|分析|看看|查看|整理|清理|编辑|修改|删除|锁定|合并).{0,8}(?:长期)?记忆|记忆(?:库|情况|冲突|合并|体检)"), ("inspect_memory_system", "manage_memories")),
+    (re.compile(r"(?:分析|看看|查看|诊断|修改|编辑|更新|修订|重算|刷新).{0,8}(?:学习\s*)?dna|(?:学习\s*)?dna", re.I), ("inspect_learner_dna", "update_learner_dna")),
+    (re.compile(r"番茄钟.{0,6}(?:记录|历史|规律|分析|统计|中断)|专注(?:记录|历史|规律|明细|时长)|测验(?:历史|记录|得分)|学习(?:流水|交接|复盘|体检)|最近学得怎么样"), ("inspect_study_records", "get_study_stats")),
+    (re.compile(r"(?:整理|归类|移动|重命名).{0,6}(?:资料|文件夹|目录)|资料库(?:目录|结构|有哪些|全貌|清单)|有哪些(?:资料|书|笔记)"), ("browse_workspace_catalog", "organize_materials")),
+    (re.compile(r"(?:读|查看|打开|修改|编辑|润色|更新|补充).{0,6}(?:那篇|这篇|我的)?笔记|笔记(?:全文|原文|内容)"), ("read_note", "update_note")),
+    (re.compile(r"(?:易忘卡|顽固卡|leech|全部闪卡|所有闪卡|复习卡(?:列表|清单)|修改.{0,4}(?:闪卡|复习卡)|改.{0,4}(?:闪卡|复习卡))", re.I), ("browse_review_cards", "update_review_card")),
+    (re.compile(r"(?:补充|修改|更新|整理).{0,6}错题|错题(?:复盘|错因|笔记)"), ("search_wrong_questions", "update_wrong_question")),
+    (re.compile(r"(?:修改|调整|改一下|推迟|延期).{0,6}任务|任务(?:优先级|截止|日期|时间)"), ("get_today_tasks", "update_task")),
+    (re.compile(r"(?:导入|收入|保存|存进|存到|放入|放到|加入|加到|收录).{0,6}资料库?|找.{0,6}资料|网址导入|没有资料.{0,12}(?:查|搜|找)"), ("import_material", "fetch_url", "web_search")),
+    (re.compile(r"番茄钟|专注.{0,8}分钟|开始计时|(?:开始)?学(?:习)?.{0,6}\d+\s*分钟|定时.{0,6}分钟|倒计时.{0,6}分钟|开启专注|pomodoro", re.I), ("start_pomodoro",)),
+    (re.compile(r"知识星图|(?:加入|连到|写入|收录到?).{0,4}(?:星图|知识图谱)|收录概念|概念关系|关联概念"), ("add_concept_links", "trace_concept_graph", "concept_neighborhood")),
+    (re.compile(r"打勾|完成任务|标记.{0,3}完成|标成完成|任务.{0,6}完成|学完了.{0,6}任务|打卡"), ("complete_task", "get_today_tasks")),
+    (re.compile(r"(?:设计|规划|制定|新建|创建|生成|做(?:一?个|一条)?).{0,8}(?:学习)?路线|从零学"), ("create_learning_roadmap", "get_learning_roadmap", "prepare_roadmap_changes")),
     (re.compile(r"路线|学习路径|阶段|roadmap", re.I), ("get_learning_roadmap", "prepare_roadmap_changes")),
     (re.compile(r"原图|配图|插图|截图|图中|看图|图片"), ("list_material_images", "inspect_material_image")),
     (re.compile(r"错题|出题|测验|题卡|自测|考考我|练习题|quiz", re.I), ("present_question_set", "search_wrong_questions")),

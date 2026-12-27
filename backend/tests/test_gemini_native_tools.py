@@ -82,7 +82,10 @@ async def test_native_loop_round_trips_signed_parallel_and_sequential_calls():
     assert [i for i in items if isinstance(i, str)] == ['查询中', '完成']
     assert len(requests) == 3 and execute.await_count == 3
     assert len({r['call_id'] for r in records}) == 3 and records[1]['call_id'] == 'external'
-    assert 'hidden' not in str(items + records) and 'AP8=' not in str(items + records)
+    thinking_items = [i for i in items if isinstance(i, dict) and i.get('type') == 'thinking_delta']
+    non_thinking_items = [i for i in items if not (isinstance(i, dict) and i.get('type') == 'thinking_delta')]
+    assert thinking_items == [{'type': 'thinking_delta', 'text': 'hidden'}]
+    assert 'hidden' not in str(non_thinking_items + records) and 'AP8=' not in str(items + records) and 'c2ln' not in str(items + records)
     assert usage['input_tokens'] == 22 and usage['output_tokens'] == 8 and usage['total_tokens'] == 30
     assert requests[0]['systemInstruction']['parts'] == [{'text': '教练'}]
     assert requests[0]['contents'] == [{'role': 'user', 'parts': [{'text': '查笔记'}]}]

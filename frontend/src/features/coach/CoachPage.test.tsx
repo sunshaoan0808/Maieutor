@@ -152,6 +152,7 @@ vi.mock('./useChatController', () => ({
     clearQueue: vi.fn(),
     stop: vi.fn(),
     regenerate: vi.fn(),
+    selectVariant: vi.fn(),
     branchAt: vi.fn(),
     editAndResend: vi.fn(),
     refreshConversation: vi.fn(),
@@ -421,19 +422,25 @@ it('removes duplicate canvas readerEdgeTab, registers right-rail obstruction whe
   expect(mocks.lastComposerProps?.showFooterHint).toBe(false)
 })
 
-it('supports customizable chat column width with drag resize, persistence, and reset', async () => {
+it('supports full-height hover edge drag rails for chat column width without a toolbar button', async () => {
   localStorage.setItem('mx_chat_column_width_px', '960')
   await renderPage('/')
 
   const rootEl = host.firstElementChild as HTMLElement
   expect(rootEl.style.getPropertyValue('--mx-chat-width')).toBe('960px')
   expect(rootEl.style.getPropertyValue('--mx-chat-composer-width')).toBe('928px')
-  expect(typeof mocks.lastComposerProps?.onStartResizeWidth).toBe('function')
-  expect(typeof mocks.lastComposerProps?.onResetWidth).toBe('function')
 
-  // Simulate dragging right edge outward by +60px (centered column expands by +120px -> 1080px)
+  // Toolbar width popover button has been removed
+  expect(host.querySelector('button[aria-label="调整聊天框宽度"]')).toBeNull()
+
+  const leftRail = host.querySelector<HTMLButtonElement>('[data-chat-resize-rail="left"]')!
+  const rightRail = host.querySelector<HTMLButtonElement>('[data-chat-resize-rail="right"]')!
+  expect(leftRail).not.toBeNull()
+  expect(rightRail).not.toBeNull()
+
+  // Drag right edge rail outward by +60px (centered column expands by +120px -> 1080px)
   await act(async () => {
-    mocks.lastComposerProps!.onStartResizeWidth('right', 500)
+    rightRail.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0, clientX: 500, clientY: 200 }))
     window.dispatchEvent(new MouseEvent('mousemove', { clientX: 560 }))
     window.dispatchEvent(new MouseEvent('mouseup', { clientX: 560 }))
   })
@@ -441,9 +448,19 @@ it('supports customizable chat column width with drag resize, persistence, and r
   expect(localStorage.getItem('mx_chat_column_width_px')).toBe('1080')
   expect(rootEl.style.getPropertyValue('--mx-chat-width')).toBe('1080px')
 
-  // Double-click / reset restores default 768px
+  // Drag left edge rail inward by +50px (centered column narrows by -100px -> 980px)
   await act(async () => {
-    mocks.lastComposerProps!.onResetWidth()
+    leftRail.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0, clientX: 200, clientY: 260 }))
+    window.dispatchEvent(new MouseEvent('mousemove', { clientX: 250 }))
+    window.dispatchEvent(new MouseEvent('mouseup', { clientX: 250 }))
+  })
+  await settle()
+  expect(localStorage.getItem('mx_chat_column_width_px')).toBe('980')
+  expect(rootEl.style.getPropertyValue('--mx-chat-width')).toBe('980px')
+
+  // Double-click rail restores default 768px
+  await act(async () => {
+    leftRail.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))
   })
   await settle()
   expect(localStorage.getItem('mx_chat_column_width_px')).toBe('768')

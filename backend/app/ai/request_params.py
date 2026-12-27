@@ -24,7 +24,7 @@ def _model_id(model: str) -> str:
 
 def is_openai_reasoning_model(model: str) -> bool:
     """Recognize token boundaries; never treat gpt-4o as o4."""
-    return bool(re.search(r"(?<![a-z0-9])(?:o[134]|gpt[-_]5)(?=$|[.\-_\[\s])", _model_id(model)))
+    return bool(re.search(r"(?<![a-z0-9])(?:o[134]|gpt[-_][5-9])(?=$|[.\-_\[\s])", _model_id(model)))
 
 
 def is_modern_claude_model(model: str) -> bool:

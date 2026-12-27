@@ -388,17 +388,13 @@ describe('MemoryPage Option A Learner DNA gating, mental-model shifts, and auto-
     await settle()
 
     expect(host.textContent).toContain('我的学习 DNA')
-    expect(host.textContent).toContain('重新提纯')
+    expect(host.textContent).toContain('v3 · 已自动注入教练')
+    expect(host.textContent).toContain('先事故反例与直观类比，再进机制与代码。')
+    expect(host.textContent).toContain('查看完整档案')
     expect(host.textContent).not.toContain('立即提纯')
-    expect(host.textContent).toContain('导出学习 DNA')
 
-    await act(async () => { findBtn('查看详情').click() })
-    await settle()
-
-    expect(host.textContent).toContain('思维模型潜移默化升级')
-    expect(host.textContent).toContain('倾向先套经验模板直接下结论')
-    expect(host.textContent).toContain('系统设计')
-    expect(host.textContent).toContain('先用边界反例检验前提假设再收敛结论')
+    const dnaLink = host.querySelector<HTMLAnchorElement>('a[href="/dna"]')
+    expect(dnaLink).not.toBeNull()
   })
 
   it('shows cross-chapter auto-habit badge only on active non-episodic auto-confirmed style/habit/preference memories', async () => {
@@ -472,5 +468,26 @@ describe('MemoryPage Option A Learner DNA gating, mental-model shifts, and auto-
     expect(episodicStyleLi?.textContent).not.toContain('跨章自动沿用')
     expect(userStyleLi?.textContent).not.toContain('跨章自动沿用')
     expect(autoGoalLi?.textContent).not.toContain('跨章自动沿用')
+  })
+
+  it('shows calm silent-autonomy empty state in staged tab when no contradictions are pending', async () => {
+    memoryApi.listMemories.mockResolvedValue(sampleMemories.filter(m => m.status === 'active'))
+    memoryApi.listMemoryConflicts.mockResolvedValue([])
+
+    await act(async () => {
+      root.render(
+        <MemoryRouter initialEntries={['/memory?tab=staged']}>
+          <QueryClientProvider client={client}>
+            <TooltipProvider>
+              <MemoryPage />
+            </TooltipProvider>
+          </QueryClientProvider>
+        </MemoryRouter>,
+      )
+    })
+    await settle()
+
+    expect(host.textContent).toContain('当前没有需要你拍板的矛盾记忆')
+    expect(host.textContent).toContain('常规习惯与相似记忆已在后台静默整理')
   })
 })

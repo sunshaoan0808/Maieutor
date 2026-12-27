@@ -18,7 +18,7 @@ from app.models.chat_ui_block import ChatUIBlock
 from app.services.chat_question_sets import CreateQuestionSet, blocks_for_messages, create_question_set
 from app.models.chat import ChatConversation, ChatMessage, ChatToolCall, ChatTurn, ChatProject
 from app.models.material import Chapter, Material
-from app.models.memory import ChatMemoryEvent, UserMemory
+from app.models.memory import ChatMemoryEvent, ConversationSummary, UserMemory
 from app.models.coach import CoachPreference
 from app.auth import get_current_user
 from app.models.user import User
@@ -183,6 +183,9 @@ class MessageOut(BaseModel):
     image_data: Optional[List[str]] = None
     status: str = "completed"
     turn_id: Optional[str] = None
+    variant_group_id: Optional[str] = None
+    variant_index: int = 1
+    variants: Optional[List[dict]] = None
     process: List[dict] = []
     memory_events: List[dict] = []
     drafts: List[dict] = []
@@ -248,7 +251,9 @@ async def list_conversations(
         query = query.outerjoin(ChatMessage).where(
             or_(
                 ChatConversation.title.ilike(keyword),
-                (ChatMessage.status != STAGING) & ChatMessage.content.ilike(keyword),
+                (ChatMessage.status != STAGING)
+                & ChatMessage.is_active_variant.is_(True)
+                & ChatMessage.content.ilike(keyword),
             )
         ).distinct()
 
@@ -268,6 +273,7 @@ async def list_conversations(
                 .where(
                     ChatMessage.conversation_id == c.id,
                     ChatMessage.status != STAGING,
+                    ChatMessage.is_active_variant.is_(True),
                     ChatMessage.content.ilike(f"%{keyword}%"),
                 )
                 .order_by(ChatMessage.id.desc())
@@ -481,10 +487,14 @@ async def get_conversation(
     if not conv:
         raise HTTPException(status_code=404, detail="对话不存在")
 
-    # 添加分页支持，避免长对话加载过多消息
+    # 添加分页支持，避免长对话加载过多消息（仅加载当前激活版本，隐藏历史重试版本）
     msg_result = await db.execute(
         select(ChatMessage)
-        .where(ChatMessage.conversation_id == conversation_id, ChatMessage.status != STAGING)
+        .where(
+            ChatMessage.conversation_id == conversation_id,
+            ChatMessage.status != STAGING,
+            ChatMessage.is_active_variant.is_(True),
+        )
         .order_by(ChatMessage.id)
         .limit(limit)
         .offset(offset)
@@ -493,19 +503,55 @@ async def get_conversation(
 
     # 获取消息总数用于前端分页
     count_result = await db.execute(
-        select(func.count(ChatMessage.id)).where(ChatMessage.conversation_id == conversation_id, ChatMessage.status != STAGING)
+        select(func.count(ChatMessage.id)).where(
+            ChatMessage.conversation_id == conversation_id,
+            ChatMessage.status != STAGING,
+            ChatMessage.is_active_variant.is_(True),
+        )
     )
     total_messages = count_result.scalar() or 0
+
+    # 为含多版本的 assistant 消息加载同组全部兄弟版本（按 variant_index ASC, id ASC 排序）
+    variant_group_ids = list({
+        m.variant_group_id
+        for m in messages
+        if m.role == "assistant" and m.variant_group_id
+    })
+    siblings_by_group: dict[str, list[ChatMessage]] = {}
+    all_assistant_messages: list[ChatMessage] = [m for m in messages if m.role == "assistant"]
+    seen_assistant_ids: set[int] = {m.id for m in all_assistant_messages}
+    if variant_group_ids:
+        sibling_rows = (await db.scalars(
+            select(ChatMessage)
+            .where(
+                ChatMessage.conversation_id == conversation_id,
+                ChatMessage.role == "assistant",
+                ChatMessage.status != STAGING,
+                ChatMessage.variant_group_id.in_(variant_group_ids),
+            )
+            .order_by(ChatMessage.variant_index.asc(), ChatMessage.id.asc())
+        )).all()
+        for sib in sibling_rows:
+            if not sib.variant_group_id:
+                continue
+            siblings_by_group.setdefault(sib.variant_group_id, []).append(sib)
+            if sib.id not in seen_assistant_ids:
+                seen_assistant_ids.add(sib.id)
+                all_assistant_messages.append(sib)
+
+    reply_ids = [m.id for m in all_assistant_messages]
     from app.services.coach_chat_store import tool_process_for_messages
-    process_by_message = await tool_process_for_messages(db, current_user.id, conversation_id, messages)
+    process_by_message = await tool_process_for_messages(
+        db, current_user.id, conversation_id, all_assistant_messages,
+    )
     blocks_by_message = await blocks_for_messages(
-        db, current_user.id, conversation_id, [m.id for m in messages if m.role == "assistant"],
+        db, current_user.id, conversation_id, reply_ids,
         with_practice=True,
     )
     from app.services.coach_drafts import get_drafts_for_messages
     draft_by_message = await get_drafts_for_messages(
-        db, current_user.id, conversation_id, [m.id for m in messages if m.role == 'assistant'])
-    reply_ids = [m.id for m in messages if m.role == 'assistant']
+        db, current_user.id, conversation_id, reply_ids,
+    )
     memory_events_by_message = {}
     if reply_ids:
         memory_events = (await db.execute(select(ChatMemoryEvent, UserMemory)
@@ -520,7 +566,7 @@ async def get_conversation(
                 'action': event.action, 'status': memory.status,
                 'review_status': memory.review_status, 'confirmed_by': memory.confirmed_by,
             })
-    turn_ids = [m.turn_id for m in messages if m.role == 'assistant' and m.turn_id]
+    turn_ids = list({m.turn_id for m in all_assistant_messages if m.turn_id})
     stopped = {}
     timelines = {}
     consulted_by_turn = {}
@@ -556,6 +602,45 @@ async def get_conversation(
             if any(cleaned.values()):
                 consulted_by_turn[item.id] = cleaned
 
+    def _serialize_variant(v: ChatMessage) -> dict[str, Any]:
+        v_process = process_by_message.get(v.id, [])
+        v_timeline = (
+            _hydrate_turn_timeline(timelines.get(v.turn_id), v_process)
+            if v.turn_id
+            else None
+        )
+        entry: dict[str, Any] = {
+            "id": v.id,
+            "variant_index": int(v.variant_index or 1),
+            "is_active": bool(v.is_active_variant),
+            "content": v.content,
+            "status": v.status,
+            "turn_id": v.turn_id,
+            "ui_blocks": blocks_by_message.get(v.id, []),
+            "process": v_process,
+            "timeline": v_timeline,
+            "consulted": consulted_by_turn.get(v.turn_id) if v.turn_id else None,
+            "stop_reason": stopped.get(v.turn_id) if v.turn_id else None,
+            "drafts": draft_by_message.get(v.id, []),
+            "memory_events": memory_events_by_message.get(v.id, []),
+            "created_at": to_utc_iso(v.created_at) if v.created_at else "",
+        }
+        if v.turn_id and v.turn_id in roadmap_previews:
+            entry["roadmap_preview_path"] = roadmap_previews[v.turn_id]
+        return entry
+
+    def _variant_payload(m: ChatMessage) -> dict[str, Any]:
+        if m.role != "assistant" or not m.variant_group_id:
+            return {}
+        siblings = siblings_by_group.get(m.variant_group_id) or []
+        if len(siblings) <= 1:
+            return {}
+        return {
+            "variant_group_id": m.variant_group_id,
+            "variant_index": int(m.variant_index or 1),
+            "variants": [_serialize_variant(v) for v in siblings],
+        }
+
     return {
         "id": conv.id,
         "title": conv.title,
@@ -575,6 +660,7 @@ async def get_conversation(
                 "content": m.content,
                 "image_data": _parse_message_image_data(m.image_data),
                 "status": m.status, "turn_id": m.turn_id,
+                **_variant_payload(m),
                 **({"ui_blocks": blocks_by_message[m.id]} if m.id in blocks_by_message else {}),
                 **({'question_card_available': True} if settings.CHAT_QUESTION_SETS_ENABLED and not conv.is_archived
                    and m.role == 'assistant' and m.status == 'completed' and m.id not in blocks_by_message
@@ -669,6 +755,80 @@ async def append_conversation_messages(
         await queue_desktop_lesson(db, conv.user_id, conv.id, conv.updated_at)
     await db.flush()
     return {"messages": created}
+
+
+@router.post("/{conversation_id}/messages/{message_id}/select-variant")
+async def select_message_variant(
+    conversation_id: int,
+    message_id: int,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """在同一重试版本组中原子切换当前激活的回答版本。"""
+    from app.utils.mutation_lock import lock_user_mutation
+
+    await lock_user_mutation(db, current_user.id)
+    conv = await db.scalar(
+        select(ChatConversation).where(
+            ChatConversation.id == conversation_id,
+            ChatConversation.user_id == current_user.id,
+        )
+    )
+    if conv is None:
+        raise HTTPException(status_code=404, detail="对话不存在")
+
+    target = await db.scalar(
+        select(ChatMessage).where(
+            ChatMessage.id == message_id,
+            ChatMessage.conversation_id == conversation_id,
+            ChatMessage.status != STAGING,
+        )
+    )
+    if target is None:
+        raise HTTPException(status_code=404, detail="消息不存在")
+    if target.role != "assistant" or not target.variant_group_id:
+        raise HTTPException(status_code=400, detail="该消息没有可切换的历史版本")
+
+    group_rows = (await db.scalars(
+        select(ChatMessage)
+        .where(
+            ChatMessage.conversation_id == conversation_id,
+            ChatMessage.variant_group_id == target.variant_group_id,
+            ChatMessage.status != STAGING,
+        )
+        .order_by(ChatMessage.variant_index.asc(), ChatMessage.id.asc())
+    )).all()
+    if not any(row.role == "assistant" and row.id == target.id for row in group_rows):
+        raise HTTPException(status_code=404, detail="消息不存在")
+
+    matching_user_exists = any(
+        row.role == "user" and row.variant_index == target.variant_index
+        for row in group_rows
+    )
+    for row in group_rows:
+        if row.role == "assistant":
+            row.is_active_variant = row.id == target.id
+        elif row.role == "user" and matching_user_exists:
+            row.is_active_variant = row.variant_index == target.variant_index
+
+    min_group_id = min(row.id for row in group_rows)
+    summary = await db.scalar(
+        select(ConversationSummary).where(
+            ConversationSummary.user_id == current_user.id,
+            ConversationSummary.conversation_id == conversation_id,
+        )
+    )
+    if summary is not None and (summary.covers_until_message_id or 0) >= min_group_id:
+        summary.compaction_summary = None
+        summary.covers_until_message_id = None
+
+    await db.flush()
+    return {
+        "ok": True,
+        "active_message_id": target.id,
+        "variant_group_id": target.variant_group_id,
+        "variant_index": int(target.variant_index or 1),
+    }
 
 
 @router.put("/{conversation_id}")
@@ -798,7 +958,11 @@ async def fork_conversation(
     )
     msg_result = await db.execute(
         select(ChatMessage)
-        .where(ChatMessage.conversation_id == conversation_id, ChatMessage.status != STAGING)
+        .where(
+            ChatMessage.conversation_id == conversation_id,
+            ChatMessage.status != STAGING,
+            ChatMessage.is_active_variant.is_(True),
+        )
         .order_by(ChatMessage.id)
         .limit(fetch_limit)
     )
@@ -1026,8 +1190,11 @@ async def continue_chapter_endpoint(
         from app.services.session_settlement_service import settle_conversation_session
 
         last_id = await db.scalar(select(func.max(ChatMessage.id)).where(
-            ChatMessage.conversation_id == conversation_id, ChatMessage.status.in_(('completed', 'interrupted')),
-            func.trim(ChatMessage.content) != '', teaching_message(),
+            ChatMessage.conversation_id == conversation_id,
+            ChatMessage.status.in_(('completed', 'interrupted')),
+            ChatMessage.is_active_variant.is_(True),
+            func.trim(ChatMessage.content) != '',
+            teaching_message(),
         ))
         revision = (await read_session_state(db, uid, conversation_id))['revision']
         factory = async_sessionmaker(db.bind, expire_on_commit=False)

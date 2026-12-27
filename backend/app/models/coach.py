@@ -93,6 +93,7 @@ class CoachPreference(Base):
     silent_reflection_enabled = Column(Boolean, nullable=False, default=True, server_default=true())
     memory_compaction_mode = Column(String(20), nullable=False, default="semi_auto", server_default="semi_auto")
     cross_domain_transfer_enabled = Column(Boolean, nullable=False, default=True, server_default=true())
+    auto_file_materials = Column(Boolean, nullable=False, default=True, server_default=true())
     last_awakened_at = Column(DateTime, nullable=True)
     proactivity_level = Column(String(10), nullable=False, default="quiet", server_default="quiet")
     ai_judgement_enabled = Column(Boolean, nullable=False, default=True, server_default=true())

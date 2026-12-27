@@ -103,7 +103,10 @@ async def test_user_confirm_creates_review_cards_using_existing_scheduler(fixtur
 def test_all_draft_tool_schemas_are_closed_and_require_confirmation():
     assert set(COACH_DRAFT_TOOLS) == {
         'create_note', 'create_goal_tasks', 'add_daily_plan_items',
-        'create_review_cards', 'add_wrong_question', 'propose_study_plan'}
+        'create_review_cards', 'add_wrong_question', 'propose_study_plan',
+        'import_material', 'add_concept_links', 'complete_task', 'create_learning_roadmap',
+        'manage_memories', 'update_learner_dna', 'update_note', 'organize_materials',
+        'update_review_card', 'update_wrong_question', 'update_task'}
     for spec in COACH_DRAFT_TOOLS.values():
         assert spec.kind == 'write_draft' and spec.requires_confirmation
         assert spec.arguments.model_json_schema().get('additionalProperties') is False

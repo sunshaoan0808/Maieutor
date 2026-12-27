@@ -1,9 +1,9 @@
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { MemoryRouter } from 'react-router-dom'
-import { afterEach, beforeEach, expect, it } from 'vitest'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '../../ui'
-import { CoachTurn } from './Turns'
+import { CoachTurn, UserTurn } from './Turns'
 import type { TurnContext } from './useChatController'
 
 let root: Root
@@ -251,4 +251,180 @@ it('renders interleaved agent steps and prose without horizontal segmentDivider 
   expect(host.textContent).toContain('先查看目录结构。')
   expect(host.textContent).toContain('继续往下翻。')
   expect(host.querySelector('[class*="segmentDivider"]')).toBeNull()
+})
+
+it('resends an unchanged user message when submitted from inline edit mode (acts as retry)', async () => {
+  const onEdit = vi.fn()
+  await act(async () => {
+    root.render(
+      <MemoryRouter>
+        <TooltipProvider>
+          <UserTurn message={{ role: 'user', content: '帮我重新画一下整本书的思维导图' }} onEdit={onEdit} />
+        </TooltipProvider>
+      </MemoryRouter>,
+    )
+  })
+
+  const editBtn = host.querySelector<HTMLButtonElement>('button[aria-label="编辑并从这里重新提问"]')!
+  expect(editBtn).toBeTruthy()
+  await act(async () => { editBtn.click() })
+
+  const submitBtn = Array.from(host.querySelectorAll('button')).find(b => b.textContent?.includes('从这里重新提问'))!
+  expect(submitBtn).toBeTruthy()
+  expect(submitBtn.disabled).toBe(false)
+  await act(async () => { submitBtn.click() })
+
+  expect(onEdit).toHaveBeenCalledTimes(1)
+  expect(onEdit).toHaveBeenCalledWith('帮我重新画一下整本书的思维导图')
+})
+
+it('keeps unified Antigravity work tray collapsed by default even while working (with live status on header), ignores whitespace text splits, and expands only on manual click', async () => {
+  const workingCtx: TurnContext = {
+    memories: [],
+    notes: [],
+    web: [],
+    materials: [],
+    drafts: [],
+    startedAt: Date.now() - 8000,
+    actionProgress: '正在生成「生成交互思维导图」（已生成 2.4 KB）…',
+    process: [
+      { call_id: 'c1', tool: 'read_material', label: '读资料原文', status: 'ok', summary: '资料内容：第1章', duration_ms: 120 },
+      { call_id: 'c2', tool: 'read_material', label: '读资料原文', status: 'error', summary: '未找到该编号的资料或章节（可能已删除或编号不存在）。', duration_ms: 1 },
+    ],
+    timeline: [
+      { type: 'text', id: 'ws-0', text: ' ' },
+      { type: 'thinking', id: 'th-1', text: '先检查前言目录划分。', status: 'done' },
+      { type: 'text', id: 'ws-1', text: '\n\n ' },
+      {
+        type: 'tools',
+        id: 'tl-1',
+        steps: [
+          { call_id: 'c1', tool: 'read_material', label: '读资料原文', status: 'ok', summary: '资料内容：第1章', duration_ms: 120 },
+          { call_id: 'c2', tool: 'read_material', label: '读资料原文', status: 'error', summary: '未找到该编号的资料或章节（可能已删除或编号不存在）。', duration_ms: 1 },
+        ],
+      },
+      { type: 'thinking', id: 'th-2', text: '已经拿到十章目录，接下来组织交互思维导图结构。', status: 'running' },
+    ],
+  }
+
+  await act(async () => {
+    root.render(
+      <MemoryRouter>
+        <TooltipProvider>
+          <CoachTurn content="" streaming context={workingCtx} />
+        </TooltipProvider>
+      </MemoryRouter>,
+    )
+  })
+
+  const toggleBefore = host.querySelector<HTMLButtonElement>('section[aria-label="思考与工具执行过程"] button[aria-expanded]')!
+  expect(toggleBefore).toBeTruthy()
+  // Default collapsed unless user explicitly clicks
+  expect(toggleBefore.getAttribute('aria-expanded')).toBe('false')
+  // Live progress is still surfaced cleanly on the compact single-line header
+  expect(toggleBefore.textContent).toContain('正在生成「生成交互思维导图」（已生成 2.4 KB）…')
+
+  // Completed turn with partial miss (1/2) does not alarmingly claim "执行失败"
+  const answeredCtx: TurnContext = {
+    ...workingCtx,
+    actionProgress: undefined,
+    elapsedMs: 12000,
+    timeline: [
+      ...workingCtx.timeline!.slice(0, 4),
+      { type: 'thinking', id: 'th-2', text: '已经拿到十章目录，接下来组织交互思维导图结构。', status: 'done' },
+      { type: 'text', id: 'tx-final', text: '这是最终整理好的全书知识导图说明。' },
+    ],
+  }
+
+  await act(async () => {
+    root.render(
+      <MemoryRouter>
+        <TooltipProvider>
+          <CoachTurn content="这是最终整理好的全书知识导图说明。" status="completed" context={answeredCtx} />
+        </TooltipProvider>
+      </MemoryRouter>,
+    )
+  })
+
+  const toggleAfter = host.querySelector<HTMLButtonElement>('section[aria-label="思考与工具执行过程"] button[aria-expanded]')!
+  expect(toggleAfter.getAttribute('aria-expanded')).toBe('false')
+  expect(toggleAfter.textContent).toContain('已工作 12s')
+  expect(toggleAfter.textContent).toContain('Agent 执行记录')
+  expect(toggleAfter.textContent).not.toContain('执行失败')
+  expect(host.textContent).toContain('这是最终整理好的全书知识导图说明。')
+
+  // User clicks header -> expands smoothly to inspect full thinking + tool details
+  await act(async () => { toggleAfter.click() })
+  expect(toggleAfter.getAttribute('aria-expanded')).toBe('true')
+  expect(host.textContent).toContain('已经拿到十章目录，接下来组织交互思维导图结构。')
+})
+
+it('renders inline retry variant pager beside regenerate and switches between 2/2 and 1/2', async () => {
+  const v1 = { id: 101, variant_index: 1, is_active: false, content: '第一版回答', status: 'completed' as const }
+  const v2 = { id: 102, variant_index: 2, is_active: true, content: '第二版回答', status: 'completed' as const }
+  const onSelectVariant = vi.fn()
+  const onRegenerate = vi.fn()
+
+  await act(async () => {
+    root.render(
+      <MemoryRouter>
+        <TooltipProvider>
+          <CoachTurn
+            messageId={v2.id}
+            content={v2.content}
+            status="completed"
+            variants={[v1, v2]}
+            variantIndex={v2.variant_index}
+            onRegenerate={onRegenerate}
+            onSelectVariant={onSelectVariant}
+          />
+        </TooltipProvider>
+      </MemoryRouter>,
+    )
+  })
+
+  const pager = host.querySelector<HTMLElement>('[role="group"][aria-label="切换回答版本"]')!
+  expect(pager).toBeTruthy()
+  expect(pager.textContent).toContain('2 / 2')
+
+  const prevBtn = host.querySelector<HTMLButtonElement>('button[aria-label="查看上一版回答"]')!
+  const nextBtn = host.querySelector<HTMLButtonElement>('button[aria-label="查看下一版回答"]')!
+  expect(prevBtn).toBeTruthy()
+  expect(nextBtn).toBeTruthy()
+  expect(prevBtn.disabled).toBe(false)
+  expect(nextBtn.disabled).toBe(true)
+
+  await act(async () => { prevBtn.click() })
+  expect(onSelectVariant).toHaveBeenCalledTimes(1)
+  expect(onSelectVariant).toHaveBeenCalledWith(v1.id)
+
+  // Re-render on 1 / 2
+  onSelectVariant.mockClear()
+  await act(async () => {
+    root.render(
+      <MemoryRouter>
+        <TooltipProvider>
+          <CoachTurn
+            messageId={v1.id}
+            content={v1.content}
+            status="completed"
+            variants={[{ ...v1, is_active: true }, { ...v2, is_active: false }]}
+            variantIndex={v1.variant_index}
+            onRegenerate={onRegenerate}
+            onSelectVariant={onSelectVariant}
+          />
+        </TooltipProvider>
+      </MemoryRouter>,
+    )
+  })
+
+  expect(host.querySelector<HTMLElement>('[role="group"][aria-label="切换回答版本"]')!.textContent).toContain('1 / 2')
+  const prevBtn1 = host.querySelector<HTMLButtonElement>('button[aria-label="查看上一版回答"]')!
+  const nextBtn1 = host.querySelector<HTMLButtonElement>('button[aria-label="查看下一版回答"]')!
+  expect(prevBtn1.disabled).toBe(true)
+  expect(nextBtn1.disabled).toBe(false)
+
+  await act(async () => { nextBtn1.click() })
+  expect(onSelectVariant).toHaveBeenCalledTimes(1)
+  expect(onSelectVariant).toHaveBeenCalledWith(v2.id)
 })

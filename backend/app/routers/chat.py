@@ -546,7 +546,8 @@ async def _resolve_materials_and_build_prompt(
             thread_material_id = conv.material_id
             if conv.material_id or conv.chapter_id or await db.scalar(select(ChatMessageModel.id).where(
                     ChatMessageModel.conversation_id == conversation_id,
-                    ChatMessageModel.role == "assistant", ChatMessageModel.status == "completed").limit(1)):
+                    ChatMessageModel.role == "assistant", ChatMessageModel.status == "completed",
+                    ChatMessageModel.is_active_variant.is_(True)).limit(1)):
                 thread_id = conversation_id
         if conv and conv.project_id:
             project_id = conv.project_id

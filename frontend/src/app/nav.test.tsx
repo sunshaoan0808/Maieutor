@@ -24,6 +24,7 @@ it.each([
   ['/profile', '洞察', '学习报告'],
   ['/mastery', '洞察', '知识星图'],
   ['/graph', '洞察', '知识星图'],
+  ['/dna', '洞察', '学习 DNA'],
   ['/memory', '洞察', '长期记忆'],
 ])('keeps every legacy deep link %s working as %s › %s', (path, hub, tab) => {
   const entry = findActiveEntry(path)
@@ -41,7 +42,7 @@ it.each([['/today', '今天'], ['/agent', '今天'], ['/', '学习'], ['/convers
 it('keeps every page reachable from the command palette with unique paths', () => {
   const paths = PAGE_DESTINATIONS.map(d => d.path)
   for (const path of ['/today', '/', '/review', '/wrong-questions', '/anki', '/materials', '/notes', '/plans', '/goals',
-    '/pomodoro', '/roadmap', '/eda', '/graph', '/memory']) {
+    '/pomodoro', '/roadmap', '/eda', '/graph', '/dna', '/memory']) {
     expect(paths).toContain(path)
   }
   expect(new Set(paths).size).toBe(paths.length)

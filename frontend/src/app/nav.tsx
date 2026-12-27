@@ -7,6 +7,7 @@ import {
   ChartNoAxesColumn,
   CircleX,
   Compass,
+  Dna,
   FileText,
   Layers,
   Library,
@@ -26,7 +27,7 @@ import {
  *   复习  到期复习 · 错题本 · 记忆卡
  *   资料  资料库 · 笔记
  *   计划  学习计划 · 目标
- *   洞察  学习报告 · 掌握度 · 知识图谱 · 长期记忆
+ *   洞察  学习报告 · 知识星图 · 学习 DNA · 长期记忆
  * Each hub is a set of tabs over the existing pages, so every route the
  * backend deep-links to (/review, /goals, /pomodoro …) keeps working as is.
  */
@@ -96,6 +97,7 @@ export const HUB_NAV: NavEntry[] = [
     tabs: [
       { path: '/eda', get label() { return tr('学习报告') }, icon: <ChartNoAxesColumn />, match: ['/profile'], keywords: 'report 报告 画像' },
       { path: '/graph', get label() { return tr('知识星图') }, icon: <Waypoints />, match: ['/mastery', '/knowledge-lab'], keywords: 'graph mastery 图谱 掌握 关系 概念' },
+      { path: '/dna', get label() { return tr('学习 DNA') }, icon: <Dna />, keywords: 'dna 画像 认知 风格 盲区 思维' },
       { path: '/memory', get label() { return tr('长期记忆') }, icon: <Brain />, badgeKey: 'memoryPending', keywords: 'memory 记忆 确认' },
     ],
   },

@@ -177,7 +177,9 @@ class GeminiCodec:
                 # Keep exact boundaries, including thought-only and empty signed
                 # parts, out of visible text, tool arguments and receipt logs.
                 events.append(NormalizedEvent('Opaque', {'raw': part.model_dump(exclude_none=True, mode='json')}))
-                if part.text and not part.thought:
+                if part.text and part.thought:
+                    events.append(NormalizedEvent('ThinkingDelta', {'text': part.text}))
+                elif part.text:
                     events.append(NormalizedEvent('TextDelta', {'text': part.text}))
                 call = part.function_call
                 if call is not None:

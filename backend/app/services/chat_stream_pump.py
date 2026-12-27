@@ -23,7 +23,7 @@ class TurnTimelineRecorder:
             return
         if self.items and self.items[-1].get("type") == "text":
             self.items[-1]["text"] += piece
-        else:
+        elif piece.strip():
             self.items.append({"type": "text", "text": piece})
 
     def record_thinking(self, piece: str) -> None:

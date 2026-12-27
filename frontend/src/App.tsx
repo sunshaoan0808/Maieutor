@@ -39,6 +39,7 @@ const WrongQuestionsPage = lazy(() => import('./features/wrong/WrongQuestionsPag
 const MaterialsPage = lazy(() => import('./features/materials/MaterialsPage').then(m => ({ default: m.MaterialsPage })))
 const CardsPage = lazy(() => import('./features/cards/CardsPage').then(m => ({ default: m.CardsPage })))
 const MemoryPage = lazy(() => import('./features/memory/MemoryPage').then(m => ({ default: m.MemoryPage })))
+const LearnerDnaPage = lazy(() => import('./features/dna/LearnerDnaPage').then(m => ({ default: m.LearnerDnaPage })))
 const PlansPage = lazy(() => import('./features/plans/PlansPage').then(m => ({ default: m.PlansPage })))
 const MasteryPage = lazy(() => import('./features/mastery/MasteryPage').then(m => ({ default: m.MasteryPage })))
 const GraphPage = lazy(() => import('./features/graph/GraphPage').then(m => ({ default: m.GraphPage })))
@@ -211,6 +212,7 @@ function App() {
                 <Route path="/goals" element={<GoalsPage />} />
                 <Route path="/notes" element={<NotesPage />} />
                 <Route path="/materials" element={<MaterialsPage />} />
+                <Route path="/dna" element={<LearnerDnaPage />} />
                 <Route path="/memory" element={<MemoryPage />} />
                 <Route path="/mastery" element={<MasteryRedirect />} />
                 <Route path="/graph" element={<GraphPage />} />

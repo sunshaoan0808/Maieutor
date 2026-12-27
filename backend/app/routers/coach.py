@@ -244,6 +244,7 @@ class CoachPreferencePatch(BaseModel):
     silent_reflection_enabled: bool | None = None
     memory_compaction_mode: Literal["semi_auto", "manual", "off"] | None = None
     cross_domain_transfer_enabled: bool | None = None
+    auto_file_materials: bool | None = None
     proactivity_level: Literal["quiet", "medium", "active"] | None = None
     ai_judgement_enabled: bool | None = None
     sleep_consolidation_enabled: bool | None = None

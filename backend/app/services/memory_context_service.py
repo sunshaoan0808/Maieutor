@@ -104,3 +104,51 @@ async def _select_memory_context(db, user_id, request, *, limit=10, memory_ids=N
         rows.sort(key=lambda row: (memory_to_context(row, request)["score"] * freshness_weight(row, request.now),
                                   bool(row.is_locked), row.id), reverse=True)
     return [memory_to_context(row, request) for row in rows[:cap]]
+
+
+async def get_top_conversational_conflict_hint(
+    db,
+    user_id: int,
+    query: str,
+    *,
+    now=None,
+) -> dict | None:
+    """Return at most 1 topic-relevant unresolved red-tier conflict so Coach can clarify naturally in chat."""
+    request = ContextRequest.from_query(query or "", now=now)
+    staged_hits = await select_memory_candidates(db, user_id, request, limit=3)
+    if not staged_hits:
+        return None
+    top = staged_hits[0]
+    staged_id = top.get("id")
+    if staged_id is None:
+        return None
+    staged_row = await db.get(UserMemory, int(staged_id))
+    if staged_row is None or staged_row.user_id != int(user_id):
+        return None
+    active_row = await db.scalar(
+        select(UserMemory)
+        .where(
+            UserMemory.user_id == int(user_id),
+            UserMemory.memory_key == staged_row.memory_key,
+            UserMemory.status == "active",
+            UserMemory.review_status == "confirmed",
+            UserMemory.id != staged_row.id,
+        )
+        .order_by(UserMemory.is_locked.desc(), UserMemory.id.desc())
+        .limit(1)
+    )
+    if active_row is None:
+        return None
+    return {
+        "staged_memory_id": int(staged_row.id),
+        "memory_key": staged_row.memory_key,
+        "staged_value": staged_row.memory_value,
+        "active_memory_id": int(active_row.id),
+        "active_value": active_row.memory_value,
+        "active_is_locked": bool(active_row.is_locked),
+        "hint": (
+            f"检测到与当前话题相关的记忆矛盾（旧：#{active_row.id}「{active_row.memory_value[:80]}」"
+            f" vs 新：#{staged_row.id}「{staged_row.memory_value[:80]}」），"
+            "可在回复末尾用一句话顺口向用户核实，确认后用 manage_memories(op='resolve_conflict') 直接化解。"
+        ),
+    }

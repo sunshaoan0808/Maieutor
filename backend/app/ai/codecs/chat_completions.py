@@ -56,6 +56,10 @@ class ChatCompletionsCodec:
                 events.append(NormalizedEvent('TextDelta', {'text': delta['content']}))
             if delta.get('reasoning_content') is not None:
                 events.append(NormalizedEvent('Opaque', {'raw': {'reasoning_content': delta['reasoning_content']}}))
+            else:
+                alt_reasoning = delta.get('reasoning') or delta.get('reasoning_text')
+                if isinstance(alt_reasoning, str) and alt_reasoning:
+                    events.append(NormalizedEvent('ThinkingDelta', {'text': alt_reasoning}))
             for call in delta.get('tool_calls') or []:
                 index = call.get('index', 0)
                 if 'id' in call or (call.get('function') or {}).get('name'):

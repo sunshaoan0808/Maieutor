@@ -1,7 +1,7 @@
 """AI 对话相关模型：项目、对话、消息"""
 from sqlalchemy import Column, Integer, String, Text, Boolean, DateTime, ForeignKey, Index, UniqueConstraint
 from sqlalchemy.orm import relationship
-from sqlalchemy.sql import func
+from sqlalchemy.sql import func, true
 from app.database import Base
 
 
@@ -84,10 +84,14 @@ class ChatMessage(Base):
     __table_args__ = (
         Index("uq_chat_message_turn_role", "conversation_id", "turn_id", "role", unique=True),
         Index("uq_chat_message_conversation_identity", "conversation_id", "id", unique=True),
+        Index("ix_chat_messages_conv_variant_group", "conversation_id", "variant_group_id"),
     )
 
     turn_id = Column(String(36), nullable=True)
     status = Column(String(20), nullable=False, default="completed", server_default="completed")
+    variant_group_id = Column(String(36), nullable=True)
+    variant_index = Column(Integer, nullable=False, default=1, server_default="1")
+    is_active_variant = Column(Boolean, nullable=False, default=True, server_default=true())
 
     id = Column(Integer, primary_key=True, autoincrement=True)
     conversation_id = Column(Integer, ForeignKey("chat_conversations.id", ondelete="CASCADE"), nullable=False, index=True)

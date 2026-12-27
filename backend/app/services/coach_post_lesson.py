@@ -84,6 +84,7 @@ async def sources(db, conv, lower):
     ).where(
         ChatMessage.conversation_id == conv.id, ChatMessage.id > lower, teaching_message(),
         ChatMessage.role.in_(("user", "assistant")), ChatMessage.status.in_(("completed", "interrupted")),
+        ChatMessage.is_active_variant.is_(True),
     ).order_by(ChatMessage.id))).all()
     messages = [SimpleNamespace(**r._mapping) for r in rows if r.content.strip()]
     ids = {row.id for row in messages}

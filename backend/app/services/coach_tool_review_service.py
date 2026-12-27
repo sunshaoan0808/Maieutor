@@ -70,6 +70,7 @@ DEFAULT_SKILL_ORDER: tuple[str, ...] = (
     "deepread",
     "quiz",
     "roadmap",
+    "self_audit",
 )
 
 

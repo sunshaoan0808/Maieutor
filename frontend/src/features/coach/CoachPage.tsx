@@ -5,8 +5,8 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { qk } from '../../app/queryClient'
 import { ConnectAIPanel } from '../onboarding/ConnectAIPanel'
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom'
-import { ArrowDown, BookOpen, Brain, Compass, Layers, Lightbulb, MessagesSquare, MoveHorizontal, X } from 'lucide-react'
-import { BrandMark, Button, Dialog, Field, Input, Notice, Popover, Skeleton, Textarea, prefersReducedMotion, toast, useSoftReveal } from '../../ui'
+import { ArrowDown, BookOpen, Brain, Compass, Layers, Lightbulb, MessagesSquare, X } from 'lucide-react'
+import { BrandMark, Button, Dialog, Field, Input, Notice, Skeleton, Textarea, prefersReducedMotion, toast, useSoftReveal } from '../../ui'
 import { SPRINGS, getSpringTokens } from '../../design/springs'
 import { parseConversationRouteId, getConversationPath } from '../../services/conversationRoute'
 import { consumePendingCoachImages } from '../../services/chatSession'
@@ -139,6 +139,7 @@ export function CoachPage() {
     return Number.isFinite(saved) && saved >= CHAT_WIDTH_MIN && saved <= CHAT_WIDTH_MAX ? Math.round(saved) : CHAT_WIDTH_DEFAULT
   })
   const [resizingChatWidthPx, setResizingChatWidthPx] = useState<number | null>(null)
+  const [resizingChatSide, setResizingChatSide] = useState<'left' | 'right' | null>(null)
   const threadRef = useRef<HTMLElement | null>(null)
   const launchSideThread = async (term: string, sourceExcerpt?: string, materialId?: number | null, turnIndex?: number) => {
     const cleanTerm = term.trim().slice(0, 120)
@@ -269,6 +270,22 @@ export function CoachPage() {
     }
   }, [])
 
+  const nudgeChatWidth = useCallback((deltaPx: number) => {
+    const container = rootRef.current
+    const threadWidth = threadRef.current?.getBoundingClientRect().width || container?.getBoundingClientRect().width || 0
+    const maxAllowed = threadWidth > 0
+      ? Math.min(CHAT_WIDTH_MAX, Math.max(CHAT_WIDTH_MIN, Math.floor(threadWidth - 40)))
+      : CHAT_WIDTH_MAX
+    setChatWidthPx(prev => {
+      const next = Math.max(CHAT_WIDTH_MIN, Math.min(maxAllowed, Math.round(prev + deltaPx)))
+      if (container) {
+        container.style.setProperty('--mx-chat-width', `${next}px`)
+        container.style.setProperty('--mx-chat-composer-width', `${Math.max(500, next - 32)}px`)
+      }
+      return next
+    })
+  }, [])
+
   const startResizeChatWidth = useCallback((side: 'left' | 'right', startX: number) => {
     const container = rootRef.current
     if (!container) return
@@ -282,7 +299,8 @@ export function CoachPage() {
 
     container.dataset.resizing = 'true'
     const prevCursor = document.body.style.cursor
-    document.body.style.cursor = 'ew-resize'
+    document.body.style.cursor = 'col-resize'
+    setResizingChatSide(side)
     setResizingChatWidthPx(Math.round(startWidth))
 
     const applyWidth = () => {
@@ -318,6 +336,7 @@ export function CoachPage() {
       const committed = Math.round(latestWidth)
       container.style.setProperty('--mx-chat-width', `${committed}px`)
       container.style.setProperty('--mx-chat-composer-width', `${Math.max(500, committed - 32)}px`)
+      setResizingChatSide(null)
       setResizingChatWidthPx(null)
       setChatWidthPx(committed)
     }
@@ -640,70 +659,7 @@ export function CoachPage() {
   usePageChrome({
     title: threadTitle ?? activeProject?.name ?? '教练对话',
     bare: true,
-    titleActions: (
-      <div className={s.titleActionsRow}>
-        <CoachPersonaName />
-        <Popover
-          align="start"
-          trigger={
-            <button
-              type="button"
-              className={s.chatWidthBtn}
-              data-custom={chatWidthPx !== CHAT_WIDTH_DEFAULT || undefined}
-              aria-label={tr('调整聊天框宽度')}
-              title={tr('调整聊天框宽度')}
-            >
-              <MoveHorizontal size={14} aria-hidden />
-            </button>
-          }
-        >
-          <div className={s.chatWidthPop}>
-            <div className={s.chatWidthHead}>
-              <span>{tr('聊天区宽度')}</span>
-              <span className={s.chatWidthMeta}>
-                <span>{chatWidthPx} px</span>
-                {chatWidthPx !== CHAT_WIDTH_DEFAULT && (
-                  <button type="button" className={s.chatWidthReset} onClick={resetChatWidth}>
-                    {tr('重置')}
-                  </button>
-                )}
-              </span>
-            </div>
-            <div className={s.chatWidthPresets} role="group" aria-label={tr('宽度预设')}>
-              {[
-                { label: tr('紧凑'), px: 640 },
-                { label: tr('标准'), px: 768 },
-                { label: tr('宽屏'), px: 960 },
-                { label: tr('超宽'), px: 1160 },
-              ].map(preset => (
-                <button
-                  key={preset.px}
-                  type="button"
-                  className={s.chatWidthPreset}
-                  data-active={Math.abs(chatWidthPx - preset.px) <= 16 || undefined}
-                  onClick={() => setChatWidthPx(preset.px)}
-                >
-                  {preset.label}
-                </button>
-              ))}
-            </div>
-            <input
-              type="range"
-              className={s.chatWidthSlider}
-              aria-label={tr('自定义聊天框宽度像素')}
-              min={CHAT_WIDTH_MIN}
-              max={CHAT_WIDTH_MAX}
-              step={8}
-              value={chatWidthPx}
-              onChange={e => setChatWidthPx(Number(e.target.value))}
-            />
-            <p className={s.chatWidthHint}>
-              {tr('也可直接拖拽输入框左右边缘缩放，双击边缘恢复默认。')}
-            </p>
-          </div>
-        </Popover>
-      </div>
-    ),
+    titleActions: <CoachPersonaName />,
     railAction: {
       id: 'source-reader',
       label: readerOpen ? tr('收起原文') : tr('对照原文'),
@@ -964,9 +920,6 @@ export function CoachPage() {
     context: context ? { label: context, onRemove: () => setContext(null) } : null,
     showFooterHint: empty,
     onDraftChange: setDraftHasText,
-    onStartResizeWidth: startResizeChatWidth,
-    onResetWidth: resetChatWidth,
-    resizingWidthPx: resizingChatWidthPx,
     onImportRoadmap: (text: string) => navigate('/roadmap', { state: { roadmapOutline: text } }),
     onSubmit: async (v: ComposerSubmit) => {
       const openingProbe =
@@ -1013,6 +966,84 @@ export function CoachPage() {
       <CoachDependencyNotice userId={user?.id} />
 
       <section ref={threadRef} className={s.thread} data-empty={empty || undefined} aria-label="对话">
+        <div
+          className={s.chatResizeBounds}
+          data-resizing={resizingChatWidthPx !== null ? 'true' : undefined}
+        >
+          {(['left', 'right'] as const).map(side => {
+            const isThisActive = resizingChatSide === side
+            const isPeerActive = resizingChatSide !== null && resizingChatSide !== side
+            return (
+              <button
+                key={side}
+                type="button"
+                role="separator"
+                aria-orientation="vertical"
+                aria-valuemin={CHAT_WIDTH_MIN}
+                aria-valuemax={CHAT_WIDTH_MAX}
+                aria-valuenow={resizingChatWidthPx ?? chatWidthPx}
+                aria-label={tr('拖拽边缘调整聊天区宽度，双击恢复默认')}
+                title={tr('拖拽调整聊天区宽度 · 双击恢复默认')}
+                className={s.chatResizeRail}
+                data-chat-resize-rail={side}
+                data-side={side}
+                data-active={isThisActive ? 'true' : undefined}
+                data-peer-active={isPeerActive ? 'true' : undefined}
+                onPointerMove={e => {
+                  if (resizingChatWidthPx !== null) return
+                  const rect = e.currentTarget.getBoundingClientRect()
+                  if (rect.height <= 0) return
+                  const minY = Math.min(72, rect.height * 0.2)
+                  const maxY = Math.max(minY, rect.height - 96)
+                  const clamped = Math.max(minY, Math.min(maxY, e.clientY - rect.top))
+                  e.currentTarget.style.setProperty('--handle-y', `${Math.round(clamped)}px`)
+                }}
+                onPointerDown={e => {
+                  if (e.button !== 0) return
+                  e.preventDefault()
+                  const rect = e.currentTarget.getBoundingClientRect()
+                  if (rect.height > 0) {
+                    const minY = Math.min(72, rect.height * 0.2)
+                    const maxY = Math.max(minY, rect.height - 96)
+                    const clamped = Math.max(minY, Math.min(maxY, e.clientY - rect.top))
+                    e.currentTarget.style.setProperty('--handle-y', `${Math.round(clamped)}px`)
+                  }
+                  startResizeChatWidth(side, e.clientX)
+                }}
+                onDoubleClick={() => resetChatWidth()}
+                onKeyDown={e => {
+                  if (e.key === 'ArrowLeft') {
+                    e.preventDefault()
+                    nudgeChatWidth(side === 'left' ? 32 : -32)
+                  } else if (e.key === 'ArrowRight') {
+                    e.preventDefault()
+                    nudgeChatWidth(side === 'right' ? 32 : -32)
+                  } else if (e.key === 'Home') {
+                    e.preventDefault()
+                    resetChatWidth()
+                  }
+                }}
+              >
+                <span className={s.chatResizeLine} aria-hidden />
+                <span className={s.chatResizePill} aria-hidden>
+                  <i />
+                  <i />
+                  <i />
+                </span>
+                {isThisActive && resizingChatWidthPx !== null && (
+                  <span
+                    className={s.chatWidthLiveBadge}
+                    data-side={side}
+                    role="status"
+                    aria-live="polite"
+                  >
+                    {resizingChatWidthPx} px
+                  </span>
+                )}
+              </button>
+            )
+          })}
+        </div>
         <div
           ref={scrollRef}
           className={s.scroller}
@@ -1185,6 +1216,7 @@ export function CoachPage() {
                           process: m.process || (isLatest ? chat.turn.process : []),
                           timeline: m.timeline ?? (isLatest ? chat.turn.timeline : undefined),
                           execution: m.execution ?? (isLatest ? chat.turn.execution : undefined),
+                          elapsedMs: m.elapsed_ms ?? (isLatest ? chat.turn.elapsedMs : undefined),
                           drafts: m.drafts || (isLatest ? chat.turn.drafts : []),
                           stopReason: m.stop_reason ?? (isLatest ? chat.turn.stopReason : undefined),
                         }
@@ -1195,6 +1227,9 @@ export function CoachPage() {
                       excludeStudySession: detached,
                       materialIds: readerOpen && readerMaterialId ? [readerMaterialId] : undefined,
                     })}
+                    variants={m.variants}
+                    variantIndex={m.variant_index}
+                    onSelectVariant={chat.busy ? undefined : (targetId) => void chat.selectVariant(i, targetId)}
                     onBranch={chat.busy ? undefined : () => void chat.branchAt(i)}
                     onQuote={() => beginQuote(m.content, chat.messages.slice(0, i).reverse().find(turn => turn.role === 'user')?.content)}
                     onSideAsk={(term, excerpt) => void launchSideThread(term, excerpt, null, i)}

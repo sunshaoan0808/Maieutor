@@ -53,6 +53,151 @@ export function isUserFacingConflict(c: Pick<MemoryConflict, 'fact_key' | 'candi
   })
 }
 
+const NON_USER_COMPACTION_CATEGORIES = new Set([
+  'telemetry',
+  'system',
+  'derived_profile',
+  'internal',
+  'agent_feedback',
+  'coach_feedback',
+])
+
+const NON_USER_COMPACTION_PREFIXES = [
+  '__',
+  'telemetry',
+  'derived_',
+  'system:',
+  'coach:',
+  'runtime:',
+  'agent_feedback_',
+  'agent_learning_profile',
+]
+
+function looksLikeMachineJson(raw: string): boolean {
+  const s = (raw || '').trim()
+  if (!s || !s.includes('{')) return false
+  if (s.startsWith('{')) {
+    try {
+      const parsed: unknown = JSON.parse(s)
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return true
+    } catch {
+      if (/"(?:action_id|action_type|source_signal|reason_code|recorded_at|effectiveness|outcome)"\s*:/.test(s)) {
+        return true
+      }
+    }
+  }
+  return /;\s*\{|；\s*\{/.test(s) && /"(?:action_id|action_type|recorded_at)"\s*:/.test(s)
+}
+
+function formatFeedbackJsonObject(payload: Record<string, unknown>): string | null {
+  if (typeof payload.action_id !== 'string' && typeof payload.outcome !== 'string') return null
+  const actionNames: Record<string, string> = {
+    make_today_minimum_plan: '制定今日最小行动计划',
+    review_due: '复习提醒',
+    maintain_rhythm: '保持学习节奏',
+    weakness_drill: '薄弱点专项练习',
+  }
+  const outcomeNames: Record<string, string> = {
+    accepted: '已采纳',
+    completed: '已完成',
+    dismissed: '已拒绝',
+    rejected: '已拒绝',
+    later: '稍后处理',
+    snoozed: '稍后处理',
+    navigated: '已跳转查看',
+  }
+  const actionId = typeof payload.action_id === 'string' ? payload.action_id : ''
+  const action = tr(actionNames[actionId] ?? '学习建议')
+  const topic = typeof payload.topic === 'string' && payload.topic.trim()
+    ? payload.topic.trim()
+    : typeof payload.knowledge_point === 'string' ? payload.knowledge_point.trim() : ''
+  const outcomeRaw = typeof payload.outcome === 'string' ? payload.outcome : ''
+  const outcome = tr(outcomeNames[outcomeRaw] ?? '已记录反馈')
+  const notes = typeof payload.notes === 'string' ? payload.notes.trim() : ''
+  const reason = typeof payload.reason_label === 'string' && payload.reason_label.trim()
+    ? payload.reason_label.trim()
+    : typeof payload.reason === 'string' ? payload.reason.trim() : ''
+  const parts = [trf('对教练建议「{0}」的反馈：{1}', [action, outcome])]
+  if (topic) parts.push(trf('关联主题：{0}', [topic]))
+  if (reason) parts.push(trf('原因：{0}', [reason]))
+  if (notes) parts.push(trf('备注：{0}', [notes]))
+  const sep = getLocale() === 'en-US' ? '. ' : '。'
+  return `${parts.join(sep)}${getLocale() === 'en-US' ? '.' : '。'}`
+}
+
+/** Never show raw JSON telemetry blobs or English field names in compaction diffs or history. */
+export function readableCompactionValue(
+  raw: string,
+  meta?: { category?: string | null; memory_key?: string | null },
+): string {
+  const original = (raw || '').trim()
+  if (!original) return original
+  if (meta?.category === 'agent_feedback' && meta?.memory_key?.startsWith('agent_feedback_')) {
+    return readableMemoryValue({
+      category: meta.category,
+      memory_key: meta.memory_key,
+      memory_value: original,
+    })
+  }
+  if (!looksLikeMachineJson(original)) return raw
+  const segments = original.split(/[;；]\s*(?=\{)/).map(seg => seg.trim()).filter(Boolean)
+  const readable: string[] = []
+  for (const seg of segments) {
+    try {
+      const parsed: unknown = JSON.parse(seg)
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        const formatted = formatFeedbackJsonObject(parsed as Record<string, unknown>)
+        if (formatted) {
+          readable.push(formatted)
+          continue
+        }
+        const obj = parsed as Record<string, unknown>
+        const fallback = [obj.topic, obj.knowledge_point, obj.notes, obj.reason]
+          .filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
+          .map(v => v.trim())
+        if (fallback.length > 0) {
+          readable.push(fallback.join(' · '))
+          continue
+        }
+      }
+    } catch {
+      // Fall through to plain field extraction if truncated JSON.
+      const topicMatch = seg.match(/"(?:topic|knowledge_point)"\s*:\s*"([^"]+)"/)
+      const notesMatch = seg.match(/"notes"\s*:\s*"([^"]+)"/)
+      const extracted = [topicMatch?.[1], notesMatch?.[1]].filter(Boolean).join(' · ')
+      if (extracted) {
+        readable.push(extracted)
+        continue
+      }
+    }
+  }
+  if (readable.length > 0) {
+    return Array.from(new Set(readable)).join('；')
+  }
+  return tr('系统内部反馈记录')
+}
+
+export function isUserFacingCompactionProposal(p: {
+  proposed_category?: string | null
+  proposed_key?: string | null
+  proposed_value?: string | null
+  source_memories?: Array<{ category?: string | null; memory_key?: string | null; memory_value?: string | null }>
+}): boolean {
+  const isInternal = (cat?: string | null, key?: string | null, val?: string | null) => {
+    const c = (cat || '').trim().toLowerCase()
+    const k = (key || '').trim().toLowerCase()
+    if (NON_USER_COMPACTION_CATEGORIES.has(c)) return true
+    if (ACTIVITY_SUMMARIES.has(k) || NON_USER_COMPACTION_PREFIXES.some(pre => k.startsWith(pre))) return true
+    if (val && looksLikeMachineJson(val)) return true
+    return false
+  }
+  if (isInternal(p.proposed_category, p.proposed_key, p.proposed_value)) return false
+  for (const src of p.source_memories ?? []) {
+    if (isInternal(src.category, src.memory_key, src.memory_value)) return false
+  }
+  return true
+}
+
 /** The Agent retains structured feedback for routing, but the learner sees a readable record. */
 export function readableMemoryValue(m: Pick<MemoryItem, 'memory_key' | 'memory_value' | 'category'>): string {
   const original = m.memory_value
@@ -69,6 +214,7 @@ export function readableMemoryValue(m: Pick<MemoryItem, 'memory_key' | 'memory_v
     make_today_minimum_plan: '制定今日最小行动计划',
     review_due: '复习提醒',
     maintain_rhythm: '保持学习节奏',
+    weakness_drill: '薄弱点专项练习',
   }
   const outcomeNames: Record<string, string> = {
     accepted: '已采纳', completed: '已完成', dismissed: '已拒绝',
@@ -166,6 +312,9 @@ const SOURCE: Record<string, string> = {
   learning_event_aggregate: '学习记录汇总',
   learning_event: '学习活动记录',
   conversation: '对话',
+  conversation_digest: '对话摘要提炼',
+  auto_policy: '对话自动提取',
+  chat_turn: '对话',
   chatgpt_checkpoint: 'ChatGPT 学习摘要',
   chat: '对话',
   note: '笔记',
@@ -174,9 +323,15 @@ const SOURCE: Record<string, string> = {
   pomodoro: '专注记录',
   manual: '手动填写',
   memory_compaction: '记忆精简合并',
+  agent_memory: '教练记忆',
+  agent_memory_learning: '学习活动整理',
+  learner_dna_distill: '学习 DNA 提纯',
+  sleep_consolidation: '静默整理',
   agent_feedback: '你对建议的反馈',
   showcase_seed: '示例数据',
   demo_seed: '示例数据',
+  poc_seed: '示例数据',
+  qa_fixture: '示例数据',
 }
 
 export function sourceLabel(sourceType: string | null | undefined): string {

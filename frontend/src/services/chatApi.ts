@@ -150,7 +150,24 @@ export interface MemoryEvent {
 
 export interface ChatActionDraft {
   id: number
-  intent: 'create_note' | 'create_goal_tasks' | 'propose_study_plan' | 'add_daily_plan_items' | 'create_review_cards' | 'add_wrong_question'
+  intent:
+    | 'create_note'
+    | 'create_goal_tasks'
+    | 'propose_study_plan'
+    | 'add_daily_plan_items'
+    | 'create_review_cards'
+    | 'add_wrong_question'
+    | 'import_material'
+    | 'add_concept_links'
+    | 'complete_task'
+    | 'create_learning_roadmap'
+    | 'manage_memories'
+    | 'update_learner_dna'
+    | 'update_note'
+    | 'organize_materials'
+    | 'update_review_card'
+    | 'update_wrong_question'
+    | 'update_task'
   conversation_id: number
   message_id?: number
   tool_call_id: string
@@ -158,6 +175,34 @@ export interface ChatActionDraft {
   status: 'pending' | 'confirmed' | 'dismissed' | 'expired'
   result?: Record<string, unknown>
   created_at?: string
+}
+
+export interface AssistantMessageVariant {
+  id: number
+  variant_index: number
+  is_active?: boolean
+  content: string
+  status?: 'streaming' | 'interrupted' | 'completed'
+  turn_id?: string
+  ui_blocks?: unknown
+  process?: ToolProcessEntry[]
+  timeline?: TurnTimelineItem[]
+  consulted?: ConsultedSources
+  stop_reason?: string
+  memory_events?: MemoryEvent[]
+  drafts?: ChatActionDraft[]
+  roadmap_preview_path?: string
+  created_at?: string
+}
+
+export interface CoachStartedPomodoro {
+  id: number
+  task_name: string
+  duration: number
+  planned_duration?: number | null
+  task_id?: number | null
+  chapter_id?: number | null
+  started_at: string
 }
 
 export interface ConsultedSources {
@@ -181,12 +226,16 @@ export interface ChatMessage {
   process?: ToolProcessEntry[]
   timeline?: TurnTimelineItem[]
   execution?: import('../features/coach/executionRun').ExecutionRunState
+  elapsed_ms?: number
   stop_reason?: string
   status?: 'streaming' | 'interrupted' | 'completed' | 'needs_ai'
   failure?: string
   failure_provider?: string
   failure_model?: string
   turn_id?: string
+  variant_group_id?: string
+  variant_index?: number
+  variants?: AssistantMessageVariant[]
   role: 'user' | 'assistant'
   content: string
   image_data?: string[]
@@ -275,6 +324,7 @@ export interface SendMessageStreamCallbacks {
   onActionResult?: (result: { tool: string; status: string }) => void
   onSteerApplied?: (event: { message: string; round?: number }) => void
   onThinkingDelta?: (text: string) => void
+  onPomodoroStarted?: (pomodoro: CoachStartedPomodoro) => void
   onTitleUpdated?: (title: string, conversationId?: number) => void
 }
 
@@ -344,6 +394,7 @@ export async function sendMessageStream({
     onActionResult,
     onSteerApplied,
     onThinkingDelta,
+    onPomodoroStarted,
     onTitleUpdated,
   } = callbacks
   const session = captureApiSession()
@@ -543,6 +594,10 @@ export async function sendMessageStream({
         }
         if (parsed.type === 'thinking_delta' && typeof parsed.text === 'string') {
           if (parsed.text) onThinkingDelta?.(parsed.text)
+          return null
+        }
+        if (parsed.type === 'pomodoro_started' && parsed.pomodoro && typeof parsed.pomodoro === 'object') {
+          onPomodoroStarted?.(parsed.pomodoro as CoachStartedPomodoro)
           return null
         }
         if (parsed.type === 'conversation_title' && typeof parsed.title === 'string' && parsed.title.trim()) {
