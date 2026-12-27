@@ -143,6 +143,9 @@ describe('CourseDetailPage', () => {
     const links = Array.from(host.querySelectorAll('a')).map(a => a.getAttribute('href'))
     expect(links).toContain('/lesson/12/101')
     expect(links.filter(href => href?.startsWith('/lesson/'))).toHaveLength(1)
+    const lessonLink = host.querySelector('a[href="/lesson/12/101"]')
+    expect(lessonLink?.getAttribute('aria-label')).toContain('去学这一讲')
+    expect(lessonLink?.closest('li')?.textContent).toContain('精读第 4 章')
     expect(host.textContent).toContain('整理印刷工序笔记')
   })
 
@@ -201,6 +204,7 @@ describe('CourseDetailPage', () => {
     await renderAt('/courses/12?tab=eval')
 
     expect(host.textContent).toContain('能解释印刷工艺的关键参数')
+    expect(host.textContent?.split('SMT 核心工艺解析').length).toBe(2)
     expect(host.textContent).toContain('对应 2 个课时')
     expect(host.textContent).toContain('2 节超过 6000 字')
     expect(host.textContent).toContain('需整理')
