@@ -10,6 +10,8 @@ from unittest.mock import patch
 import httpx
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
+from datetime import timedelta
+
 from app.ai.factory import AIProviderFactory
 from app.auth import create_access_token
 from app.database import Base, get_db
@@ -310,6 +312,68 @@ class LessonsApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(repeat.json()["completed_task_ids"], [])
         self.assertEqual(repeat.json()["next_chapter"]["id"], chapters[1])
         self.assertEqual(repeat.json()["progress"]["done"], 1)
+
+    async def test_complete_settles_overdue_and_in_progress_tasks_for_chapter(self):
+        material_id, chapters = await self.create_material(
+            self.user_id,
+            "SMT 核心工艺解析",
+            [("第 1 章 总论", 0, "内容"), ("第 2 章 印刷", 1, "内容"), ("第 3 章 回流", 2, "内容")],
+        )
+        goal_id = await self.create_goal(material_id, chapters[0])
+        today_task = await self.create_task(goal_id, chapters[0])
+        async with self.factory.begin() as db:
+            overdue_task = Task(
+                goal_id=goal_id,
+                title="逾期未完成的学习任务",
+                status="in_progress",
+                chapter_id=chapters[0],
+                task_type="learn",
+                planned_date=utc_today() - timedelta(days=3),
+                estimated_minutes=25,
+            )
+            db.add(overdue_task)
+            await db.flush()
+            overdue_id = int(overdue_task.id)
+
+        response = await self.client.post(
+            f"/api/lessons/chapters/{chapters[0]}/complete", headers=self.auth,
+        )
+        self.assertEqual(response.status_code, 200, response.text)
+        payload = response.json()
+        self.assertEqual(sorted(payload["completed_task_ids"]), sorted([today_task, overdue_id]))
+        self.assertEqual(payload["next_chapter"]["id"], chapters[1])
+        self.assertEqual(payload["progress"]["done"], 1)
+
+        async with self.factory.begin() as db:
+            goal = await db.get(Goal, goal_id)
+            self.assertEqual(goal.plan_current_chapter_id, chapters[1])
+            for task_id in (today_task, overdue_id):
+                task = await db.get(Task, task_id)
+                self.assertEqual(task.status, "completed")
+                self.assertIsNotNone(task.completed_at)
+
+    async def test_complete_old_chapter_settles_its_tasks_without_rewinding_goal(self):
+        material_id, chapters = await self.create_material(
+            self.user_id,
+            "SMT 核心工艺解析",
+            [("第 1 章 总论", 0, "内容"), ("第 2 章 印刷", 1, "内容"), ("第 3 章 回流", 2, "内容")],
+        )
+        goal_id = await self.create_goal(material_id, chapters[1])
+        old_task = await self.create_task(goal_id, chapters[0], status="in_progress")
+
+        response = await self.client.post(
+            f"/api/lessons/chapters/{chapters[0]}/complete", headers=self.auth,
+        )
+        self.assertEqual(response.status_code, 200, response.text)
+        payload = response.json()
+        self.assertEqual(payload["completed_task_ids"], [old_task])
+        self.assertEqual(payload["next_chapter"]["id"], chapters[1])
+        self.assertEqual(payload["progress"]["done"], 1)
+
+        async with self.factory.begin() as db:
+            goal = await db.get(Goal, goal_id)
+            self.assertEqual(goal.plan_current_chapter_id, chapters[1])
+            self.assertEqual((await db.get(Task, old_task)).status, "completed")
 
     async def test_complete_last_chapter_marks_goal_completed(self):
         material_id, chapters = await self.create_material(

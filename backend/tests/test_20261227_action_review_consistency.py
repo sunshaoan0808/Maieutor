@@ -103,6 +103,101 @@ class ActionReviewConsistencyTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(action["title"], primary["title"])
         self.assertEqual(action["reason"], "今日主行动")
 
+    async def test_primary_action_skips_stale_tasks_behind_goal_frontier(self):
+        """A stale in_progress task must not send the lesson CTA back to an old chapter."""
+        async with self.factory.begin() as db:
+            material = Material(user_id=self.user_id, title="进度课程", content="内容", file_type="md")
+            db.add(material)
+            await db.flush()
+            chapters = []
+            for index in range(3):
+                chapter = Chapter(
+                    material_id=material.id, title=f"第 {index + 1} 章",
+                    order_index=index, content="内容" * 10,
+                )
+                db.add(chapter)
+                await db.flush()
+                chapters.append(int(chapter.id))
+            goal = Goal(
+                user_id=self.user_id, material_id=material.id, title="系统学习",
+                status="active", plan_current_chapter_id=chapters[2],
+            )
+            db.add(goal)
+            await db.flush()
+            stale = Task(
+                goal_id=goal.id, title="学第 1 章（旧任务）", status="in_progress",
+                task_type="learn", chapter_id=chapters[0],
+                planned_date=utc_today() - timedelta(days=10), estimated_minutes=25,
+            )
+            frontier = Task(
+                goal_id=goal.id, title="学第 3 章", status="pending",
+                task_type="learn", chapter_id=chapters[2],
+                planned_date=utc_today() - timedelta(days=1), estimated_minutes=25,
+            )
+            chapterless = Task(
+                goal_id=goal.id, title="旧的最小行动", status="pending",
+                task_type="practice", chapter_id=None,
+                planned_date=utc_today() - timedelta(days=12), estimated_minutes=10,
+            )
+            db.add_all([stale, frontier, chapterless])
+            await db.flush()
+            stale_id, frontier_id, goal_id = int(stale.id), int(frontier.id), int(goal.id)
+
+        primary_resp = await self.client.get("/api/today/primary-action", headers=self.auth)
+        self.assertEqual(primary_resp.status_code, 200, primary_resp.text)
+        primary = primary_resp.json()["primary_action"]
+        self.assertEqual(primary["route"], f"/lesson/{goal_id}/{chapters[2]}")
+        self.assertEqual(primary["title"], "学第 3 章")
+        self.assertNotEqual(primary.get("task_id"), stale_id)
+
+        next_resp = await self.client.get("/api/next-action", headers=self.auth)
+        self.assertEqual(next_resp.status_code, 200, next_resp.text)
+        self.assertEqual(next_resp.json()["target"], primary["route"])
+
+    async def test_primary_action_falls_back_to_goal_frontier_without_a_task(self):
+        async with self.factory.begin() as db:
+            material = Material(user_id=self.user_id, title="进度课程", content="内容", file_type="md")
+            db.add(material)
+            await db.flush()
+            chapters = []
+            for index in range(3):
+                chapter = Chapter(
+                    material_id=material.id, title=f"第 {index + 1} 章", order_index=index,
+                    content="内容" * 10,
+                )
+                db.add(chapter)
+                await db.flush()
+                chapters.append(int(chapter.id))
+            goal = Goal(
+                user_id=self.user_id, material_id=material.id, title="系统学习",
+                status="active", plan_current_chapter_id=chapters[1],
+            )
+            db.add(goal)
+            await db.flush()
+            done_task = Task(
+                goal_id=goal.id, title="学第 1 章", status="completed",
+                task_type="learn", chapter_id=chapters[0], estimated_minutes=25,
+            )
+            ahead_task = Task(
+                goal_id=goal.id, title="学第 3 章", status="pending",
+                task_type="learn", chapter_id=chapters[2],
+                planned_date=utc_today() + timedelta(days=2), estimated_minutes=25,
+            )
+            chapterless = Task(
+                goal_id=goal.id, title="旧的最小行动", status="pending",
+                task_type="practice", chapter_id=None,
+                planned_date=utc_today() - timedelta(days=3), estimated_minutes=10,
+            )
+            db.add_all([done_task, ahead_task, chapterless])
+            await db.flush()
+            goal_id = int(goal.id)
+
+        primary_resp = await self.client.get("/api/today/primary-action", headers=self.auth)
+        self.assertEqual(primary_resp.status_code, 200, primary_resp.text)
+        primary = primary_resp.json()["primary_action"]
+        self.assertEqual(primary["route"], f"/lesson/{goal_id}/{chapters[1]}")
+        self.assertIn("第 2 章", primary["title"])
+
     async def test_next_action_matches_primary_action_for_review(self):
         material_id, _chapter_id, _goal_id = await self.create_material_and_goal()
         now = utc_now_db()

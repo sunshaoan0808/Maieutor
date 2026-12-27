@@ -217,7 +217,7 @@ class CoursesApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(primary_resp.status_code, 200, primary_resp.text)
         primary = primary_resp.json()["primary_action"]
         self.assertIn(action["kind"], ("lesson", "task"))
-        self.assertIn("chapter_id=", primary["route"])
+        self.assertEqual(primary["route"], f"/lesson/{goal_id}/{chapter_ids[1]}")
         self.assertEqual(action["target"], primary["route"])
         self.assertEqual(action["title"], primary["title"])
         self.assertEqual(action["reason"], "今日主行动")

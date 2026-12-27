@@ -56,7 +56,6 @@ from app.services import (
 from app.services.lesson_pack import generate_lesson_pack
 from app.services.pilot_gate import is_pilot_task, task_has_passed_evaluation
 from app.services.task_completion import complete_task
-from app.services.user_today import user_today
 from app.utils.mutation_lock import lock_user_mutation
 from app.utils.paths import from_repo_relative, get_uploads_dir
 
@@ -325,16 +324,17 @@ async def complete_lesson(
                 goal.status = "completed"
             await db.flush()
 
-    today = await user_today(db, user_id)
+    task_conditions = [
+        Goal.user_id == user_id,
+        Task.chapter_id == chapter_id,
+        Task.status.in_(("pending", "in_progress")),
+    ]
+    if goal is not None:
+        task_conditions.append(Task.goal_id == goal.id)
     pending_tasks = list((await db.execute(
         select(Task)
         .join(Goal, Goal.id == Task.goal_id)
-        .where(
-            Goal.user_id == user_id,
-            Task.chapter_id == chapter_id,
-            Task.planned_date == today,
-            Task.status == "pending",
-        )
+        .where(*task_conditions)
         .order_by(Task.id.asc())
     )).scalars().all())
     completed_task_ids: list[int] = []

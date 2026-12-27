@@ -581,8 +581,15 @@ async def resolve_learning_focus(db: AsyncSession, user_id: int, *, goal_id: int
         pending = [row for row in pending if row.goal_id == gid]
         tasks = [task] if task else []
         if goal and not task:
-            tasks = list(await db.scalars(select(Task).where(
+            task_query = select(Task).where(
                 Task.goal_id == gid, Task.status.in_(("pending", "in_progress")))
+            if goal.plan_current_chapter_id is not None:
+                # Only tasks on the goal frontier are safe lesson entries:
+                # stale tasks sit behind completed chapters, and tasks ahead
+                # of the frontier cannot advance plan_current_chapter_id.
+                task_query = task_query.where(
+                    Task.chapter_id == int(goal.plan_current_chapter_id))
+            tasks = list(await db.scalars(task_query
                 .order_by(Task.status != "in_progress", Task.planned_date.is_(None), Task.planned_date, Task.id)
                 .limit(2 if excluded_action_ids else 1)))
             task = tasks[0] if tasks else None
@@ -641,6 +648,21 @@ async def resolve_learning_focus(db: AsyncSession, user_id: int, *, goal_id: int
             if item.status in ("pending", "in_progress"):
                 if (not requested or requested.task_id != item.id) and (not options or item.planner_origin != "remediation"):
                     alternatives.append(_task_candidate(item, day))
+        if goal and goal.plan_current_chapter_id is not None and not tasks:
+            # Between coarse plan tasks, keep the CTA on the actual goal
+            # frontier instead of falling back to an unrelated last chapter.
+            frontier = (await db.execute(select(
+                Chapter.id, Chapter.material_id, Chapter.title
+            ).where(Chapter.id == int(goal.plan_current_chapter_id)))).first()
+            if frontier is not None:
+                alternatives.append(_lesson_candidate({
+                    "kind": "next_roadmap_step", "chapter_id": int(frontier.id),
+                    "material_id": int(frontier.material_id),
+                    "title": f"继续学习「{_label(frontier.title)}」",
+                    "reason": "按课程当前进度，接着这一节往下学。",
+                    "label": "继续学习", "evidence_label": "课程当前进度",
+                    "route": f"/lesson/{gid}/{int(frontier.id)}",
+                }, gid))
         if position is not None or (not task_id and not independent and needs_fallback and (
                 not alternatives or short or excluded_action_ids or directives or paused_review or turn_intent.no_quiz)):
             chapter = None if local_chat else await chapter_candidate(
