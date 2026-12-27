@@ -441,7 +441,7 @@ async def upsert_user_memories_from_turn(
             and not is_trivial_wording_diff(active_conflict.memory_value, fact["memory_value"])
         )
         if not row and not has_conflict:
-            await record_or_promote_tentative_memory(
+            tentative_row, _ = await record_or_promote_tentative_memory(
                 db,
                 user_id=user_id,
                 memory_key=key,
@@ -457,6 +457,15 @@ async def upsert_user_memories_from_turn(
                     "user_excerpt": (user_message or "")[:180],
                 },
                 now=now,
+            )
+            await db.flush()
+            await record_automatic_memory_declaration(
+                db,
+                memory=tentative_row,
+                user_id=user_id,
+                created_by="model",
+                model_version="chat-memory-extract-v1",
+                observed_at=now,
             )
             continue
         if not row:
@@ -925,7 +934,7 @@ async def _upsert_reflection_memories(
                 and not is_trivial_wording_diff(active_conflict.memory_value, val)
             )
             if not has_conflict and should_enforce_daily_cap:
-                await record_or_promote_tentative_memory(
+                tentative_row, _ = await record_or_promote_tentative_memory(
                     db,
                     user_id=user_id,
                     memory_key=key,
@@ -939,6 +948,15 @@ async def _upsert_reflection_memories(
                     material_id=first_material_id,
                     evidence_entry=evidence_entry,
                     now=now,
+                )
+                await db.flush()
+                await record_automatic_memory_declaration(
+                    db,
+                    memory=tentative_row,
+                    user_id=user_id,
+                    created_by="model",
+                    model_version=source.model_version,
+                    observed_at=now,
                 )
                 continue
             row = UserMemory(

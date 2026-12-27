@@ -86,7 +86,7 @@ class AutomaticMemoryDeclarationTests(unittest.IsolatedAsyncioTestCase):
 
         declaration = await self._declaration_for(user_id, "preferred_style")
         self.assertEqual(declaration.created_by, "model")
-        self.assertEqual(declaration.review_status, "staged")
+        self.assertEqual(declaration.review_status, "tentative")
         self.assertEqual(declaration.source_type, "chat_turn")
         self.assertEqual(declaration.source_id, "conversation:14:preferred_style")
         self.assertNotIn("user_excerpt", json.dumps(json.loads(declaration.evidence), ensure_ascii=False))
@@ -110,7 +110,7 @@ class AutomaticMemoryDeclarationTests(unittest.IsolatedAsyncioTestCase):
 
         declaration = await self._declaration_for(user_id, "focus_pattern")
         self.assertEqual(declaration.created_by, "model")
-        self.assertEqual(declaration.review_status, "staged")
+        self.assertEqual(declaration.review_status, "tentative")
         self.assertEqual(declaration.source_type, "conversation_reflection")
         self.assertIn("conversation_reflection", declaration.evidence)
 

@@ -78,7 +78,7 @@ async def remember_direct_statement(user_id: int, conversation_id: int | None,
             UserMemory.source_conversation_id == conversation_id,
         ).order_by(UserMemory.id.desc()))
         await db.commit()
-        if str(category or "").lower() in ("style", "preference", "habit", "weakness"):
+        if str(item.category or "").lower() in ("style", "preference", "habit", "weakness"):
             try:
                 from app.services.learner_dna_distillation_service import queue_learner_dna_distillation
                 queued_dna = await queue_learner_dna_distillation(db, int(user_id), reason="remember_tool")

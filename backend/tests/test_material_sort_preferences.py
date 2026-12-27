@@ -90,8 +90,9 @@ async def _make_env(tmp_path: Path, name: str):
 def test_alembic_migration_20261226_111_upgrade_downgrade_and_reupgrade(tmp_path: Path):
     cfg_check = Config(str(BACKEND_DIR / "alembic.ini"))
     cfg_check.set_main_option("script_location", str(BACKEND_DIR / "alembic"))
-    heads = ScriptDirectory.from_config(cfg_check).get_heads()
-    assert CURR_REV in heads
+    script_dir = ScriptDirectory.from_config(cfg_check)
+    assert script_dir.get_revision(CURR_REV) is not None
+    assert len(script_dir.get_heads()) == 1
 
     db_path = tmp_path / "sort_prefs_migration.sqlite"
     config = _alembic_config(db_path)

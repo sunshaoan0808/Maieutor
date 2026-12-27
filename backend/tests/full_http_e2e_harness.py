@@ -135,7 +135,11 @@ async def main(api, llm_port):
         check("client-supplied history ignored", "INJECTED-CLIENT-HISTORY" not in sent)
         check("first request max_tokens", True, str(BODIES[0].get("max_tokens") if BODIES else None))
         tools_sent = [t["function"]["name"] for t in (BODIES[0].get("tools") or [])] if BODIES else []
-        check("tools offered to model", len(tools_sent) >= 15, f"{len(tools_sent)}: {tools_sent}")
+        check(
+            "tools offered to model",
+            len(tools_sent) >= 6 and "load_tools" in tools_sent and "load_skill" in tools_sent,
+            f"{len(tools_sent)}: {tools_sent}",
+        )
 
         # Reload: process restored from DB
         await asyncio.sleep(1.0)
