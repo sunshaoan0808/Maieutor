@@ -183,8 +183,10 @@ function askAnchorBody(text: string): string | null {
   if (!trimmed || headingText(trimmed) || figureLabelOf(trimmed)) return null
   if (CAPTION_LEAD.test(trimmed)) return null
   if (TOC_LEADER.test(trimmed)) return null
-  // 标题/作者/脚注/表头残片大多没有句末标点；只有完整句子的段落才值得挂「问教练」
-  if (!/[。！？.!?…](?:["'”’」』）)\]]*)$/.test(trimmed)) return null
+  // 作者单位/脚注残片（含邮箱、通讯作者或姓名上标）不挂锚点
+  if (/Corresponding Author|[\w.+-]+@[\w.-]+\.\w+|\b[A-Z][a-z]+\s+[A-Z][a-z]+\d(?:,\d+)?/.test(trimmed)) return null
+  // 无句读的短碎片（页眉残留、作者/单位行）不挂锚点，免得整页都是按钮
+  if (!/[。！？.!?；;：:]/.test(trimmed) && trimmed.length < 40) return null
   if (/^(```|~~~)/.test(trimmed)) return null
   if (trimmed.startsWith('|')) return null
   if (/^(!\[|<img\b)/i.test(trimmed)) return null

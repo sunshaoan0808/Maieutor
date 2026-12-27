@@ -549,7 +549,7 @@ describe('LessonPage', () => {
   })
 
   it('正文段落末尾有问教练锚点：带本段最多 300 字和章节 id，标题/表格不挂', async () => {
-    const longBody = '甲乙丙丁'.repeat(80) + '。'
+    const longBody = '甲乙丙丁'.repeat(80)
     setLesson({
       ...detail,
       lesson,
@@ -563,7 +563,7 @@ describe('LessonPage', () => {
           '3.1 Metallographic Characterization (Pre-Pull Test)',
           'Fig 2. Low magnification SEM image of the pin soldered to the Alloy 52',
           'Impact of gold thickness on interfacial evolution and subsequent embrittlement',
-          '2 Sandia National Laboratories, New Mexico, USA (non-terminal copy)',
+          'Impact of gold thickness on interfacial evolution and subsequent embrittlement Rebecca Wheeling1,2, Paul Vianco2',
           'ABSTRACT',
           '| 列一 | 列二 |\n| --- | --- |',
         ].join('\n\n'),
