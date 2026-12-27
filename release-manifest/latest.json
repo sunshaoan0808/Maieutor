@@ -1,9 +1,9 @@
 {
-  "latest_version": "2.5.2",
-  "release_notes": "启问 Maieutor v2.5.2：全面修复本地 SQLite + Ollama（含 Qwen3/Qwen3.5 思考模型）后台知识蒸馏锁死、删资料幽灵队列、僵尸任务无回收、退避误标完成与输出/预算/超时受限问题；资料库新增自然排序（数字/章节/字母/时间）与按文件夹独立排序及数据库持久化同步；修复前言/占位章节定位失败、Pandoc 标题残留标记与「导图与导读」头部重复渲染；升级全自动学习 DNA 提纯（未达 8 轮门槛隐藏触发入口、正负向全链路反馈汇聚、思维模型潜移默化升级与跨章节习惯自动沿用）。",
-  "release_page": "https://github.com/wlohf/Maieutor/releases/tag/v2.5.2",
-  "published_at": "2026-12-26T04:15:00Z",
+  "latest_version": "2.5.3",
+  "release_notes": "启问 Maieutor v2.5.3：桌面端全新无框融合顶栏、新版图标与静默自动下载更新；新增资料库智能自动归纳整理、笔记与资料跨区拖拽互通、我的笔记去重与网址导入图片本地化；主教练升级 Antigravity 式实时思考/执行流、重试多版本对比切换、全能全域感知工具集与三色静默记忆自治（独立学习 DNA 旗舰页）；文档支持 Word 1:1 原版保真预览、PDF/Word 连续滚动与全屏阅读、LaTeX 公式修复与界面去黑话；知识星图上线两阶段 AI 智能筛查，知识蒸馏新增零消耗价值守门、随时取消/停用已蒸馏结果、默认极简收纳胶囊、品牌化导图加载动效与自适应并发蒸馏（支持设置页自定义）。",
+  "release_page": "https://github.com/wlohf/Maieutor/releases/tag/v2.5.3",
+  "published_at": "2026-12-27T11:15:00Z",
   "downloads": {
-    "windows": "https://github.com/wlohf/Maieutor/releases/download/v2.5.2/Maieutor-Setup-2.5.2.exe"
+    "windows": "https://github.com/wlohf/Maieutor/releases/download/v2.5.3/Maieutor-Setup-2.5.3.exe"
   }
 }

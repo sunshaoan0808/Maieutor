@@ -1,6 +1,6 @@
 {
   "name": "mnemox-desktop",
-  "version": "2.5.2",
+  "version": "2.5.3",
   "license": "MIT",
   "description": "Mnemox desktop shell",
   "main": "src/main.js",
@@ -20,6 +20,7 @@
   "build": {
     "appId": "app.mnemox.desktop",
     "productName": "Maieutor",
+    "icon": "assets/icon.ico",
     "directories": {
       "output": "../release/desktop"
     },
@@ -63,7 +64,7 @@
       "oneClick": false,
       "perMachine": false,
       "allowToChangeInstallationDirectory": true,
-      "createDesktopShortcut": true,
+      "createDesktopShortcut": "always",
       "createStartMenuShortcut": true,
       "shortcutName": "Maieutor",
       "installerIcon": "assets/icon.ico",
