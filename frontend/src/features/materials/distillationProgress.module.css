@@ -411,14 +411,14 @@
 }
 
 .togglePill[data-tone='active'] {
-  color: var(--mx-accent);
-  border-color: color-mix(in srgb, var(--mx-accent) 32%, var(--mx-border));
-  background: color-mix(in srgb, var(--mx-accent) 8%, var(--mx-surface));
+  color: var(--mx-live);
+  border-color: color-mix(in srgb, var(--mx-live) 32%, var(--mx-border));
+  background: color-mix(in srgb, var(--mx-live) 8%, var(--mx-surface));
 }
 
 .togglePill[data-expanded='true'] {
   background: var(--mx-surface);
-  border-color: color-mix(in srgb, var(--mx-accent) 36%, var(--mx-border));
+  border-color: color-mix(in srgb, var(--mx-live) 36%, var(--mx-border));
 }
 
 .collapsedRow {

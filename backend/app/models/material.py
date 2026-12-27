@@ -198,7 +198,7 @@ class MaterialSortPreference(Base):
     )
 
     id = Column(Integer, primary_key=True, autoincrement=True)
-    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
     folder_path = Column(String(300), nullable=False, default="", server_default="")
     sort_mode = Column(String(32), nullable=False, default="name_asc", server_default="name_asc")
     created_at = Column(DateTime, server_default=func.now(), nullable=False)
@@ -213,7 +213,7 @@ class MaterialFilingBatch(Base):
     )
 
     id = Column(String(40), primary_key=True)
-    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
     status = Column(String(16), nullable=False, default="applied", server_default="applied")
     items_json = Column(JSON, nullable=False, default=list)
     created_at = Column(DateTime, server_default=func.now(), nullable=False)

@@ -476,6 +476,12 @@ it('renders both whole-book and per-chapter distillation progress bars and suppo
   })
   await settle()
 
+  // Book-level distillation bar starts collapsed behind a compact toggle pill
+  const togglePill = host.querySelector<HTMLButtonElement>('button[aria-expanded="false"]')
+  expect(togglePill).not.toBeNull()
+  await act(async () => { togglePill!.click() })
+  await settle()
+
   // Book-level progress bar
   const bookBar = host.querySelector('[role="progressbar"][aria-label="整本书知识蒸馏进度"]')
   expect(bookBar).not.toBeNull()

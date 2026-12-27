@@ -26,15 +26,15 @@
   - `backend/app/services/web_material_importer.py`（新建公共导入服务，供 `/api/materials/import-url` 与教练 `import_material` 复用）
   - `backend/app/routers/materials.py`
 - **抓取与本地化流水线**：
-  1. `_MarkdownClipper` 补齐 `<img>` 标签解析，按优先级读取 `data-src`、`data-original`、`data-actualsrc`、`src`（及 `srcset` 首项），基于最终页面 URL 用 `urljoin` 补全绝对地址并输出标准 `![alt](url)`；同时兼容无 Key 提取器（Jina/Readability）返回的 Markdown 图片语法。
+  1. `_MarkdownClipper` 补齐 `<img>` 标签解析，按优先级读取 `data-src`、`data-original`、`data-actualsrc`、`src`（及 `srcset` 首项），基于最终页面 URL 用 `urljoin` 补全绝对地址并输出标准 Markdown 图片语法；同时兼容无 Key 提取器（Jina/Readability）返回的 Markdown 图片语法。
   2. 新增 `localize_markdown_images(markdown, *, material_id, save_asset_fn, base_url=None)`：
-     - 扫描所有 `![alt](http(s)://...)`；
+     - 扫描所有公网图片 Markdown 引用（`http://` 与 `https://`）；
      - SSRF 安全校验 `validate_public_web_url` + DNS 固定无代理客户端 `create_public_web_client()`；
      - 并发受控（`Semaphore(4)`）、单篇上限 40 张、单图上限 8 MB、单图超时 15 秒；
      - 校验响应 `Content-Type` 与文件头魔数（支持 `png/jpg/jpeg/webp/gif/svg`，SVG 过滤 `<script>` 与 `on*=` 事件属性）；
      - 落盘至 `web_images/img_001.{ext}`（复用 `_save_material_asset_bytes`），同 URL 去重复用；
      - 将 Markdown 图片地址重写为 `/api/materials/{material_id}/assets/web_images/img_001.{ext}`；
-     - **下载失败或被拒的图片**：移除公网 `![...](http...)`，替换为 `> [图片未能离线保存：{alt}]`，确保最终文档 0 公网图片外链。
+     - **下载失败或被拒的图片**：移除公网图片外链语法，替换为 `> [图片未能离线保存：{alt}]`，确保最终文档 0 公网图片外链。
   3. 回写本地 `.md` 文件与 `Material.content` / `file_hash`，再触发 RAG 与蒸馏；同时 `list_material_images` 可直接发现 `web_images/*` 供主教练看图工具调用。
 
 ### 模块 B：重试历史版本留档与 `‹ 1 / 2 ›` 切换

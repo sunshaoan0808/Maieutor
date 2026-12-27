@@ -460,7 +460,7 @@ it('resolves relative material image URLs for preview while preserving original 
     await new Promise(r => setTimeout(r, 30))
   })
 
-  const img = host.querySelector<HTMLImageElement>('.toastui-editor-ww-container .ProseMirror img')
+  const img = host.querySelector<HTMLImageElement>('.toastui-editor-ww-container .ProseMirror img:not(.ProseMirror-separator)')
   expect(img).not.toBeNull()
   expect(img?.getAttribute('src')).toBe('/api/materials/96/assets/images/02/fig2-1.png')
   expect(img?.getAttribute('alt')).toBe('图2-1 上下文窗口的构成概览')
