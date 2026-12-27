@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { buildBilingualPages } from './MaterialTranslationPanel'
+import { attachTranslationsToBlocks } from './bilingualPages'
 
 describe('buildBilingualPages', () => {
   it('pairs English source and Chinese translation by page marker', () => {
@@ -34,5 +35,18 @@ describe('buildBilingualPages', () => {
     expect(pages[0].page).toBe(4)
     expect(pages[0].endPage).toBe(5)
     expect(pages[0].translation).toEqual(['第四页译文。', '第五页译文。'])
+  })
+
+  it('attaches translations back to the original content block', () => {
+    const blocks = [
+      { page: 1, text: '' },
+      { page: null, text: 'The first page discusses solder joints.' },
+      { page: null, text: 'The second page lists the results.' },
+    ]
+    const source = '[第 1 页]\nThe first page discusses solder joints.\n\nThe second page lists the results.'
+    const translation = '[第 1 页]\n\n第一页讨论焊点。\n\n第二页列出结果。'
+    const attached = attachTranslationsToBlocks(blocks, source, translation, [1, 1])
+    expect(attached.get(1)).toEqual(['第一页讨论焊点。'])
+    expect(attached.get(2)).toEqual(['第二页列出结果。'])
   })
 })

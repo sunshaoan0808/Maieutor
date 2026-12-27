@@ -557,7 +557,7 @@ describe('LessonPage', () => {
       if (String(input).includes('/translation')) {
         return Promise.resolve({
           ok: true,
-          json: async () => ({ content: '中文译文正文', stale: false }),
+          json: async () => ({ content: '[第 1 页]\n\n中文译文正文。', stale: false }),
         } as Response)
       }
       return originalFetch(input, init)
@@ -577,8 +577,12 @@ describe('LessonPage', () => {
     await act(async () => toggle.click())
     await settle()
 
-    expect(host.querySelector('[data-testid="material-translation-panel"]')).not.toBeNull()
-    expect(host.textContent).toContain('中文译文正文')
+    expect(host.querySelector('[data-testid="material-translation-panel"]')).toBeNull()
+    const inline = host.querySelector('[data-testid="inline-translation"]')
+    expect(inline?.textContent).toContain('中文译文正文。')
+    const englishBlock = host.querySelector('[data-material-prose-body="true"]')
+    expect(englishBlock?.textContent).toContain('interfacial evolution')
+    expect(englishBlock?.nextElementSibling).toBe(inline)
     fetchSpy.mockRestore()
   })
 

@@ -6972,6 +6972,7 @@
   "关闭翻译": "Close translation",
   "正在读取已缓存的翻译…": "Loading cached translation…",
   "正在翻译全文，请稍候；关闭面板可取消本次翻译。": "Translating the full document. This may take a moment; close this panel to cancel.",
+  "正在翻译全文，请稍候…": "Translating the full text. This may take a moment…",
   "原文已更新，当前译文可能过期，可点击「重新翻译」。": "The source has changed; this translation may be out of date. Click “Retranslate”.",
   "翻译失败，请稍后重试": "Translation failed. Please try again later.",
   "读取翻译缓存失败，请稍后重试": "Could not load the cached translation. Please try again later.",

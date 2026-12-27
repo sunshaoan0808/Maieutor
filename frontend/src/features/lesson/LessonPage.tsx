@@ -69,7 +69,8 @@ import {
   type LessonDetail,
   type LessonFigure,
 } from '../../services/lessonApi'
-import { MaterialTranslationPanel } from '../materials/MaterialTranslationPanel'
+import { attachTranslationsToBlocks } from '../materials/bilingualPages'
+import { useMaterialTranslation } from '../materials/useMaterialTranslation'
 import { isEnglishDominantText } from '../../services/materialTranslationApi'
 import { isPaperAuthorLine, isPaperTitleLine, reflowPdfText } from '../materials/pdfText'
 import s from './lesson.module.css'
@@ -455,6 +456,21 @@ function LessonView({ goalId, chapterId }: { goalId: number; chapterId: number }
 
   const [marksOpen, setMarksOpen] = useState(false)
   const [translationOpen, setTranslationOpen] = useState(false)
+  const translation = useMaterialTranslation(
+    materialId,
+    translationEligible && translationOpen,
+  )
+  const inlineTranslations = useMemo(() => {
+    if (!translationOpen || !translationEligible || !translation.content) {
+      return new Map<number, string[]>()
+    }
+    return attachTranslationsToBlocks(
+      blocks,
+      chapterText,
+      translation.content,
+      translationPageRange,
+    )
+  }, [translationOpen, translationEligible, translation.content, blocks, chapterText, translationPageRange])
   const [markBusy, setMarkBusy] = useState(false)
   const [draft, setDraft] = useState<{ quote: string; start: number; end: number; body: string } | null>(null)
 
@@ -766,7 +782,11 @@ function LessonView({ goalId, chapterId }: { goalId: number; chapterId: number }
       return
     }
     const anchor = sel.anchorNode
-    if (!anchor || !root.contains(anchor)) {
+    if (
+      !anchor ||
+      !root.contains(anchor) ||
+      anchor.parentElement?.closest('[data-inline-translation]')
+    ) {
       setSelTarget(null)
       return
     }
@@ -1083,26 +1103,38 @@ function LessonView({ goalId, chapterId }: { goalId: number; chapterId: number }
                 </div>
               )}
             </div>
-            {translationEligible && translationOpen ? (
-              <MaterialTranslationPanel
-                materialId={materialId as number}
-                source={chapterText}
-                pageRange={translationPageRange}
-                onClose={() => setTranslationOpen(false)}
-                canAskParagraph={text => Boolean(askAnchorBody(text))}
-                onAskParagraph={text => {
-                  const askBody = askAnchorBody(text)
-                  if (!askBody) return
-                  const where = [coachInfo.materialTitle, coachInfo.chapterTitle]
-                    .filter(Boolean)
-                    .join(' ')
-                  askCoach(
-                    `关于这段内容：${clipAskAnchor(askBody)}\n（来源：${where || tr('本课原文')}）`,
-                    chapter?.id ?? null,
-                  )
-                }}
-              />
-            ) : blocks.length === 0 ? (
+            {translationEligible && translationOpen && translation.status !== 'ready' && (
+              <p className={s.inlineTranslationHint}>
+                {translation.status === 'loading' && tr('正在读取已缓存的翻译…')}
+                {translation.status === 'streaming' &&
+                  (translation.progress && translation.progress.total > 0
+                    ? trf('中英对照 · 第 {0}/{1} 段', [translation.progress.done, translation.progress.total])
+                    : tr('正在翻译全文，请稍候…'))}
+                {translation.error && <span role="alert">{translation.error}</span>}
+                {translation.error && (
+                  <button
+                    type="button"
+                    className={s.inlineTranslationRetry}
+                    onClick={() => void translation.retranslate()}
+                  >
+                    {tr('重试')}
+                  </button>
+                )}
+              </p>
+            )}
+            {translationEligible && translationOpen && translation.status === 'ready' && translation.stale && (
+              <p className={s.inlineTranslationHint}>
+                {tr('原文已更新，当前译文可能过期，可点击「重新翻译」。')}
+                <button
+                  type="button"
+                  className={s.inlineTranslationRetry}
+                  onClick={() => void translation.retranslate()}
+                >
+                  {tr('重新翻译')}
+                </button>
+              </p>
+            )}
+            {blocks.length === 0 ? (
               <p className={s.cardMuted}>{tr('本章还没有可阅读的原文。')}</p>
             ) : (
           <div
@@ -1123,6 +1155,7 @@ function LessonView({ goalId, chapterId }: { goalId: number; chapterId: number }
                   const figure = label ? figureByLabel.get(label) : undefined
                   const isHeading = headingText(block.text)
                   const askBody = askAnchorBody(block.text)
+                  const inlineZh = inlineTranslations.get(index)
                   return (
                     <Fragment key={`text-${index}`}>
                       {figure && (
@@ -1146,6 +1179,7 @@ function LessonView({ goalId, chapterId }: { goalId: number; chapterId: number }
                       <div className={s.paragraphBlock}>
                         <p
                           id={`blk-${index}`}
+                          data-material-prose-body="true"
                           className={[
                             s.paragraph,
                             isHeading ? s.paragraphHeading : '',
@@ -1157,6 +1191,17 @@ function LessonView({ goalId, chapterId }: { goalId: number; chapterId: number }
                         >
                           {block.text}
                         </p>
+                        {inlineZh?.map((zh, zhIndex) => (
+                          <p
+                            key={`zh-${index}-${zhIndex}`}
+                            className={s.inlineTranslation}
+                            data-inline-translation
+                            data-testid="inline-translation"
+                            lang="zh-CN"
+                          >
+                            {zh}
+                          </p>
+                        ))}
                         {askBody && block.kind === undefined && (
                           <div className={s.paragraphAskRow}>
                             <button

@@ -574,3 +574,123 @@ export function buildBilingualPages(
       }
     })
 }
+
+function normalizeWhitespace(text: string): string {
+  return text.replace(/\s+/g, ' ').trim()
+}
+
+/**
+ * Attach each page-by-page translation pair to the last source block it covers.
+ * The original content blocks stay untouched, so the lesson can render the
+ * Chinese paragraph directly below the English paragraph it translates.
+ */
+export function attachTranslationsToBlocks(
+  blocks: Array<{ page: number | null; text: string }>,
+  source: string,
+  translation: string,
+  range?: [number, number] | null,
+): Map<number, string[]> {
+  const attached = new Map<number, string[]>()
+  if (!translation.trim() || !source.trim()) return attached
+
+  let pages = buildBilingualPages(source, translation, null)
+  if (range) pages = pages.filter(page => page.page >= range[0] && page.page <= range[1])
+  if (!pages.length && range) {
+    const ranged = buildBilingualPages(source, translation, range)
+    if (ranged.length) pages = ranged
+  }
+  if (!pages.length && translation.trim()) {
+    const lastIndex = blocks.reduce((last, block, index) => (block.page === null && block.text.trim() ? index : last), -1)
+    if (lastIndex >= 0) attached.set(lastIndex, [translation.trim()])
+    return attached
+  }
+
+  const hasPageMarks = blocks.some(block => block.page !== null)
+  const buckets = new Map<number, Array<{ index: number; text: string }>>()
+  let currentPage: number | null = null
+  blocks.forEach((block, index) => {
+    if (block.page !== null) {
+      currentPage = block.page
+      return
+    }
+    const text = normalizeWhitespace(block.text)
+    if (!text) return
+    const bucket = hasPageMarks ? currentPage : (pages[0]?.page ?? 0)
+    if (bucket == null) return
+    if (!buckets.has(bucket)) buckets.set(bucket, [])
+    buckets.get(bucket)!.push({ index, text })
+  })
+
+  for (const page of pages) {
+    const items = buckets.get(page.page) ?? []
+    if (!items.length) continue
+    let full = ''
+    const spans = items.map(item => {
+      const start = full.length + (full ? 1 : 0)
+      full += (full ? ' ' : '') + item.text
+      return { index: item.index, start, end: full.length }
+    })
+    let cursor = 0
+    for (const pair of page.pairs) {
+      const pairSource = normalizeWhitespace(pair.source)
+      if (!pairSource) continue
+      let start = full.indexOf(pairSource, cursor)
+      if (start < 0) start = full.indexOf(pairSource)
+      if (start < 0) {
+        // Cleaned source can occasionally normalize a separator differently;
+        // fall back to a long prefix so the translation still lands nearby.
+        const prefix = pairSource.slice(0, 80)
+        start = prefix.length >= 24 ? full.indexOf(prefix, cursor) : -1
+        if (start < 0) continue
+      }
+      const pairEnd = start + pairSource.length
+      const zh = pair.translation?.trim()
+      if (!zh) continue
+      let target = spans.find(span => start < span.end && pairEnd <= span.end)
+      if (!target) {
+        target = [...spans].reverse().find(span => span.start < pairEnd && span.end > start)
+      }
+      if (!target) continue
+      cursor = start + 1
+      const covered = spans
+        .map(span => ({
+          span,
+          overlap: Math.min(span.end, pairEnd) - Math.max(span.start, start),
+        }))
+        .filter(item => item.overlap > 0)
+      const zhUnits = (zh.match(/[^。！？]+[。！？]*/g) ?? [])
+        .map(unit => unit.trim())
+        .filter(Boolean)
+      if (covered.length <= 1 || zhUnits.length <= 1) {
+        const existing = attached.get(target.index)
+        if (existing) existing.push(zh)
+        else attached.set(target.index, [zh])
+        continue
+      }
+      const totalWeight = covered.reduce((sum, item) => sum + item.overlap, 0)
+      let unitStart = 0
+      let weightSoFar = 0
+      covered.forEach((item, coveredIndex) => {
+        weightSoFar += item.overlap
+        const unitEnd =
+          coveredIndex === covered.length - 1
+            ? zhUnits.length
+            : Math.max(unitStart, Math.round((weightSoFar / totalWeight) * zhUnits.length))
+        if (unitEnd > unitStart) {
+          const slice = zhUnits.slice(unitStart, unitEnd).join('')
+          const existing = attached.get(item.span.index)
+          if (existing) existing.push(slice)
+          else attached.set(item.span.index, [slice])
+        }
+        unitStart = unitEnd
+      })
+      if (unitStart < zhUnits.length) {
+        const existing = attached.get(target.index)
+        const tail = zhUnits.slice(unitStart).join('')
+        if (existing) existing.push(tail)
+        else attached.set(target.index, [tail])
+      }
+    }
+  }
+  return attached
+}
