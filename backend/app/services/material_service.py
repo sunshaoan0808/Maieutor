@@ -198,6 +198,40 @@ async def maybe_auto_start_scanned_pdf_ocr(
             )
 
 
+def _normalize_chapter_order_indexes(chapters: list[Chapter]) -> list[Chapter]:
+    """Lay chapters out in reading order: each parent followed by its own children.
+
+    Sub-chapters created from a long middle chapter (e.g. ``3. Results``) used to get
+    ``order_index = parent * 100 + n`` which placed them after every later top-level
+    chapter. Renumber the flattened pre-order so list, lesson progression and mindmap
+    all agree.
+    """
+    by_parent: dict[int | None, list[Chapter]] = {}
+    for chapter in chapters:
+        by_parent.setdefault(chapter.parent_id, []).append(chapter)
+    for siblings in by_parent.values():
+        siblings.sort(key=lambda c: ((c.order_index or 0), int(c.id or 0)))
+    ordered: list[Chapter] = []
+    seen: set[int] = set()
+
+    def visit(chapter: Chapter) -> None:
+        key = int(chapter.id) if chapter.id is not None else id(chapter)
+        if key in seen:
+            return
+        seen.add(key)
+        ordered.append(chapter)
+        for child in by_parent.get(chapter.id, []):
+            visit(child)
+
+    for root in by_parent.get(None, []):
+        visit(root)
+    for chapter in chapters:  # orphans from partial/deleted trees
+        visit(chapter)
+    for index, chapter in enumerate(ordered):
+        chapter.order_index = index
+    return ordered
+
+
 class MaterialService:
     """资料管理服务"""
 
@@ -1217,6 +1251,7 @@ class MaterialService:
                     Chapter.material_id == material_id,
                 ).order_by(Chapter.order_index, Chapter.id))).all())
                 if subchapters_created:
+                    all_chapters = _normalize_chapter_order_indexes(all_chapters)
                     material.book_mindmap_source = build_book_outline_mindmap(material.title, all_chapters)
                 if is_pdf and material.pdf_text_layer is None and extracted_now:
                     material.pdf_text_layer = True

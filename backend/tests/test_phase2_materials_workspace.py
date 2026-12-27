@@ -146,6 +146,16 @@ async def test_fast_pdf_toc_lazy_chapter_extraction_and_subsplit(tmp_path, monke
             # Oversized chapter (> 4000 chars in test) auto-splits into child sub-chapters
             assert extracted["subchapters_created"] >= 2
             assert len(extracted["subchapters"]) >= 2
+            ordered_after_split = list((await db.scalars(
+                select(Chapter).where(Chapter.material_id == material.id)
+                .order_by(Chapter.order_index.asc(), Chapter.id.asc())
+            )).all())
+            ordered_ids = [int(c.id) for c in ordered_after_split]
+            assert [int(c.id) for c in ordered_after_split[:2]] == [int(chapters[0].id), int(chapters[1].id)]
+            assert ordered_ids[2] == int(ch3.id)
+            child_ids = {int(c["id"]) for c in extracted["subchapters"]}
+            assert {int(c.id) for c in ordered_after_split[3:3 + len(child_ids)]} == child_ids
+            assert int(ordered_after_split[-1].id) == int(chapters[3].id)
 
             # Other chapters remain pending (never touched!)
             ch1_fresh = await db.get(Chapter, chapters[1].id)
