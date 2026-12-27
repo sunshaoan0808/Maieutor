@@ -17,6 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.database import get_db
 from app.i18n import language_instruction, user_locale
+from app.models.anki import AnkiCard
 from app.models.goal import Goal, Task
 from app.models.question import ReviewSchedule, Question, WrongQuestion, QuizRecord
 from app.models.pomodoro import Pomodoro
@@ -320,6 +321,12 @@ async def get_learning_dashboard(
     )
     due_reviews = review_result.scalars().all()
     due_review_count = await count_due_reviews(db, int(current_user.id), now)
+    due_card_count = int((await db.scalar(
+        select(func.count(AnkiCard.id)).where(
+            AnkiCard.user_id == int(current_user.id),
+            AnkiCard.due_at <= now,
+        )
+    )) or 0)
 
     today_pomodoros = [r for r in evidence.records if r.included and r.outcome in {"completed", "early_done"}]
     today_minutes = round(evidence.metrics["actual_minutes"] or 0, 1)
@@ -346,6 +353,7 @@ async def get_learning_dashboard(
         "today_pending_count": len(pending_today),
         "today_completed_count": completed_today_count,
         "due_review_count": due_review_count,
+        "due_card_count": due_card_count,
         "today_pomodoro_count": len(today_pomodoros),
         "today_study_minutes": today_minutes,
         "time_zone": evidence.time_zone,

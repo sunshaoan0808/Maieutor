@@ -446,30 +446,53 @@ async def resolve_today_primary_action(
     if result["primary_focus"].get("review_group"):
         action["meta"]["review_group"] = result["primary_focus"]["review_group"]
         action["badge"] = result["primary_focus"]["evidence_label"]
-    # For routine study tasks ("继续学习"), take the learner back into the main Coach
-    # conversation while keeping the standalone practice/submission form one click away.
-    if (
-        decision.primary.kind in ("continue_task", "prepare_task")
-        and isinstance(action.get("route"), str)
-        and action["route"].startswith("/practice/")
-    ):
-        practice_route = action["route"]
-        coach_route, conv_id = await _resolve_task_coach_route(
-            db,
-            user_id,
-            goal_id=decision.primary.goal_id,
-            task_id=decision.primary.task_id,
-            task_title=decision.primary.title,
-            chapter_id=decision.primary.chapter_id,
-            material_id=decision.primary.material_id,
-            conversation_id=decision.primary.conversation_id,
-        )
-        action["meta"]["practice_route"] = practice_route
-        if conv_id is not None:
-            action["meta"]["conversation_id"] = conv_id
+    # Task actions prefer the concrete lesson chapter, then the practice form, and
+    # only fall back to the Coach conversation when neither route is available.
+    if decision.primary.kind in ("continue_task", "prepare_task"):
+        from app.models.goal import Goal, Task
+
+        primary = decision.primary
+        resolved_goal_id = primary.goal_id
+        resolved_chapter_id = primary.chapter_id
+        if resolved_chapter_id is None and primary.task_id is not None:
+            task_row = (
+                await db.execute(
+                    select(Task.chapter_id, Task.goal_id)
+                    .join(Goal, Goal.id == Task.goal_id)
+                    .where(Task.id == primary.task_id, Goal.user_id == user_id)
+                )
+            ).first()
+            if task_row is not None:
+                if task_row.chapter_id is not None:
+                    resolved_chapter_id = int(task_row.chapter_id)
+                if resolved_goal_id is None and task_row.goal_id is not None:
+                    resolved_goal_id = int(task_row.goal_id)
+
+        current_route = action.get("route")
+        has_practice_route = isinstance(current_route, str) and current_route.startswith("/practice/")
+        if resolved_chapter_id is not None and resolved_goal_id is not None:
+            if has_practice_route:
+                action["meta"]["practice_route"] = current_route
+            action["route"] = f"/lesson/{resolved_goal_id}/{resolved_chapter_id}"
+            action["meta"].setdefault("chapter_id", int(resolved_chapter_id))
+        elif has_practice_route:
+            action["meta"]["practice_route"] = current_route
         else:
-            action["meta"].pop("conversation_id", None)
-        action["route"] = coach_route
+            coach_route, conv_id = await _resolve_task_coach_route(
+                db,
+                user_id,
+                goal_id=resolved_goal_id,
+                task_id=primary.task_id,
+                task_title=primary.title,
+                chapter_id=resolved_chapter_id,
+                material_id=primary.material_id,
+                conversation_id=primary.conversation_id,
+            )
+            if conv_id is not None:
+                action["meta"]["conversation_id"] = conv_id
+            else:
+                action["meta"].pop("conversation_id", None)
+            action["route"] = coach_route
     brief = result["rolling_brief"]
     fallback = bool(excluded and decision.action_id == excluded)
     note = "当前没有其他合适的替代学习项，仍保留原推荐；原项目未被永久跳过。" if fallback else ""
