@@ -120,7 +120,7 @@ function contentBlocks(content: string): ContentBlock[] {
 const OUTLINE_HEADING = /^(第\s*\d+\s*章|\d+(?:\.\d+)*)[\s\u3000]/;
 /** 英文论文图注/表注独占一段时也不挂「问教练」：Fig 2. … / Table 3. … */
 const CAPTION_LEAD = /^(?:图|表|Figure|Fig\.?|Table|Tab\.?)\s*\d+(?:\s*[-－—–]\s*\d+)?\s*[.:：、]/i;
-const HEADING_MAX_LEN = 80;
+const HEADING_MAX_LEN = 120;
 /** 图注：独占一段的「图 1-1 电子封装工程」 */
 const FIGURE_CAPTION = /^图\s*(\d+)\s*[-－—]\s*(\d+)/
 
@@ -183,8 +183,8 @@ function askAnchorBody(text: string): string | null {
   if (!trimmed || headingText(trimmed) || figureLabelOf(trimmed)) return null
   if (CAPTION_LEAD.test(trimmed)) return null
   if (TOC_LEADER.test(trimmed)) return null
-  // 无句读的短碎片（页眉残留、作者/单位行）不挂锚点，免得整页都是按钮
-  if (!/[。！？.!?；;：:]/.test(trimmed) && trimmed.length < 40) return null
+  // 标题/作者/脚注/表头残片大多没有句末标点；只有完整句子的段落才值得挂「问教练」
+  if (!/[。！？.!?…](?:["'”’」』）)\]]*)$/.test(trimmed)) return null
   if (/^(```|~~~)/.test(trimmed)) return null
   if (trimmed.startsWith('|')) return null
   if (/^(!\[|<img\b)/i.test(trimmed)) return null
