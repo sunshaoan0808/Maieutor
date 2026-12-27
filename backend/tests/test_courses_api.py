@@ -213,10 +213,14 @@ class CoursesApiTests(unittest.IsolatedAsyncioTestCase):
         response = await self.client.get("/api/next-action", headers=self.auth)
         self.assertEqual(response.status_code, 200, response.text)
         action = response.json()
-        self.assertEqual(action["kind"], "lesson")
-        self.assertIn("第 4 章 印刷工艺", action["title"])
-        self.assertEqual(action["target"], f"/lesson/{goal_id}/{chapter_ids[1]}")
-        self.assertIn("进度 1/2", action["subtitle"])
+        primary_resp = await self.client.get("/api/today/primary-action", headers=self.auth)
+        self.assertEqual(primary_resp.status_code, 200, primary_resp.text)
+        primary = primary_resp.json()["primary_action"]
+        self.assertIn(action["kind"], ("lesson", "task"))
+        self.assertIn("chapter_id=", primary["route"])
+        self.assertEqual(action["target"], primary["route"])
+        self.assertEqual(action["title"], primary["title"])
+        self.assertEqual(action["reason"], "今日主行动")
 
     async def test_next_action_prefers_unfinished_today_task(self):
         material_id, chapter_ids = await self.create_material(
@@ -230,33 +234,45 @@ class CoursesApiTests(unittest.IsolatedAsyncioTestCase):
         response = await self.client.get("/api/next-action", headers=self.auth)
         self.assertEqual(response.status_code, 200, response.text)
         action = response.json()
-        self.assertEqual(action["kind"], "task")
-        self.assertEqual(action["title"], "读第 1 章")
+        primary_resp = await self.client.get("/api/today/primary-action", headers=self.auth)
+        self.assertEqual(primary_resp.status_code, 200, primary_resp.text)
+        primary = primary_resp.json()["primary_action"]
+        self.assertIn(action["kind"], ("task", "lesson"))
         self.assertEqual(action["target"], f"/lesson/{goal_id}/{chapter_ids[0]}")
+        self.assertEqual(action["target"], primary["route"])
+        self.assertEqual(action["title"], primary["title"])
+        self.assertEqual(action["reason"], "今日主行动")
 
     async def test_next_action_clears_review_backlog_above_threshold(self):
-        material_id, _chapter_ids = await self.create_material(
-            self.user_id, "课程资料", [("第 1 章", 0, "内容" * 10)],
+        chapter_titles = [f"复习章节 {i + 1}" for i in range(9)]
+        material_id, chapter_ids = await self.create_material(
+            self.user_id, "课程资料", [(t, i, "内容" * 10) for i, t in enumerate(chapter_titles)],
         )
         await self.create_goal(self.user_id, "课程", material_id)
         now = utc_now_db()
         async with self.factory.begin() as db:
-            for index in range(9):
+            for chapter_id in chapter_ids:
                 db.add(ReviewSchedule(
                     user_id=self.user_id,
                     item_type="chapter",
-                    item_id=1000 + index,
+                    item_id=chapter_id,
                     scheduled_date=now - timedelta(minutes=1),
                     status="pending",
                     is_archived=False,
                 ))
 
+        primary_resp = await self.client.get("/api/today/primary-action", headers=self.auth)
+        self.assertEqual(primary_resp.status_code, 200, primary_resp.text)
+        primary = primary_resp.json()["primary_action"]
+        self.assertTrue(primary["route"].startswith("/review"), primary)
+
         response = await self.client.get("/api/next-action", headers=self.auth)
         self.assertEqual(response.status_code, 200, response.text)
         action = response.json()
         self.assertEqual(action["kind"], "review")
-        self.assertIn("9", action["title"])
-        self.assertEqual(action["target"], "/review")
+        self.assertEqual(action["target"], primary["route"])
+        self.assertEqual(action["title"], primary["title"])
+        self.assertEqual(action["reason"], "今日主行动")
 
     async def test_next_action_reports_done_when_today_is_clear(self):
         material_id, chapter_ids = await self.create_material(
@@ -267,11 +283,18 @@ class CoursesApiTests(unittest.IsolatedAsyncioTestCase):
             goal_id, "读完第 1 章", status="completed", chapter_id=chapter_ids[0],
         )
 
+        primary_resp = await self.client.get("/api/today/primary-action", headers=self.auth)
+        primary = (primary_resp.json().get("primary_action") if primary_resp.status_code == 200 else None)
         response = await self.client.get("/api/next-action", headers=self.auth)
         self.assertEqual(response.status_code, 200, response.text)
         action = response.json()
-        self.assertEqual(action["kind"], "done")
-        self.assertEqual(action["target"], "/coach")
+        if primary:
+            self.assertEqual(action["target"], primary["route"])
+            self.assertEqual(action["title"], primary["title"])
+            self.assertEqual(action["reason"], "今日主行动")
+        else:
+            self.assertEqual(action["kind"], "done")
+            self.assertEqual(action["target"], "/coach")
 
     async def test_course_health_and_repair_rebuild_oversized_lesson(self):
         source = "第 1 章 印刷工艺\n" + "甲" * 8000

@@ -17,6 +17,7 @@ const api = vi.hoisted(() => ({
   skipReviewTask: vi.fn(),
   listWrongQuestions: vi.fn(),
   retractWrongQuestion: vi.fn(),
+  getReviewSummary: vi.fn(),
 }))
 
 vi.mock('../../services/reviewApi', () => api)
@@ -31,6 +32,7 @@ beforeEach(() => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
   vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
   vi.clearAllMocks()
+  api.getReviewSummary.mockResolvedValue({ cards_due: 0, wrong_due: 0, tasks_due: 0, total_due: 0, items: [] })
   host = document.createElement('div')
   document.body.append(host)
   root = createRoot(host)

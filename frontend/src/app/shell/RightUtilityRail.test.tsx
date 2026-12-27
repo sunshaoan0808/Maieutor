@@ -35,6 +35,7 @@ vi.mock('../../services/materialApi', () => ({
 }))
 vi.mock('../../services/reviewApi', () => ({
   getDueReviewCount: (...args: unknown[]) => mocks.getDueReviewCount(...args),
+  getReviewSummary: vi.fn(async () => ({ cards_due: 0, wrong_due: 0, tasks_due: 0, total_due: 0, items: [] })),
 }))
 vi.mock('../../services/pomodoroApi', () => ({
   getDailyStats: (...args: unknown[]) => mocks.getDailyStats(...args),

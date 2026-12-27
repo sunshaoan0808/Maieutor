@@ -378,8 +378,9 @@ class M3ReviewTests(unittest.IsolatedAsyncioTestCase):
         data = resp.json()
         self.assertEqual(data["cards_due"], 3)
         self.assertEqual(data["wrong_due"], 1)
-        # tasks = wrong 关联的 question schedule + 手动 chapter schedule
-        self.assertEqual(data["tasks_due"], 2)
+        # question 类型 review schedule 已计入 wrong_due，tasks_due 只统计 chapter 任务，避免重复
+        self.assertEqual(data["tasks_due"], 1)
+        self.assertEqual(data["total_due"], 5)
         # items 合并去重、按 due 排序、前 8 条
         self.assertLessEqual(len(data["items"]), 8)
         # 验证每项结构
