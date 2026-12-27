@@ -9,6 +9,7 @@ import {
   CheckCircle2,
   ChevronDown,
   Highlighter,
+  Languages,
   ListTree,
   MessageCircle,
   RefreshCw,
@@ -68,6 +69,8 @@ import {
   type LessonDetail,
   type LessonFigure,
 } from '../../services/lessonApi'
+import { MaterialTranslationPanel } from '../materials/MaterialTranslationPanel'
+import { isEnglishDominantText } from '../../services/materialTranslationApi'
 import { isPaperAuthorLine, isPaperTitleLine, reflowPdfText } from '../materials/pdfText'
 import s from './lesson.module.css'
 
@@ -389,6 +392,7 @@ function LessonView({ goalId, chapterId }: { goalId: number; chapterId: number }
   const chapterText = chapter?.content ?? ''
   const currentChapterId = chapter?.id ?? null
   const hasAnchor = chapterBase != null && chapterText.length > 0
+  const translationEligible = materialId != null && isEnglishDominantText(chapterText)
   const marksKey = useCallback(
     (kind: 'highlights' | 'annotations' | 'bookmarks') =>
       ['lesson-marks', kind, materialId] as const,
@@ -443,6 +447,7 @@ function LessonView({ goalId, chapterId }: { goalId: number; chapterId: number }
   )
 
   const [marksOpen, setMarksOpen] = useState(false)
+  const [translationOpen, setTranslationOpen] = useState(false)
   const [markBusy, setMarkBusy] = useState(false)
   const [draft, setDraft] = useState<{ quote: string; start: number; end: number; body: string } | null>(null)
 
@@ -1033,29 +1038,50 @@ function LessonView({ goalId, chapterId }: { goalId: number; chapterId: number }
                 <BookOpen size={15} aria-hidden style={{ verticalAlign: '-2px', marginRight: '0.375rem' }} />
                 {tr('本课原文')}
               </h2>
-              {hasAnchor && (
+              {(translationEligible || hasAnchor) && (
                 <div className={s.markBar}>
-                  <button
-                    type="button"
-                    className={s.markBtn}
-                    onClick={() => void addChapterBookmark()}
-                    disabled={markBusy}
-                  >
-                    <BookmarkIcon size={14} aria-hidden />
-                    {tr('加书签')}
-                  </button>
-                  <button
-                    type="button"
-                    className={s.markBtn}
-                    aria-expanded={marksOpen}
-                    onClick={() => setMarksOpen(open => !open)}
-                  >
-                    <StickyNote size={14} aria-hidden />
-                    {markCount > 0 ? trf('标记 {0}', [markCount]) : tr('标记')}
-                  </button>
+                  {translationEligible && (
+                    <button
+                      type="button"
+                      className={s.markBtn}
+                      aria-expanded={translationOpen}
+                      onClick={() => setTranslationOpen(open => !open)}
+                    >
+                      <Languages size={14} aria-hidden />
+                      {tr('中文翻译')}
+                    </button>
+                  )}
+                  {hasAnchor && (
+                    <>
+                      <button
+                        type="button"
+                        className={s.markBtn}
+                        onClick={() => void addChapterBookmark()}
+                        disabled={markBusy}
+                      >
+                        <BookmarkIcon size={14} aria-hidden />
+                        {tr('加书签')}
+                      </button>
+                      <button
+                        type="button"
+                        className={s.markBtn}
+                        aria-expanded={marksOpen}
+                        onClick={() => setMarksOpen(open => !open)}
+                      >
+                        <StickyNote size={14} aria-hidden />
+                        {markCount > 0 ? trf('标记 {0}', [markCount]) : tr('标记')}
+                      </button>
+                    </>
+                  )}
                 </div>
               )}
             </div>
+            {translationEligible && translationOpen && (
+              <MaterialTranslationPanel
+                materialId={materialId as number}
+                onClose={() => setTranslationOpen(false)}
+              />
+            )}
             {blocks.length === 0 ? (
               <p className={s.cardMuted}>{tr('本章还没有可阅读的原文。')}</p>
             ) : (

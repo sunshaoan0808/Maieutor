@@ -2,6 +2,7 @@ import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
+import { TooltipProvider } from '../../ui'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { LessonBundleResponse, LessonDetail, LessonPack } from '../../services/lessonApi'
 import { LessonPage } from './LessonPage'
@@ -157,14 +158,16 @@ async function settle() {
 function renderPage() {
   return act(async () => {
     root.render(
-      <QueryClientProvider client={qc}>
-        <MemoryRouter initialEntries={['/lesson/7/10']}>
+      <TooltipProvider>
+        <QueryClientProvider client={qc}>
+          <MemoryRouter initialEntries={['/lesson/7/10']}>
           <Routes>
             <Route path="/lesson/:goalId/:chapterId" element={<LessonPage />} />
             <Route path="/anki" element={<div>记忆卡列表</div>} />
           </Routes>
         </MemoryRouter>
-      </QueryClientProvider>,
+        </QueryClientProvider>
+      </TooltipProvider>
     )
   })
 }
@@ -546,6 +549,37 @@ describe('LessonPage', () => {
 
     expect(host.textContent).toContain('正文一段。')
     expect(host.textContent).not.toContain('pdf_images')
+  })
+
+  it('shows the Chinese translation toggle on English chapters only', async () => {
+    const originalFetch = globalThis.fetch
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) => {
+      if (String(input).includes('/translation')) {
+        return Promise.resolve({
+          ok: true,
+          json: async () => ({ content: '中文译文正文', stale: false }),
+        } as Response)
+      }
+      return originalFetch(input, init)
+    })
+    const English = 'The interfacial evolution of solder joints under thermal aging is discussed in detail. '.repeat(4)
+    setLesson({
+      ...detail,
+      lesson,
+      chapter: { ...detail.chapter, material_id: 24, content: `[第 1 页]\n${English}` },
+    })
+
+    await renderPage()
+    await settle()
+
+    const toggle = buttonWithText('中文翻译')
+    expect(toggle.getAttribute('aria-expanded')).toBe('false')
+    await act(async () => toggle.click())
+    await settle()
+
+    expect(host.querySelector('[data-testid="material-translation-panel"]')).not.toBeNull()
+    expect(host.textContent).toContain('中文译文正文')
+    fetchSpy.mockRestore()
   })
 
   it('正文段落末尾有问教练锚点：带本段最多 300 字和章节 id，标题/表格不挂', async () => {
