@@ -367,7 +367,7 @@ async def test_corroborated_learning_direction_and_ephemeral_chatter_do_not_spam
             )
             assert corroborated == "auto_remembered"
 
-            # 3) Uncorroborated major direction still requires user confirmation
+            # 3) Uncorroborated major direction MUST NOT auto-confirm (silent tentative observation)
             unrelated = await _apply_memory_candidate(
                 db, user_id=uid, conversation_id=int(conv.id),
                 user_rows={int(u_msg.id): u_msg}, assistant_id=None,
@@ -382,7 +382,7 @@ async def test_corroborated_learning_direction_and_ephemeral_chatter_do_not_spam
                 ),
                 corroborating_corpus=corpus,
             )
-            assert unrelated == "needs_confirmation"
+            assert unrelated == "observed_tentative"
     finally:
         await engine.dispose()
 

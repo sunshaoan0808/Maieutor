@@ -160,7 +160,10 @@ class CriticalPathSmokeTests(unittest.IsolatedAsyncioTestCase):
 
         updated = await self.client.patch(
             f"/api/materials/{material_id}",
-            json={"content": "replacement vector lifecycle"},
+            json={
+                "content": "replacement vector lifecycle",
+                "expected_content_revision": material["content_revision"],
+            },
             headers=headers,
         )
         self.assertEqual(updated.status_code, 200, updated.text)

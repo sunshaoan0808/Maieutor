@@ -187,7 +187,7 @@ async def test_reusable_style_guards_polarity_sensitive_conflict_correction_and_
         db.add(existing)
         await db.flush()
 
-        # 1) Polarity reversal MUST stay staged
+        # 1) Polarity reversal MUST NOT auto-activate (falls into silent tentative observation)
         bad_pol = MemoryCandidate(
             key="style_bad_pol",
             value="学习章节时不要使用 Mermaid 思维导图展示知识点及已学/未学状态",
@@ -202,7 +202,7 @@ async def test_reusable_style_guards_polarity_sensitive_conflict_correction_and_
                 db, user_id=uid, conversation_id=cid,
                 user_rows={m1.id: m1}, assistant_id=None, candidate=bad_pol, enforce_daily_cap=False,
             )
-            == "needs_confirmation"
+            == "observed_tentative"
         )
 
         # 2) Sensitive style MUST stay staged
@@ -242,7 +242,7 @@ async def test_reusable_style_guards_polarity_sensitive_conflict_correction_and_
         )
         assert existing.status == "active"
 
-        # 4) Later-corrected style MUST stay staged
+        # 4) Later-corrected style MUST NOT auto-activate (falls into silent tentative observation)
         corrected_style = MemoryCandidate(
             key="style_corrected",
             value="偏好先用表格对比易混概念",
@@ -258,7 +258,7 @@ async def test_reusable_style_guards_polarity_sensitive_conflict_correction_and_
                 user_rows={m3.id: m3, m4.id: m4}, assistant_id=None, candidate=corrected_style,
                 enforce_daily_cap=False,
             )
-            == "needs_confirmation"
+            == "observed_tentative"
         )
 
         # 5) Ephemeral conditional chatter MUST be dropped (return None), never auto-activated
@@ -279,7 +279,7 @@ async def test_reusable_style_guards_polarity_sensitive_conflict_correction_and_
             is None
         )
 
-        # 6) Ungrounded / speculative inferred style MUST stay staged
+        # 6) Ungrounded / speculative inferred style MUST NOT auto-activate
         ungrounded = MemoryCandidate(
             key="style_ungrounded",
             value="偏好苏格拉底式连续追问",
@@ -294,7 +294,7 @@ async def test_reusable_style_guards_polarity_sensitive_conflict_correction_and_
                 db, user_id=uid, conversation_id=cid,
                 user_rows={m6.id: m6}, assistant_id=None, candidate=ungrounded, enforce_daily_cap=False,
             )
-            == "needs_confirmation"
+            == "observed_tentative"
         )
 
         # 7) Chapter-ephemeral paraphrased style MUST NOT auto-activate via _grounded_reusable_style
@@ -314,7 +314,7 @@ async def test_reusable_style_guards_polarity_sensitive_conflict_correction_and_
                 user_rows={m1.id: m1}, assistant_id=None, candidate=ephemeral_scope_style,
                 enforce_daily_cap=False,
             )
-            == "needs_confirmation"
+            == "observed_tentative"
         )
 
 
@@ -343,7 +343,7 @@ async def test_weakness_single_slip_blocked_but_recurring_markers_and_repeated_m
         db.add_all([slip_msg, recurring_msg, rep1, rep2, neg1, neg2])
         await db.flush()
 
-        # 1) Single accidental slip MUST stay staged
+        # 1) Single accidental slip MUST NOT auto-activate (enters silent tentative observation)
         slip_cand = MemoryCandidate(
             key="slip_weakness",
             value="这题我刚才不小心算错了",
@@ -358,7 +358,7 @@ async def test_weakness_single_slip_blocked_but_recurring_markers_and_repeated_m
                 user_rows={slip_msg.id: slip_msg}, assistant_id=None, candidate=slip_cand,
                 enforce_daily_cap=False,
             )
-            == "needs_confirmation"
+            == "observed_tentative"
         )
 
         # 2) Expanded recurring marker ("容易混") auto-confirms when stated & grounded
@@ -412,7 +412,7 @@ async def test_weakness_single_slip_blocked_but_recurring_markers_and_repeated_m
                 user_rows={neg1.id: neg1, neg2.id: neg2}, assistant_id=None, candidate=negated_cand,
                 enforce_daily_cap=False,
             )
-            == "needs_confirmation"
+            == "observed_tentative"
         )
 
 
