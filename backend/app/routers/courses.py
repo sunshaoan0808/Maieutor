@@ -31,6 +31,7 @@ from app.services.course_outcomes import generate_and_store_course_outcomes
 from app.services.curriculum_quality import audit_curriculum
 from app.services.curriculum_repair import repair_material_curriculum
 from app.services.review_due_count import count_due_reviews
+from app.services.today_primary_action_service import resolve_today_primary_action
 from app.services.user_today import user_today
 from app.utils.utc import utc_now_db
 
@@ -377,6 +378,33 @@ async def get_next_action(
     current_user: User = Depends(get_current_user),
 ):
     user_id = int(current_user.id)
+    resolved_primary = await resolve_today_primary_action(db, user_id)
+    raw_primary = resolved_primary.get("primary_action") if isinstance(resolved_primary, dict) else None
+    if isinstance(raw_primary, dict) and raw_primary.get("kind") != "first_material":
+        route = raw_primary.get("route") or ""
+        if isinstance(route, str) and route:
+            if route.startswith("/review"):
+                kind = "review"
+            elif route.startswith("/lesson/"):
+                kind = "lesson"
+            else:
+                kind = "task"
+            subtitle_parts: list[str] = []
+            est = raw_primary.get("estimated_minutes")
+            if est:
+                subtitle_parts.append(f"预计 {int(est)} 分钟")
+            handoff = str(raw_primary.get("handoff") or "").strip()
+            if handoff:
+                subtitle_parts.append(handoff)
+            subtitle = " · ".join(subtitle_parts) or str(raw_primary.get("badge") or "今日主行动")
+            return NextActionResponse(
+                kind=kind,
+                title=str(raw_primary.get("title") or ""),
+                subtitle=subtitle,
+                target=route,
+                reason="今日主行动",
+            )
+
     snapshot = await _course_snapshot(db, user_id)
     courses: list[dict] = snapshot["courses"]
     primary_id = snapshot["primary_goal_id"]

@@ -635,6 +635,7 @@ class ReviewSummaryResponse(BaseModel):
     cards_due: int
     wrong_due: int
     tasks_due: int
+    total_due: int
     items: list[ReviewSummaryItem]
 
 
@@ -675,8 +676,16 @@ async def get_review_summary(
     )
     wrong_due = int(wrong_due_result.scalar() or 0)
     
-    # 3) ReviewSchedule 到期数（复用现有逻辑）
-    tasks_due = await count_due_reviews(db, user_id, now)
+    # 3) ReviewSchedule 到期数（仅 chapter 任务，question 已计入 wrong_due）
+    tasks_due = int((await db.scalar(
+        select(func.count(ReviewSchedule.id)).where(
+            ReviewSchedule.user_id == user_id,
+            ReviewSchedule.is_archived.is_(False),
+            ReviewSchedule.status == "pending",
+            ReviewSchedule.scheduled_date <= now,
+            ReviewSchedule.item_type != "question",
+        )
+    )) or 0)
     
     # 4) 合并三类，按 due_at 升序取前 8 条
     items = []
@@ -723,6 +732,7 @@ async def get_review_summary(
             ReviewSchedule.is_archived.is_(False),
             ReviewSchedule.status == "pending",
             ReviewSchedule.scheduled_date <= now,
+            ReviewSchedule.item_type != "question",
         ).order_by(ReviewSchedule.scheduled_date.asc()).limit(8)
     )
     tasks = list(task_result.scalars().all())
@@ -758,6 +768,7 @@ async def get_review_summary(
         cards_due=cards_due,
         wrong_due=wrong_due,
         tasks_due=tasks_due,
+        total_due=cards_due + wrong_due + tasks_due,
         items=items,
     )
 
