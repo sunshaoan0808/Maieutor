@@ -22,6 +22,7 @@ import {
   completeReviewTask,
   deleteReviewTask,
   getReviewContent,
+  getReviewSummary,
   listReviewTasks,
   skipReviewTask,
   submitReviewAnswers,
@@ -119,6 +120,12 @@ export function ReviewPage() {
     queryKey: qk.reviewTasks(scope, kind), queryFn: () => listReviewTasks(scope, kind),
     ...(targeted && { refetchOnMount: false, retry: false }),
   })
+  const summary = useQuery({
+    queryKey: ['review', 'summary'],
+    queryFn: getReviewSummary,
+    staleTime: 60_000,
+    enabled: typeof getReviewSummary === 'function',
+  })
   const wrong = useQuery({ queryKey: qk.wrongQuestions, queryFn: () => listWrongQuestions(), staleTime: 60_000 })
 
   usePageChrome({ title: '复习' })
@@ -193,17 +200,27 @@ export function ReviewPage() {
   return (
     <Page width="reading">
       <PageHeader
-        kicker={<><BookOpenCheck aria-hidden />主动回忆</>}
-        title="复习"
+        kicker={<><BookOpenCheck aria-hidden />错题主动回忆</>}
+        title="错题复习"
         lead="先别看答案。用自己的话把记得的说出来，再对照答案给自己打分，间隔会据此调整。"
         actions={
           list.length > 0 && (
             <Button variant="primary" icon={<BookOpen />} onClick={() => setSession(list)}>
-              开始复习 {list.length} 项
+              开始复习错题 {list.length} 项
             </Button>
           )
         }
       />
+
+      {(summary.data?.cards_due ?? 0) > 0 && (
+        <Notice
+          tone="evidence"
+          className={s.toolbar}
+          actions={<Button size="sm" variant="secondary" onClick={() => navigate('/anki')}>{tr('去做记忆卡')}</Button>}
+        >
+          {trf('另有 {0} 张记忆卡到期', [summary.data!.cards_due])}
+        </Notice>
+      )}
 
       {unavailable && (
         <Notice role="status" tone="warning" title={tr('暂时无法开始这条建议')} className={s.toolbar}

@@ -360,7 +360,7 @@ export function TodayPage() {
         <NoteMorningProbeCard />
       </Suspense>
 
-      <details className={s.focusMore}>
+      <details className={s.focusMore} open>
         <summary className={s.focusMoreSummary}>
           <span>{tr('今日其他')}</span>
           <span className={s.focusMoreHint}>{tr('任务、复习与学习数据')}</span>
@@ -508,6 +508,7 @@ function TopHeader({ data, activeDays }: { data: Data; activeDays: number }) {
   const q = data.quote.data
   const studyMinutes = Math.round(data.dashboard.data?.today_study_minutes ?? 0)
   const dueReviews = data.dashboard.data?.due_review_count ?? 0
+  const dueCards = (data.dashboard.data as { due_card_count?: number } | undefined)?.due_card_count ?? 0
 
   return (
     <header className={s.topBar}>
@@ -537,6 +538,12 @@ function TopHeader({ data, activeDays }: { data: Data; activeDays: number }) {
           <Link to="/review" className={`${s.metricItem} ${s.metricLink}`}>
             <span className={s.metricLabel}>{tr('待复习')}</span>
             <strong className={`${s.metricValue} ${s.metricEvidence} mx-num`}>{trf('{0} 项', [dueReviews])}</strong>
+          </Link>
+        )}
+        {dueCards > 0 && (
+          <Link to="/anki" className={`${s.metricItem} ${s.metricLink}`}>
+            <span className={s.metricLabel}>{tr('记忆卡')}</span>
+            <strong className={`${s.metricValue} ${s.metricEvidence} mx-num`}>{trf('{0} 张', [dueCards])}</strong>
           </Link>
         )}
         <Button
@@ -598,6 +605,14 @@ function TodayTasksCard({
   const doneCount =
     goalTasks.filter(t => t.status === 'completed').length +
     planTasks.filter(t => t.done).length
+  const overdueCount = useMemo(
+    () => (data.tasks.data ?? []).filter(t =>
+      t.status !== 'completed'
+      && typeof t.planned_date === 'string'
+      && t.planned_date.slice(0, 10) < data.today,
+    ).length,
+    [data.tasks.data, data.today],
+  )
 
   const persistPlanUpdate = async (buildNext: (currentContent: string) => string) => {
     if (savingPlan) return
@@ -720,6 +735,15 @@ function TodayTasksCard({
             {tr('添加')}
           </button>
         </form>
+
+        {overdueCount > 0 && (
+          <div className={s.taskOverdue}>
+            <span>{trf('{0} 项逾期任务', [overdueCount])}</span>
+            <Button size="sm" variant="editorial" iconRight={<ArrowRight size={12} />} onClick={() => navigate('/plans')}>
+              {tr('去课程计划')}
+            </Button>
+          </div>
+        )}
 
         {data.tasks.isLoading || (planLoading && totalCount === 0) ? (
           <div className={s.skelStack}>
@@ -861,7 +885,15 @@ function TodayTasksCard({
             return null
           }
 
+          const totalDue = typeof summary?.total_due === 'number' ? summary.total_due : null
+
           return (
+            <>
+              {totalDue != null && totalDue > 0 && (
+                <div className={s.reviewTotal} aria-label={tr('复习汇总')}>
+                  {trf('共 {0} 项到期', [totalDue])}
+                </div>
+              )}
             <div className={s.reviewChips} role="list" aria-label={tr('到期复习')}>{
               effectiveCards > 0 && (
                 <Link
@@ -901,6 +933,7 @@ function TodayTasksCard({
               )}
               {reviewChip}
             </div>
+            </>
           )
         })()}
       </section>

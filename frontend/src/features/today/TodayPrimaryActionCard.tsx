@@ -274,7 +274,7 @@ export function TodayPrimaryActionCard({
           <p>{basisText}</p>
           {briefFocus && briefFocus !== action.handoff && briefFocus !== basisText && <p>{briefFocus}</p>}
           {counts && counts.total_due > 0 && (
-            <p>{trf('有 {0} 项待复习，今天可以先做这一件。', [counts.total_due])}</p>
+            <p>{trf('当前课程有 {0} 项待复习，今天可以先做这一件。', [counts.total_due])}</p>
           )}
         </div>
       </ActionDisclosure>

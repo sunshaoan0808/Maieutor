@@ -203,6 +203,7 @@ export interface ReviewSummary {
   cards_due: number
   wrong_due: number
   tasks_due: number
+  total_due?: number
   items: Array<{
     kind: 'card' | 'wrong' | 'task'
     id: number
