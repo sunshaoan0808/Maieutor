@@ -606,12 +606,12 @@ function TodayTasksCard({
     goalTasks.filter(t => t.status === 'completed').length +
     planTasks.filter(t => t.done).length
   const overdueCount = useMemo(
-    () => (data.tasks.data ?? []).filter(t =>
+    () => (data.goalTasks?.data ?? data.tasks.data ?? []).filter(t =>
       t.status !== 'completed'
       && typeof t.planned_date === 'string'
       && t.planned_date.slice(0, 10) < data.today,
     ).length,
-    [data.tasks.data, data.today],
+    [data.goalTasks?.data, data.tasks.data, data.today],
   )
 
   const persistPlanUpdate = async (buildNext: (currentContent: string) => string) => {

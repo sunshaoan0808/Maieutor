@@ -786,6 +786,11 @@ describe('TodayPage redesigned cockpit', () => {
   it('opens the today-other section by default and shows overdue tasks with a plan link', async () => {
     const data = buildTodayData()
     ;(data as unknown as { tasks: unknown }).tasks = {
+      data: [],
+      isLoading: false,
+      isError: false,
+    }
+    ;(data as unknown as { goalTasks: unknown }).goalTasks = {
       data: [{
         id: 7,
         goal_id: 1,

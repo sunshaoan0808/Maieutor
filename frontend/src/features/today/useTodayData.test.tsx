@@ -17,6 +17,7 @@ const mocks = vi.hoisted(() => ({
   getCourses: vi.fn(),
   getNextAction: vi.fn(),
   listDailyTasks: vi.fn(),
+  listGoalTasks: vi.fn(),
   listReviewTasks: vi.fn(),
 }))
 
@@ -38,7 +39,10 @@ vi.mock('../../services/courseApi', () => ({
   getCourses: mocks.getCourses,
   getNextAction: mocks.getNextAction,
 }))
-vi.mock('../../services/goalApi', () => ({ listDailyTasks: mocks.listDailyTasks }))
+vi.mock('../../services/goalApi', () => ({
+  listDailyTasks: mocks.listDailyTasks,
+  listGoalTasks: mocks.listGoalTasks,
+}))
 vi.mock('../../services/reviewApi', () => ({ listReviewTasks: mocks.listReviewTasks }))
 vi.mock('../../stores/authStore', () => ({
   useAuthStore: (selector: (state: { user: { id: number } }) => unknown) => selector({ user: { id: 1 } }),
@@ -77,6 +81,7 @@ beforeEach(() => {
   mocks.afterPaint.ready = false
   mocks.getDashboard.mockResolvedValue({ today_study_minutes: 0, due_review_count: 0 })
   mocks.listDailyTasks.mockResolvedValue([])
+  mocks.listGoalTasks.mockResolvedValue([])
   mocks.listReviewTasks.mockResolvedValue([])
   mocks.getCourses.mockResolvedValue({ courses: [], primary_goal_id: null })
   mocks.getAgentGoalContext.mockResolvedValue({ active_goal: null })

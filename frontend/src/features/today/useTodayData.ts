@@ -15,7 +15,7 @@ import {
 import { getDailyStats } from '../../services/pomodoroApi'
 import { getCurrentQuote } from '../../services/motivationApi'
 import { getCourses, getNextAction } from '../../services/courseApi'
-import { listDailyTasks, type GoalTaskItem } from '../../services/goalApi'
+import { listDailyTasks, listGoalTasks, type GoalTaskItem } from '../../services/goalApi'
 import { studyTaskRoute } from '../../services/studyEntry'
 import { listReviewTasks, type ReviewTaskItem } from '../../services/reviewApi'
 import { qk } from '../../app/queryClient'
@@ -154,6 +154,16 @@ export function useTodayData() {
     enabled: secondaryReady,
     staleTime: 60_000,
   })
+  // Daily tasks only surface the active roadmap frontier; legacy/manual goal
+  // tasks keep their old dates and stay out of today's queue, but the Today
+  // page still needs their overdue count so the plan and Today agree.
+  const activeGoalId = ctx.data?.active_goal?.id ?? null
+  const goalTasks = useQuery({
+    queryKey: ['today', 'goalTasks', activeGoalId],
+    queryFn: () => listGoalTasks(activeGoalId as number),
+    enabled: secondaryReady && activeGoalId != null,
+    staleTime: 60_000,
+  })
   const courses = useQuery({ queryKey: qk.courses, queryFn: getCourses, staleTime: 60_000 })
   const nextAction = useQuery({ queryKey: qk.nextAction, queryFn: getNextAction, enabled: secondaryReady, staleTime: 60_000 })
   const week = useQuery({ queryKey: qk.pomodoroDaily(7), queryFn: () => getDailyStats(7), enabled: secondaryReady, staleTime: 60_000 })
@@ -243,6 +253,7 @@ export function useTodayData() {
     ctx,
     brief,
     tasks,
+    goalTasks,
     reviews,
     courses,
     nextAction,
