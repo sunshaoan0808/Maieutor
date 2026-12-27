@@ -20,7 +20,7 @@ from typing import Any
 from uuid import uuid4
 
 from pydantic import BaseModel, Field
-from sqlalchemy import func, select
+from sqlalchemy import String, cast, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.ai.base import close_provider_safely
@@ -211,26 +211,62 @@ def _coerce_raw_learner_dna(raw: Any) -> dict[str, Any]:
     }
 
 
-def sanitize_learner_dna(raw: dict[str, Any], *, version: int = 1) -> dict[str, Any]:
+_PERSONALITY_LABEL_RE = re.compile(
+    r"(?:马虎|粗心(?:大意)?|懒惰|偷懒|不爱动脑|懒得思考|笨|愚钝|没耐心|浮躁|"
+    r"记性差|记忆力差|天生|性格(?:急躁|内向|马虎|粗心)?|畏难情绪?|"
+    r"\b(?:careless|lazy|stupid|impatient|bad\s+memory|unmotivated)\b)",
+    re.I,
+)
+_CONCRETE_TASK_BEHAVIOR_RE = re.compile(
+    r"(?:题干|条件|步骤|公式|边界|前提|单位|符号|反例|推演|校验|核对|推导|验证|复习|作答|"
+    r"遗漏|漏看|跳步|套用|混淆|概念|定义|证明|计算|题|章|例|"
+    r"\b(?:condition|step|formula|boundary|verify|check|concept|question|problem)\b)",
+    re.I,
+)
+
+
+def _strip_personality_label(text: str) -> str:
+    """Drop bare personality labels; keep concrete task-level behavioral statements."""
+    cleaned = _clean_text(text, 160)
+    if not cleaned:
+        return ""
+    if _PERSONALITY_LABEL_RE.search(cleaned):
+        if not _CONCRETE_TASK_BEHAVIOR_RE.search(cleaned):
+            return ""
+        cleaned = _PERSONALITY_LABEL_RE.sub("", cleaned)
+        cleaned = re.sub(r"[，,、；;：:\s]{2,}", "，", cleaned).strip("，,、；;：: ")
+    return cleaned
+
+
+def sanitize_learner_dna(
+    raw: dict[str, Any],
+    *,
+    version: int = 1,
+    max_evidence_count: int | None = None,
+) -> dict[str, Any]:
     parsed = LearnerDnaSchema.model_validate(_coerce_raw_learner_dna(raw))
     voice = parsed.voice_and_boundaries
     avoid = [_clean_text(item, 80) for item in voice.avoid]
     avoid = [item for item in avoid if item][:6]
 
+    cap = max(1, int(max_evidence_count)) if max_evidence_count is not None else None
     blind_spots: list[dict[str, Any]] = []
     for item in parsed.recurring_blind_spots:
-        pat = _clean_text(item.pattern, 160)
+        pat = _strip_personality_label(item.pattern)
         if not pat:
             continue
+        ev_cnt = max(1, int(item.evidence_count))
+        if cap is not None:
+            ev_cnt = min(ev_cnt, cap)
         blind_spots.append({
             "pattern": pat,
-            "evidence_count": int(item.evidence_count),
+            "evidence_count": ev_cnt,
             "scope": _clean_text(item.scope, 80),
         })
 
     shifts: list[dict[str, str]] = []
     for item in parsed.mental_model_shifts:
-        habit = _clean_text(item.current_habit, 150)
+        habit = _strip_personality_label(item.current_habit)[:150]
         gentle = _clean_text(item.gentle_shift, 170)
         if not habit or not gentle:
             continue
@@ -613,13 +649,21 @@ async def revert_learner_dna(
 
 
 async def _count_substantive_user_turns(db: AsyncSession, user_id: int) -> int:
+    # Count only active, non-staging user turns and deduplicate by variant_group_id so
+    # multiple retries/edits within one turn never inflate the 8-turn threshold.
+    turn_identity = func.coalesce(
+        ChatMessage.variant_group_id,
+        cast(ChatMessage.id, String),
+    )
     return int(
         (await db.scalar(
-            select(func.count(ChatMessage.id))
+            select(func.count(func.distinct(turn_identity)))
             .join(ChatConversation, ChatConversation.id == ChatMessage.conversation_id)
             .where(
                 ChatConversation.user_id == user_id,
                 ChatMessage.role == "user",
+                or_(ChatMessage.is_active_variant.is_(True), ChatMessage.is_active_variant.is_(None)),
+                or_(ChatMessage.status.is_(None), ChatMessage.status != "staging"),
                 func.length(ChatMessage.content) >= 6,
             )
         )) or 0
@@ -844,6 +888,8 @@ async def _collect_learner_snapshot(
         .where(
             ChatConversation.user_id == user_id,
             ChatMessage.role == "user",
+            or_(ChatMessage.is_active_variant.is_(True), ChatMessage.is_active_variant.is_(None)),
+            or_(ChatMessage.status.is_(None), ChatMessage.status != "staging"),
             ChatMessage.created_at >= cutoff,
         )
         .order_by(ChatMessage.id.desc())
@@ -1090,6 +1136,19 @@ async def _collect_learner_snapshot(
         "correction_ids": [c["id"] for c in correction_msgs],
         "wrong_question_ids": wrong_question_ids,
         "feedback_signal_count": feedback_signal_count,
+        "grounded_evidence_source_count": max(
+            1,
+            len(
+                {
+                    *(f"wq:{wid}" for wid in wrong_question_ids),
+                    *(f"quiz:{q['id']}" for q in quiz_feedback_items),
+                    *(f"eval:{e['id']}" for e in eval_feedback_items),
+                    *(f"summary:{s['id']}" for s in summary_feedback_items),
+                    *(f"mem:{m.id}" for m in memories if m.category in ("weakness", "pattern")),
+                    *(f"hyp:{h.id}" for h in hypotheses),
+                }
+            ),
+        ),
         "feedback_hash": feedback_hash,
         "confirmed_memory_keys": confirmed_memory_keys,
         "source_hash": source_hash,
@@ -1174,7 +1233,11 @@ async def run_learner_dna_distillation(
         )
         parsed = parse_structured_json(raw_reply)
         next_version = int(snapshot["existing_version"]) + 1
-        sanitized = sanitize_learner_dna(parsed, version=next_version)
+        sanitized = sanitize_learner_dna(
+            parsed,
+            version=next_version,
+            max_evidence_count=snapshot.get("grounded_evidence_source_count"),
+        )
     except Exception as exc:
         err_code, err_detail = classify_silent_ai_failure(exc)
         logger.warning(

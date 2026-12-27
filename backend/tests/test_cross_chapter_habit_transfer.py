@@ -187,7 +187,7 @@ async def test_reusable_style_guards_polarity_sensitive_conflict_correction_and_
         db.add(existing)
         await db.flush()
 
-        # 1) Polarity reversal MUST NOT auto-activate (falls into silent tentative observation)
+        # 1) Polarity reversal MUST be rejected directly (never enters tentative or promotes on replay)
         bad_pol = MemoryCandidate(
             key="style_bad_pol",
             value="学习章节时不要使用 Mermaid 思维导图展示知识点及已学/未学状态",
@@ -197,12 +197,22 @@ async def test_reusable_style_guards_polarity_sensitive_conflict_correction_and_
             evidence_message_ids=[m1.id],
             evidence_text="希望用 Mermaid 思维导图查看知识点及已学/未学状态",
         )
-        assert (
-            await _apply_memory_candidate(
-                db, user_id=uid, conversation_id=cid,
-                user_rows={m1.id: m1}, assistant_id=None, candidate=bad_pol, enforce_daily_cap=False,
+        for _ in range(10):
+            assert (
+                await _apply_memory_candidate(
+                    db, user_id=uid, conversation_id=cid,
+                    user_rows={m1.id: m1}, assistant_id=None, candidate=bad_pol, enforce_daily_cap=False,
+                )
+                is None
             )
-            == "observed_tentative"
+        assert (
+            await db.scalar(
+                select(UserMemory).where(
+                    UserMemory.user_id == uid,
+                    UserMemory.memory_key == "style_bad_pol",
+                )
+            )
+            is None
         )
 
         # 2) Sensitive style MUST stay staged

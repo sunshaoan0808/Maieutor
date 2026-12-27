@@ -704,6 +704,7 @@ async def list_notes(
 @router.get("/diagnosis-probes")
 async def get_note_diagnosis_probes(
     limit: int = Query(3, ge=1, le=10),
+    include_surfaced: bool = Query(False),
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
@@ -712,8 +713,29 @@ async def get_note_diagnosis_probes(
 
     now = utc_now_db()
     focus = await resolve_learning_focus(db, int(current_user.id), action_only=True, now=now)
-    rows = await list_active_note_probes(db, int(current_user.id), limit=limit, now=now, primary=focus["primary_focus"])
+    rows = await list_active_note_probes(
+        db,
+        int(current_user.id),
+        limit=limit,
+        now=now,
+        primary=focus["primary_focus"],
+        include_surfaced=include_surfaced,
+    )
     return {"items": [serialize_diagnosis_probe(r) for r in rows]}
+
+
+@router.get("/diagnosis-probes/{probe_id}")
+async def get_single_note_diagnosis_probe(
+    probe_id: int,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    from app.services.note_diagnosis_service import get_recoverable_note_probe, serialize_diagnosis_probe
+
+    row = await get_recoverable_note_probe(db, int(current_user.id), probe_id, now=utc_now_db())
+    if row is None:
+        raise HTTPException(status_code=404, detail="诊断引导记录不存在或已失效")
+    return {"item": serialize_diagnosis_probe(row)}
 
 
 @router.post("/diagnose-recent")

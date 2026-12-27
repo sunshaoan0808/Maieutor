@@ -26,6 +26,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.ai.base import close_provider_safely
+from app.ai.model_profile import DEFAULT_CONTEXT_WINDOW, ModelProfile, compute_budget
 from app.ai.structured import parse_structured_json
 from app.config import settings
 from app.models.agent import AgentJob
@@ -36,6 +37,7 @@ from app.services.agent_job_recovery_service import (
     distillation_lease_seconds,
     recover_stale_distillation_jobs,
 )
+from app.services.context_builder import estimate_tokens
 from app.services.distillation_worthiness import assess_distillation_worthiness
 from app.services.silent_ai_policy import (
     call_silent_chat,
@@ -45,6 +47,7 @@ from app.services.silent_ai_policy import (
     get_effective_silent_daily_limits,
     is_silent_agent_in_backoff,
     resolve_silent_timeout,
+    silent_output_budget,
 )
 from app.utils.mutation_lock import lock_user_mutation
 from app.utils.utc import to_utc_iso, utc_now_db
@@ -56,7 +59,11 @@ CHAPTER_DISTILL_SCENARIO = "chapter_distill_v1"
 BOOK_DISTILL_SCENARIO = "book_distill_v1"
 EXTRACTOR_VERSION = "v1"
 BOOK_MIN_CHAPTERS = 3
+# Legacy fallback reference only; actual distillation input budgets follow the active
+# model's resolved context/output window and segment losslessly only when truly oversized.
 MAX_CHAPTER_INPUT_CHARS = 12000
+MIN_DISTILLATION_INPUT_TOKENS = 1200
+MAX_DISTILLATION_SEGMENTS = 12
 TRANSIENT_SKIP_REASONS = frozenset({"backoff", "budget_exhausted", "no_provider"})
 
 _QUESTION_OR_NEGATION_RE = re.compile(
@@ -332,6 +339,216 @@ def verify_chapter_distillation(
         "rejected_count": rejected_count,
     }
     return payload, status
+
+
+def _resolve_distillation_input_token_budget(
+    provider: Any,
+    system_prompt: str,
+    *,
+    base_max_tokens: int = 1800,
+    reasoning_max_tokens: int = 4800,
+) -> int:
+    """Compute available input tokens from the active provider's real context/output limits.
+
+    Never artificially caps large-window models to a fixed 12k char window, while keeping
+    enough headroom for system prompt, output budget, and safety margin on small models.
+    """
+    profile = getattr(provider, "model_profile", None)
+    effective_context: int | None = None
+    safety_margin: int | None = None
+    if isinstance(profile, ModelProfile):
+        budget = compute_budget(profile, input_tokens=0, tool_tokens=0)
+        effective_context = int(budget.effective_context)
+        safety_margin = int(budget.safety_margin)
+    else:
+        raw_ctx = getattr(provider, "context_window", None)
+        if isinstance(raw_ctx, int) and not isinstance(raw_ctx, bool) and raw_ctx > 0:
+            effective_context = raw_ctx
+        else:
+            effective_context = DEFAULT_CONTEXT_WINDOW
+        safety_margin = max(128, (effective_context * 2 + 99) // 100)
+
+    effective_output, _ = silent_output_budget(
+        provider,
+        base_max_tokens,
+        reasoning_max_tokens=reasoning_max_tokens,
+    )
+    # Reserve output space without letting an oversized output ceiling starve the input window.
+    reserved_output = min(
+        int(effective_output),
+        max(int(base_max_tokens), min(int(reasoning_max_tokens), effective_context // 2)),
+    )
+    prompt_overhead = estimate_tokens(system_prompt) + 320
+    available = effective_context - safety_margin - reserved_output - prompt_overhead
+    return max(MIN_DISTILLATION_INPUT_TOKENS, available)
+
+
+def _split_source_for_distillation(text: str, max_input_tokens: int) -> list[str]:
+    """Return ``[text]`` untouched when it fits; otherwise split cleanly without dropping middle/tail."""
+    cleaned = str(text or "").strip()
+    if not cleaned:
+        return []
+    limit = max(MIN_DISTILLATION_INPUT_TOKENS, int(max_input_tokens))
+    if estimate_tokens(cleaned) <= limit:
+        return [cleaned]
+
+    # Split along natural paragraph/line boundaries so no middle or tail text is silently dropped.
+    paragraphs = re.split(r"(\n\s*\n)", cleaned)
+    units: list[str] = []
+    idx = 0
+    while idx < len(paragraphs):
+        piece = paragraphs[idx]
+        sep = paragraphs[idx + 1] if idx + 1 < len(paragraphs) else ""
+        idx += 2
+        block = piece + sep
+        if not block.strip():
+            continue
+        if estimate_tokens(block) <= limit:
+            units.append(block)
+            continue
+        # Oversized single paragraph: fall back to line splitting, then bounded char slices.
+        for line in block.splitlines(keepends=True):
+            if not line.strip():
+                continue
+            if estimate_tokens(line) <= limit:
+                units.append(line)
+                continue
+            approx_chars = max(600, int(len(line) * (limit / max(estimate_tokens(line), limit + 1)) * 0.85))
+            pos = 0
+            while pos < len(line):
+                end = min(len(line), pos + approx_chars)
+                while end > pos + 200 and estimate_tokens(line[pos:end]) > limit:
+                    end = pos + max(200, int((end - pos) * 0.8))
+                units.append(line[pos:end])
+                pos = end
+
+    segments: list[str] = []
+    buf: list[str] = []
+    buf_tokens = 0
+    for unit in units:
+        u_tokens = estimate_tokens(unit)
+        if buf and buf_tokens + u_tokens > limit:
+            segments.append("".join(buf).strip())
+            buf = [unit]
+            buf_tokens = u_tokens
+        else:
+            buf.append(unit)
+            buf_tokens += u_tokens
+    if buf:
+        tail = "".join(buf).strip()
+        if tail:
+            segments.append(tail)
+
+    if len(segments) > MAX_DISTILLATION_SEGMENTS:
+        # Evenly coalesce consecutive chunks so every region (head, middle, tail) stays covered.
+        group_size = (len(segments) + MAX_DISTILLATION_SEGMENTS - 1) // MAX_DISTILLATION_SEGMENTS
+        segments = [
+            "\n\n".join(segments[i:i + group_size])
+            for i in range(0, len(segments), group_size)
+        ]
+    return segments or [cleaned]
+
+
+async def _distill_text_segments(
+    provider: Any,
+    *,
+    full_text: str,
+    header: str,
+    chapter_id: int,
+    source_hash_val: str,
+    page_start: int | None,
+    timeout: float,
+    reasoning_budget: int,
+    base_max_tokens: int = 1800,
+) -> tuple[dict[str, Any], str, int, int]:
+    """Run single-pass distillation when full_text fits, or lossless multi-segment map-merge."""
+    input_budget = _resolve_distillation_input_token_budget(
+        provider,
+        CHAPTER_SYSTEM_PROMPT,
+        base_max_tokens=base_max_tokens,
+        reasoning_max_tokens=reasoning_budget,
+    )
+    segments = _split_source_for_distillation(full_text, input_budget)
+    if len(segments) <= 1:
+        prompt_body = f"{header}\n\n原文：\n{full_text}"
+        est_tokens = max(1400, estimate_tokens(prompt_body) + base_max_tokens)
+        raw_reply = await call_silent_chat(
+            provider,
+            [{"role": "user", "content": prompt_body}],
+            system_prompt=CHAPTER_SYSTEM_PROMPT,
+            temperature=0.1,
+            base_max_tokens=base_max_tokens,
+            reasoning_max_tokens=reasoning_budget,
+            timeout=timeout,
+        )
+        parsed = parse_structured_json(raw_reply)
+        payload, verified_status = verify_chapter_distillation(
+            full_text,
+            parsed,
+            chapter_id=chapter_id,
+            source_hash_val=source_hash_val,
+            page_start=page_start,
+        )
+        return payload, verified_status, 1, est_tokens
+
+    merged_concepts: list[dict[str, Any]] = []
+    seen_keys: set[tuple[str, str]] = set()
+    summaries: list[str] = []
+    total_rejected = 0
+    total_calls = 0
+    total_est_tokens = 0
+    max_merged = max(8, min(16, len(segments) * 4))
+
+    for idx, seg in enumerate(segments, 1):
+        prompt_body = f"{header}（第 {idx}/{len(segments)} 段）\n\n原文：\n{seg}"
+        total_est_tokens += max(1200, estimate_tokens(prompt_body) + base_max_tokens)
+        raw_reply = await call_silent_chat(
+            provider,
+            [{"role": "user", "content": prompt_body}],
+            system_prompt=CHAPTER_SYSTEM_PROMPT,
+            temperature=0.1,
+            base_max_tokens=base_max_tokens,
+            reasoning_max_tokens=reasoning_budget,
+            timeout=timeout,
+        )
+        total_calls += 1
+        parsed = parse_structured_json(raw_reply)
+        seg_payload, _ = verify_chapter_distillation(
+            full_text,
+            parsed,
+            chapter_id=chapter_id,
+            source_hash_val=source_hash_val,
+            page_start=page_start,
+        )
+        total_rejected += int(seg_payload.get("rejected_count") or 0)
+        seg_summary = str(seg_payload.get("summary_index") or "").strip()
+        if seg_summary:
+            summaries.append(seg_summary)
+        for concept in seg_payload.get("concepts") or []:
+            key = (
+                _normalize_quote_text(str(concept.get("title") or "")),
+                _normalize_quote_text(str(concept.get("quote") or ""))[:60],
+            )
+            if key in seen_keys:
+                continue
+            seen_keys.add(key)
+            merged_concepts.append(concept)
+            if len(merged_concepts) >= max_merged:
+                break
+
+    verified_status = "auto_verified" if merged_concepts else "needs_review"
+    combined_summary = "；".join(summaries)[:380].strip()
+    if not combined_summary and merged_concepts:
+        combined_summary = "；".join(
+            f"{c['title']}（{c['supports'][:40]}）" for c in merged_concepts[:4]
+        )[:380]
+    payload = {
+        "summary_index": combined_summary,
+        "concepts": merged_concepts,
+        "rejected_count": total_rejected,
+        "segment_count": len(segments),
+    }
+    return payload, verified_status, total_calls, total_est_tokens
 
 
 async def get_verified_chapter_distillation(
@@ -1863,8 +2080,6 @@ async def run_chapter_distillation(
                 return {"status": "skipped", "reason": "no_provider"}
 
     # Release DB session completely before external model call.
-    prompt_body = f"教材：《{mat_title}》\n章节：《{ch_title}》\n\n原文：\n{text[:MAX_CHAPTER_INPUT_CHARS]}"
-    est_tokens = max(1400, len(prompt_body) // 3 + 1400)
     model_name = str(getattr(provider, "model", type(provider).__name__))[:120]
     timeout = resolve_silent_timeout(
         provider,
@@ -1872,23 +2087,19 @@ async def run_chapter_distillation(
         local_timeout=settings.SILENT_LOCAL_DISTILLATION_TIMEOUT_SECONDS,
     )
     reasoning_budget = max(4800, int(settings.SILENT_DISTILLATION_REASONING_MAX_TOKENS))
+    est_tokens = max(1400, estimate_tokens(text) + 1800)
+    model_calls = 1
     try:
-        raw_reply = await call_silent_chat(
+        payload, verified_status, model_calls, est_tokens = await _distill_text_segments(
             provider,
-            [{"role": "user", "content": prompt_body}],
-            system_prompt=CHAPTER_SYSTEM_PROMPT,
-            temperature=0.1,
-            base_max_tokens=1800,
-            reasoning_max_tokens=reasoning_budget,
-            timeout=timeout,
-        )
-        parsed = parse_structured_json(raw_reply)
-        payload, verified_status = verify_chapter_distillation(
-            text,
-            parsed,
+            full_text=text,
+            header=f"教材：《{mat_title}》\n章节：《{ch_title}》",
             chapter_id=int(chapter_id),
             source_hash_val=s_hash,
             page_start=page_start,
+            timeout=timeout,
+            reasoning_budget=reasoning_budget,
+            base_max_tokens=1800,
         )
     except Exception as exc:
         err_code, err_detail = classify_silent_ai_failure(exc)
@@ -1986,7 +2197,7 @@ async def run_chapter_distillation(
                 "verified_status": verified_status,
                 "concepts": len(payload["concepts"]),
                 "provider_fingerprint": cfg_fp,
-                "usage": {"run_model_calls": 1, "run_estimated_total_tokens": est_tokens},
+                "usage": {"run_model_calls": model_calls, "run_estimated_total_tokens": est_tokens},
             },
         ))
 
@@ -2251,15 +2462,6 @@ async def run_document_distillation(
             except Exception:
                 return {"status": "skipped", "reason": "no_provider"}
 
-    # Sample evenly if a single file is very long (> MAX_CHAPTER_INPUT_CHARS)
-    if len(text) > MAX_CHAPTER_INPUT_CHARS:
-        head_n = int(MAX_CHAPTER_INPUT_CHARS * 0.65)
-        tail_n = MAX_CHAPTER_INPUT_CHARS - head_n
-        excerpt_for_llm = text[:head_n] + "\n\n[...中段略...]\n\n" + text[-tail_n:]
-    else:
-        excerpt_for_llm = text
-
-    prompt_body = f"资料：《{mat_title}》（单篇整文）\n\n原文：\n{excerpt_for_llm}"
     model_name = str(getattr(provider, "model", type(provider).__name__))[:120]
     timeout = resolve_silent_timeout(
         provider,
@@ -2268,18 +2470,16 @@ async def run_document_distillation(
     )
     reasoning_budget = max(4800, int(settings.SILENT_DISTILLATION_REASONING_MAX_TOKENS))
     try:
-        raw_reply = await call_silent_chat(
+        payload, verified_status, _, _ = await _distill_text_segments(
             provider,
-            [{"role": "user", "content": prompt_body}],
-            system_prompt=CHAPTER_SYSTEM_PROMPT,
-            temperature=0.1,
-            base_max_tokens=1800,
-            reasoning_max_tokens=reasoning_budget,
+            full_text=text,
+            header=f"资料：《{mat_title}》（单篇整文）",
+            chapter_id=0,
+            source_hash_val=s_hash,
+            page_start=None,
             timeout=timeout,
-        )
-        parsed = parse_structured_json(raw_reply)
-        payload, verified_status = verify_chapter_distillation(
-            text, parsed, chapter_id=0, source_hash_val=s_hash, page_start=None,
+            reasoning_budget=reasoning_budget,
+            base_max_tokens=1800,
         )
     except Exception as exc:
         err_code, _ = classify_silent_ai_failure(exc)

@@ -8,17 +8,19 @@
 
 需求范围见 [需求基线](requirements.md)，工程实现见 [技术基线](technical.md)，执行顺序以 [路线图](roadmap.md) 为唯一权威来源。
 
-## 2026-12-27 全局题目蒸馏与学习行为教练（设计记录）
+## 2026-12-27 三层渐进式题目蒸馏与学习行为教练（Step 0 已本地落地，P0–P2 方案已瘦身定稿）
 
-已将确认方向写入[需求](requirements.md)和[路线图](roadmap.md)，补充[代码设计、验收编号与试点方法](updates/2026/2026-12-27-question-distillation-and-learning-coach.md)。本次仅维护文档，未变更运行时代码、数据表、发布版本或线上配置。
+已将架构复审结论与三层渐进式蒸馏策略同步写入[需求](requirements.md)、[路线图](roadmap.md)与[设计与验收单](updates/2026/2026-12-27-question-distillation-and-learning-coach.md)，并完成**第零阶段（Step 0）代码落地与定向测试验收**（零数据库迁移，尚未发布线上）。
 
-| 阶段 | 已有基础 | 本轮新增范围的状态 |
+| 阶段 | 已有基础 | 当前状态 |
 | --- | --- | --- |
-| P0 | 教材解析、试卷蒸馏、章节测验、题卡与作答记录 | A01–A07 待实现和补测，首先验证批量处理覆盖与来源版本 |
-| P1 | 教学动作、行为假设、交付回执和后测配对 | B01–B04 待接通、待实际入口验收 |
-| P2 | 迁移校验、自主性分析和实验保护逻辑 | C01–C03 待验证，暂无长期真人效果结论 |
+| **Step 0（已完成）** | 知识蒸馏、记忆三色自治、学习 DNA、笔记诊断与夜读调度 | **本地实现并通过 62 项 SQLite 回归**：① `material_distillation_service.py` 解除 12,000 字硬截断（按真实模型窗口整文直读或无损分段）；② `silent_ai_policy.py` 修复非字符串属性类型防御（既有 `test_m07_interventions.py` 2 项失败转绿）；③ A06 反向偏好直接拒绝、稳定 `root_id` 同源去重与并发锁、DNA 按活跃变体组计轮与人格标签过滤；④ A07 笔记双引文校验、同秒换教材失效、撤权失效、`surfaced` 未答按 ID/状态恢复、夜读 50 人/轮游标轮转覆盖 120 人 |
+| **Step 1（待执行）** | 离线评测思路与真实脏 PDF 样本 | 待跑 3 天离线对照（实验 A 三层漏斗 vs 整卷重蒸、实验 B 实时动态最小反例 vs 预蒸模板、实验 C 脏 PDF/含图/跨文件答案召回） |
+| **P0（待开发）** | 教材解析、试卷切题、章节测验、题卡与作答记录 | 瘦身定稿（A01–A05）：仅增 `question_sources` + `question_analyses`，聚焦 Tier 0 完整解析（含图页引用+跨文件答案）、Tier 1 轻扫、JIT 按需精析与全学科最小反例、0 秒冷启动与单人标错撤回 |
+| **P1（待开发）** | 教学动作、行为假设、交付回执与后测配对 | 待接通（B01–B04）：跨年考法地图、原答反证、五级支架撤提示、精确 UTC 间隔复测 |
+| **P2（远期规划）** | 迁移校验、自主性分析和实验保护逻辑 | 待验证（C01–C03）：跨周自主性、跨学科与作品迁移、教练策略有界试用；STEM 沙箱与共享题库 IRT 明确推迟为远期按需研究 |
 
-基线抽查使用 `maieutor-main@304d2fa3` 加当日未提交改动。执行[设计单](updates/2026/2026-12-27-question-distillation-and-learning-coach.md)末尾的既有测试，后端 56 项、前端 5 个文件 65 项通过。仅覆盖指定范围。此前专项发现的记忆晋级与夜读测试替身问题仍需独立复查。未执行新增业务验收、PostgreSQL 并发、真实模型对照或真人追踪。
+**本轮本地测试证据**：执行 `test_step0_distillation_and_reliability.py`、`test_auto_learner_dna_and_transfer.py`、`test_cross_chapter_habit_transfer.py`、`test_chat_message_variants.py`、`test_silent_memory_autonomy.py`、`test_note_diagnosis_service.py`、`test_m07_interventions.py`、`test_distillation_cancel_and_concurrency.py`、`test_distillation_worthiness.py`、`test_silent_distillation_pipeline.py` 共 10 个后端测试文件，**62 passed, 8 skipped（PG-only）, 0 failed**。尚未执行 PostgreSQL 16 双库回归与线上发布。
 
 ## 2026-12-12：学习成长闭环 1.2（用户路径复核，未发布）
 

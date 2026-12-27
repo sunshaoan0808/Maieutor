@@ -70,9 +70,14 @@ def classify_silent_ai_failure(exc: Exception) -> tuple[str, str]:
     return err_type, err_type
 
 
+def _safe_str_attr(obj: Any, attr: str) -> str:
+    val = getattr(obj, attr, None)
+    return val if isinstance(val, str) else ""
+
+
 def _needs_reasoning_headroom(provider: Any) -> bool:
-    model = str(getattr(provider, "model", "") or "")
-    protocol = str(getattr(provider, "api_protocol", "") or "").lower()
+    model = _safe_str_attr(provider, "model")
+    protocol = _safe_str_attr(provider, "api_protocol").lower()
     if is_thinking_model(model):
         return True
     if protocol == "responses":
@@ -84,8 +89,8 @@ def _needs_reasoning_headroom(provider: Any) -> bool:
         return True
     profile = getattr(provider, "model_profile", None)
     if profile is not None and (
-        bool(getattr(profile, "thinking", False))
-        or bool(getattr(profile, "reasoning", False))
+        getattr(profile, "thinking", False) is True
+        or getattr(profile, "reasoning", False) is True
     ):
         return True
     return False
@@ -104,7 +109,7 @@ def silent_output_budget(
     at the provider ceiling and giving generous headroom so JSON/reasoning outputs
     are not prematurely truncated.
     """
-    model = str(getattr(provider, "model", "") or "")
+    model = _safe_str_attr(provider, "model")
     needs_headroom = _needs_reasoning_headroom(provider)
     profile = getattr(provider, "model_profile", None)
     sources = getattr(profile, "sources", None)
@@ -138,9 +143,9 @@ def silent_output_budget(
 
 def is_local_ai_endpoint(base_url: str | None, provider_name: str | None = None) -> bool:
     """Return True when the configured AI endpoint targets Ollama or a local host."""
-    if (provider_name or "").strip().lower() == "ollama":
+    if isinstance(provider_name, str) and provider_name.strip().lower() == "ollama":
         return True
-    raw = (base_url or "").strip()
+    raw = base_url.strip() if isinstance(base_url, str) else ""
     if not raw:
         return False
     candidate = raw if "://" in raw else f"http://{raw}"

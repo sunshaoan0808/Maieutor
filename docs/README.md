@@ -6,10 +6,11 @@
 
 本目录只保留当前实现基线、仍有效的架构决策、可复用的验证证据和周期更新。需要判断“现在是什么”和“下一步做什么”时，优先阅读现行基线，不要把历史方案当成待办清单。
 
-## 2026-12-27 全局题目蒸馏与学习行为教练
+## 2026-12-27 三层渐进式题目蒸馏与学习行为教练
 
-- [当前路线图](roadmap.md)确定下一批顺序。[设计与验收单](updates/2026/2026-12-27-question-distillation-and-learning-coach.md)列出代码入口、任务依赖、测试夹具和回退策略。当前处于规划阶段。
-- 按任务查看 [P0 专项训练与证据可靠性](updates/2026/2026-12-27-question-distillation-and-learning-coach.md#p0)、[P1 跨卷归纳与行为干预](updates/2026/2026-12-27-question-distillation-and-learning-coach.md#p1)、[P2 自主学习与策略评估](updates/2026/2026-12-27-question-distillation-and-learning-coach.md#p2)。
+- [当前路线图](roadmap.md)确定排期顺序。[设计与验收单](updates/2026/2026-12-27-question-distillation-and-learning-coach.md)记录三层渐进式蒸馏策略、代码入口、任务依赖和回退底线。**第零阶段（Step 0）已完成本地实现与验收**，P0–P2 待按精简方案推进。
+- 按阶段直达 [核心原则与三层策略](updates/2026/2026-12-27-question-distillation-and-learning-coach.md#核心原则与三层策略)、[第零阶段已完成项（Step 0）](updates/2026/2026-12-27-question-distillation-and-learning-coach.md#第零阶段已完成项step-0)、[P0 精简专项训练](updates/2026/2026-12-27-question-distillation-and-learning-coach.md#p0)、[P1 考法地图与行为教练](updates/2026/2026-12-27-question-distillation-and-learning-coach.md#p1)、[P2 自主性与按需增强](updates/2026/2026-12-27-question-distillation-and-learning-coach.md#p2)。
+- 研发离线对照见[研发前置验证与验收](updates/2026/2026-12-27-question-distillation-and-learning-coach.md#研发前置验证与验收)，仅供选型验证，不提供用户入口。
 
 ## 竞品研究与产品验证
 

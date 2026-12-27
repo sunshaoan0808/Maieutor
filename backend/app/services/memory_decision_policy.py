@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from difflib import SequenceMatcher
+import hashlib
 import json
 import re
 import unicodedata
@@ -19,6 +20,15 @@ from app.utils.utc import to_db_utc, to_utc_iso, utc_now_db
 
 TENTATIVE_TTL_DAYS = 14
 TENTATIVE_STATUS = "tentative"
+TENTATIVE_PROMOTE_SIGHTINGS = 2
+_DERIVED_KINDS_REQUIRING_ROOT = frozenset({
+    "summary",
+    "digest_summary",
+    "sleep_summary",
+    "wrong_question_derived",
+    "anki_derived",
+    "derived_chain",
+})
 
 NON_PERSONAL_ACTIVITY_KEYS = frozenset({
     "agent_recent_learning_activity",
@@ -279,7 +289,109 @@ def _parse_evidence_entries(raw: str | None) -> list[dict[str, Any]]:
     return []
 
 
+def extract_evidence_root_id(
+    entry: dict[str, Any] | None,
+    *,
+    source_type: str = "",
+    source_id: str | None = None,
+    source_conversation_id: int | None = None,
+) -> str | None:
+    """Derive a stable root-evidence identifier so derived copies of one event count once.
+
+    Returns ``None`` when a derived evidence chain explicitly lacks an upstream root
+    (such observations may be recorded tentatively but must never auto-promote).
+    """
+    item = entry if isinstance(entry, dict) else {}
+    if item.get("derived_without_root") is True:
+        return None
+    for explicit_key in ("root_id", "root_evidence_id"):
+        if explicit_key in item:
+            raw_root = str(item.get(explicit_key) or "").strip()
+            return raw_root[:160] if raw_root else None
+
+    vg = str(item.get("variant_group_id") or "").strip()
+    if vg:
+        return f"chat_vg:{vg}"[:160]
+
+    turn_id = str(item.get("turn_id") or "").strip()
+    if turn_id:
+        return f"chat_turn:{turn_id}"[:160]
+
+    raw_mids = item.get("evidence_message_ids") or item.get("message_ids")
+    if isinstance(raw_mids, (list, tuple, set)):
+        clean_mids = sorted({str(int(m)) for m in raw_mids if str(m).strip().isdigit()})
+        if clean_mids:
+            return f"chat_msg:{','.join(clean_mids)}"[:160]
+    if item.get("message_id") is not None and str(item.get("message_id")).strip().isdigit():
+        return f"chat_msg:{int(item['message_id'])}"
+
+    for id_key, prefix in (
+        ("attempt_id", "attempt"),
+        ("wrong_question_id", "wrong_question"),
+        ("evaluation_id", "assessment"),
+        ("note_id", "note"),
+    ):
+        raw_val = item.get(id_key)
+        if raw_val is not None and str(raw_val).strip():
+            return f"{prefix}:{str(raw_val).strip()}"[:160]
+
+    src = str(item.get("source") or "").strip()
+    if src:
+        return f"ref:{src}"[:160]
+
+    conv_id = item.get("conversation_id") if item.get("conversation_id") is not None else source_conversation_id
+    excerpt = str(item.get("user_excerpt") or item.get("quote") or "").strip()
+    if conv_id is not None and excerpt:
+        digest = hashlib.sha256(excerpt.encode("utf-8")).hexdigest()[:16]
+        return f"chat_excerpt:{int(conv_id)}:{digest}"
+
+    kind = str(item.get("kind") or source_type or "").strip().lower()
+    if kind in _DERIVED_KINDS_REQUIRING_ROOT:
+        return None
+
+    if conv_id is not None:
+        return f"chat_conv:{int(conv_id)}"
+    clean_sid = str(source_id or "").strip()
+    if clean_sid:
+        return f"src:{clean_sid}"[:160]
+    observed_at = str(item.get("observed_at") or "").strip()
+    if source_type and observed_at:
+        return f"obs:{source_type}:{observed_at}"[:160]
+    return None
+
+
+def _collect_distinct_roots(
+    entries: list[dict[str, Any]],
+    *,
+    source_type: str = "",
+    source_id: str | None = None,
+    source_conversation_id: int | None = None,
+) -> set[str]:
+    roots: set[str] = set()
+    for item in entries:
+        if not isinstance(item, dict):
+            continue
+        stored_roots = item.get("distinct_root_ids")
+        if isinstance(stored_roots, list):
+            for r in stored_roots:
+                rs = str(r or "").strip()
+                if rs:
+                    roots.add(rs)
+        root = extract_evidence_root_id(
+            item,
+            source_type=str(item.get("kind") or source_type or ""),
+            source_id=source_id,
+            source_conversation_id=source_conversation_id,
+        )
+        if root:
+            roots.add(root)
+    return roots
+
+
 def _extract_sighting_count(entries: list[dict[str, Any]]) -> int:
+    roots = _collect_distinct_roots(entries)
+    if roots:
+        return len(roots)
     best = 1
     for item in entries:
         try:
@@ -310,8 +422,11 @@ async def record_or_promote_tentative_memory(
     evidence_list: list[dict[str, Any]] | None = None,
     now: datetime | None = None,
 ) -> tuple[UserMemory, Literal["observed_yellow", "promoted_green"]]:
-    """Store a yellow-tier observation silently, or promote it to green on corroboration."""
-    from app.services.memory_declaration_service import record_automatic_memory_declaration
+    """Store a yellow-tier observation silently, or promote it to green on distinct-root corroboration."""
+    from app.services.memory_declaration_service import (
+        _lock_memory_fact,
+        record_automatic_memory_declaration,
+    )
 
     current = to_db_utc(now) if now is not None else utc_now_db()
     uid = int(user_id)
@@ -319,13 +434,56 @@ async def record_or_promote_tentative_memory(
     val = str(memory_value or "").strip()[:2000]
     cat = str(category or "general").strip()[:50]
 
-    new_entries: list[dict[str, Any]] = []
+    await _lock_memory_fact(db, user_id=uid, fact_key=key)
+
+    raw_entries: list[dict[str, Any]] = []
     if evidence_list:
-        new_entries.extend(dict(item) for item in evidence_list if isinstance(item, dict))
+        raw_entries.extend(dict(item) for item in evidence_list if isinstance(item, dict))
     elif evidence_entry:
-        new_entries.append(dict(evidence_entry))
+        raw_entries.append(dict(evidence_entry))
     else:
-        new_entries.append({"kind": source_type, "observed_at": to_utc_iso(current)})
+        raw_entries.append({"kind": source_type, "observed_at": to_utc_iso(current)})
+
+    new_entries: list[dict[str, Any]] = []
+    incoming_roots: set[str] = set()
+    for item in raw_entries:
+        root_id = extract_evidence_root_id(
+            item,
+            source_type=source_type,
+            source_id=source_id,
+            source_conversation_id=source_conversation_id,
+        )
+        enriched = dict(item)
+        if root_id:
+            enriched["root_id"] = root_id
+            incoming_roots.add(root_id)
+        else:
+            enriched["ungrounded_root"] = True
+        new_entries.append(enriched)
+
+    # Guard against promoting over user-rejected, locked, or conflicting confirmed memories.
+    same_key_rows = list(
+        (
+            await db.scalars(
+                select(UserMemory)
+                .where(
+                    UserMemory.user_id == uid,
+                    UserMemory.memory_key == key,
+                )
+                .order_by(UserMemory.id.desc())
+            )
+        ).all()
+    )
+    blocked_by_user_state = any(
+        (item.status in ("ignored", "inaccurate") or item.review_status == "rejected")
+        or (item.status == "active" and bool(item.is_locked))
+        or (
+            item.status == "active"
+            and item.review_status == "confirmed"
+            and not values_are_consistent_sighting(item.memory_value, val)
+        )
+        for item in same_key_rows
+    )
 
     tentative_rows = list(
         (
@@ -359,7 +517,12 @@ async def record_or_promote_tentative_memory(
                     row.source_conversation_id = source_conversation_id
                 if material_id is not None:
                     row.material_id = material_id
-                reset_entries = [{**new_entries[0], "sighting_count": 1, "autonomy_tier": "yellow"}]
+                reset_entries = [{
+                    **new_entries[0],
+                    "sighting_count": 1 if incoming_roots else 0,
+                    "distinct_root_ids": sorted(incoming_roots),
+                    "autonomy_tier": "yellow",
+                }]
                 row.evidence = json.dumps(reset_entries, ensure_ascii=False)
                 row.expires_at = current + timedelta(days=TENTATIVE_TTL_DAYS)
                 row.last_seen_at = current
@@ -374,12 +537,50 @@ async def record_or_promote_tentative_memory(
 
     if matched is not None:
         old_entries = _parse_evidence_entries(matched.evidence)
-        next_count = _extract_sighting_count(old_entries) + 1
-        merged_entries = (old_entries + new_entries)[-8:]
+        existing_roots = _collect_distinct_roots(
+            old_entries,
+            source_type=str(matched.source_type or ""),
+            source_id=matched.source_id,
+            source_conversation_id=matched.source_conversation_id,
+        )
+        net_new_roots = incoming_roots - existing_roots
+
+        # Same-root replay, ungrounded derived chain, or user-blocked memory must NOT promote.
+        if not incoming_roots or not net_new_roots or blocked_by_user_state:
+            matched.last_seen_at = current
+            matched.updated_at = current
+            if matched.status == TENTATIVE_STATUS:
+                matched.expires_at = current + timedelta(days=TENTATIVE_TTL_DAYS)
+            await db.flush()
+            return matched, "observed_yellow"
+
+        distinct_roots = existing_roots | incoming_roots
+        next_count = len(distinct_roots)
+        net_new_entries = [
+            e for e in new_entries
+            if not e.get("root_id") or e.get("root_id") in net_new_roots
+        ] or new_entries[:1]
+        merged_entries = (old_entries + net_new_entries)[-8:]
+        if next_count < TENTATIVE_PROMOTE_SIGHTINGS:
+            if merged_entries:
+                merged_entries[-1] = {
+                    **merged_entries[-1],
+                    "sighting_count": next_count,
+                    "distinct_root_ids": sorted(distinct_roots),
+                    "autonomy_tier": "yellow",
+                }
+            matched.evidence = json.dumps(merged_entries, ensure_ascii=False)
+            matched.expires_at = current + timedelta(days=TENTATIVE_TTL_DAYS)
+            matched.last_seen_at = current
+            matched.updated_at = current
+            await db.flush()
+            return matched, "observed_yellow"
+
         if merged_entries:
             merged_entries[-1] = {
                 **merged_entries[-1],
                 "sighting_count": next_count,
+                "distinct_root_ids": sorted(distinct_roots),
                 "autonomy_tier": "green",
                 "promoted_at": to_utc_iso(current),
             }
@@ -425,7 +626,8 @@ async def record_or_promote_tentative_memory(
     if first_entries:
         first_entries[-1] = {
             **first_entries[-1],
-            "sighting_count": 1,
+            "sighting_count": len(incoming_roots) if incoming_roots else 0,
+            "distinct_root_ids": sorted(incoming_roots),
             "autonomy_tier": "yellow",
         }
     row = UserMemory(

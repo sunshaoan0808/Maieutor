@@ -854,6 +854,23 @@ async def _apply_memory_candidate(db: AsyncSession, *, user_id: int, conversatio
     if any(_NO_MEMORY.search(text) for text in later):
         return None
     evidence = candidate.evidence_text.strip()
+    has_later_correction = any(_MEMORY_CORRECTION.search(text) for text in later)
+    # Reject explicit polarity-reversed extractions before they can ever enter
+    # tentative observation or auto-promote on replay (real mind-changes go through
+    # explicit user correction).
+    if (
+        not has_later_correction
+        and candidate.category in ('style', 'preference', 'habit', 'goal')
+        and evidence
+        and any(_evidence_in_message(evidence, row.content or '') for row in valid_rows)
+    ):
+        from app.services.memory_compaction_service import _polarity_tokens
+        val_neg = bool(_polarity_tokens(value))
+        ev_neg = bool(_polarity_tokens(evidence))
+        if val_neg != ev_neg and all(
+            bool(_polarity_tokens(row.content or '')) != val_neg for row in valid_rows
+        ):
+            return None
     explicitly_stated = (
         candidate.kind == 'stated'
         and any(_grounded_statement(value, evidence, row.content or '') for row in valid_rows)
@@ -949,11 +966,25 @@ async def _apply_memory_candidate(db: AsyncSession, *, user_id: int, conversatio
         memory_type = 'episodic'
         if expiry is None:
             expiry = now + timedelta(days=14)
+    root_row = valid_rows[0] if valid_rows else None
+    root_vg = str(getattr(root_row, 'variant_group_id', '') or '').strip()
+    root_turn = str(getattr(root_row, 'turn_id', '') or '').strip()
+    if root_vg:
+        canonical_root_id = f'chat_vg:{root_vg}'
+    elif root_turn:
+        canonical_root_id = f'chat_turn:{root_turn}'
+    else:
+        canonical_root_id = f"chat_msg:{','.join(str(mid) for mid in ids)}"
     evidence_entry: dict[str, Any] = {
         'kind': 'chat_turn',
         'conversation_id': conversation_id,
         'evidence_message_ids': ids,
+        'root_id': canonical_root_id,
     }
+    if root_vg:
+        evidence_entry['variant_group_id'] = root_vg
+    if root_turn:
+        evidence_entry['turn_id'] = root_turn
     if candidate.scope != 'global':
         evidence_entry['scope'] = candidate.scope
     if candidate.generalized_from.strip():
