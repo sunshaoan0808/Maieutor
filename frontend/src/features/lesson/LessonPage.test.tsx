@@ -404,6 +404,26 @@ describe('LessonPage', () => {
     expect(host.textContent).toContain('第 2 页')
   })
 
+  it('无讲解包时仍可完成本课，完成后出现下一课入口', async () => {
+    setLesson({ ...detail, lesson: null })
+    mocks.completeLesson.mockResolvedValue({
+      next_chapter: { id: 11, title: '第 3 章 回流' },
+      progress: { done: 2, total: 3, percent: 67, goal_title: 'SMT 工艺课', position: 2 },
+      completed_task_ids: [],
+    })
+
+    await renderPage()
+    await settle()
+
+    expect(host.textContent).toContain('本课还没有讲解包')
+    const completeButton = buttonWithText('完成本课')
+    await act(async () => completeButton.click())
+    await settle()
+
+    expect(mocks.completeLesson).toHaveBeenCalledWith(10)
+    expect(host.textContent).toContain('下一课 · 第 3 章 回流')
+  })
+
   it('completes the lesson and shows the wrap-up actions', async () => {
     setLesson({ ...detail, lesson })
     mocks.completeLesson.mockResolvedValue({

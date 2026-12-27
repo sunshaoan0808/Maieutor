@@ -1349,17 +1349,17 @@ function LessonView({ goalId, chapterId }: { goalId: number; chapterId: number }
             </div>
           </details>
 
-          {lesson && (
-            <section className={s.card} aria-label={tr('完成本课')}>
-              <div className={s.actionStack}>
-                <Button
-                  variant="primary"
-                  loading={complete.isPending}
-                  onClick={() => complete.mutate()}
-                >
-                  {complete.isPending ? tr('正在完成…') : tr('完成本课')}
-                </Button>
-                {complete.isPending && <CompleteWaiting />}
+          <section className={s.card} aria-label={tr('完成本课')}>
+            <div className={s.actionStack}>
+              <Button
+                variant="primary"
+                loading={complete.isPending}
+                onClick={() => complete.mutate()}
+              >
+                {complete.isPending ? tr('正在完成…') : tr('完成本课')}
+              </Button>
+              {complete.isPending && <CompleteWaiting />}
+              {lesson && (
                 <details className={s.regenDetails}>
                   <summary>{tr('讲解不满意？')}</summary>
                   <Button
@@ -1370,9 +1370,9 @@ function LessonView({ goalId, chapterId }: { goalId: number; chapterId: number }
                     {tr('重新生成本课讲解')}
                   </Button>
                 </details>
-              </div>
-            </section>
-          )}
+              )}
+            </div>
+          </section>
         </aside>
       </div>
 
