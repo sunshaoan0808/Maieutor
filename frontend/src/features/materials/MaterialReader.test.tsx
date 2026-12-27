@@ -1,6 +1,7 @@
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { MemoryRouter, useLocation } from 'react-router-dom'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { TooltipProvider } from '@radix-ui/react-tooltip'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import type { MaterialChapter, MaterialItem } from '../../services/materialApi'
@@ -56,6 +57,7 @@ function CurrentRoute() {
   const location = useLocation()
   return <span data-route={location.pathname + location.search} />
 }
+const testQc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
 async function show(
   item: MaterialItem,
   route = '/materials',
@@ -63,12 +65,14 @@ async function show(
 ) {
   data.materials.set(item.id, item)
   await act(async () => root.render(
-    <MemoryRouter initialEntries={[route]}>
-      <CurrentRoute />
-      <TooltipProvider>
-        <MaterialReader material={item} projects={[]} semanticAvailable={false} {...callbacks} {...extra} />
-      </TooltipProvider>
-    </MemoryRouter>,
+    <QueryClientProvider client={testQc}>
+      <MemoryRouter initialEntries={[route]}>
+        <CurrentRoute />
+        <TooltipProvider>
+          <MaterialReader material={item} projects={[]} semanticAvailable={false} {...callbacks} {...extra} />
+        </TooltipProvider>
+      </MemoryRouter>
+    </QueryClientProvider>,
   ))
 }
 function click(text: string) {
@@ -136,18 +140,19 @@ it('keeps a plain text chapter preview literal', async () => {
   expect(host.querySelector('header details h2')).toBeNull()
 })
 
-it('scopes explicit view choices to each material and restores text for text-bearing PDFs', async () => {
+it('scopes explicit view choices to each material and defaults PDF/DOCX to original layout', async () => {
   await show(material(1))
+  expect(host.querySelector('[data-testid="pdf"]')?.textContent).toBe('1')
   await act(async () => click('提取文本'))
   expect(host.textContent).toContain('这份资料没有可显示的文字')
   await show(material(2))
   expect(host.querySelector('[data-testid="pdf"]')?.textContent).toBe('2')
   await show(material(3, 'pdf', '可读的提取正文'))
-  expect(host.querySelector('[data-testid="pdf"]')).toBeNull()
+  expect(host.querySelector('[data-testid="pdf"]')?.textContent).toBe('3')
+  await act(async () => click('提取文本'))
   expect(host.textContent).toContain('可读的提取正文')
-  await act(async () => click('原件 PDF'))
   await show(material(4, 'pdf', '另一份正文'))
-  expect(host.querySelector('[data-testid="pdf"]')).toBeNull()
+  expect(host.querySelector('[data-testid="pdf"]')?.textContent).toBe('4')
 })
 
 it('reveals a long markdown outline target before scrolling and resets its chunk on source switch', async () => {

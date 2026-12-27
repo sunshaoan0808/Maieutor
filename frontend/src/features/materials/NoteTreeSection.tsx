@@ -18,11 +18,19 @@ import { Menu, toast, type MenuEntry } from '../../ui'
 import { buildNoteTree, type MaterialTreeNode } from './folderDrop'
 import s from './materials.module.css'
 
+export const MAIEUTOR_MATERIAL_DRAG_MIME = 'application/x-maieutor-material-id'
+export const MAIEUTOR_NOTE_DRAG_MIME = 'application/x-maieutor-note-id'
+
 export interface NoteTreeSectionProps {
   notes: OfflineNoteItem[]
   customFolders: string[]
   expandedFolders: Set<string>
   selectedLocalId: string | null
+  draggingNoteId?: string | null
+  onDraggingNoteChange?: (noteId: string | null) => void
+  draggingMaterialId?: number | null
+  onDropMaterialToNoteFolder?: (materialId: number, targetFolderPath: string) => void
+  onDropExternalFilesToNoteFolder?: (e: DragEvent, targetFolderPath: string) => void
   onToggleFolder: (path: string) => void
   onSelectNote: (note: OfflineNoteItem) => void
   onCreateNoteInFolder: (folderPath: string) => void
@@ -42,6 +50,11 @@ export function NoteTreeSection({
   customFolders,
   expandedFolders,
   selectedLocalId,
+  draggingNoteId: controlledDraggingNoteId,
+  onDraggingNoteChange,
+  draggingMaterialId = null,
+  onDropMaterialToNoteFolder,
+  onDropExternalFilesToNoteFolder,
   onToggleFolder,
   onSelectNote,
   onCreateNoteInFolder,
@@ -55,16 +68,62 @@ export function NoteTreeSection({
   onDeleteNote,
   ariaLabel = '个人笔记目录树',
 }: NoteTreeSectionProps) {
-  const [draggingNoteId, setDraggingNoteId] = useState<string | null>(null)
+  const [internalDraggingNoteId, setInternalDraggingNoteId] = useState<string | null>(null)
   const [dropFolderPath, setDropFolderPath] = useState<string | null>(null)
+  const [crossDropFolderPath, setCrossDropFolderPath] = useState<string | null>(null)
+
+  const draggingNoteId = controlledDraggingNoteId !== undefined ? controlledDraggingNoteId : internalDraggingNoteId
+  const setDraggingNote = (next: string | null) => {
+    setInternalDraggingNoteId(next)
+    onDraggingNoteChange?.(next)
+  }
 
   const tree = buildNoteTree(notes, customFolders)
   const noteById = new Map(notes.map(n => [n._localId, n]))
 
-  const handleDropToFolder = (targetFolder: string) => {
-    const id = draggingNoteId
-    setDraggingNoteId(null)
+  const resolveMaterialIdFromEvent = (e: DragEvent): number | null => {
+    if (draggingMaterialId != null) return draggingMaterialId
+    const raw = e.dataTransfer?.getData(MAIEUTOR_MATERIAL_DRAG_MIME)
+    if (raw) {
+      const parsed = Number(raw)
+      if (Number.isFinite(parsed) && parsed > 0) return parsed
+    }
+    return null
+  }
+
+  const hasMaterialDrag = (e: DragEvent): boolean =>
+    draggingMaterialId != null ||
+    Boolean(e.dataTransfer?.types && Array.from(e.dataTransfer.types).includes(MAIEUTOR_MATERIAL_DRAG_MIME))
+
+  const hasExternalFileDrag = (e: DragEvent): boolean =>
+    Boolean(e.dataTransfer?.types && Array.from(e.dataTransfer.types).includes('Files'))
+
+  const resolveNoteIdFromEvent = (e: DragEvent): string | null => {
+    if (draggingNoteId) return draggingNoteId
+    const raw = e.dataTransfer?.getData(MAIEUTOR_NOTE_DRAG_MIME)
+    if (raw) return raw
+    return null
+  }
+
+  const handleDropToFolder = (targetFolder: string, e: DragEvent) => {
     setDropFolderPath(null)
+    setCrossDropFolderPath(null)
+
+    if (hasExternalFileDrag(e) && onDropExternalFilesToNoteFolder) {
+      onDropExternalFilesToNoteFolder(e, targetFolder)
+      return
+    }
+
+    const materialId = resolveMaterialIdFromEvent(e)
+    if (materialId != null && onDropMaterialToNoteFolder) {
+      e.preventDefault()
+      e.stopPropagation()
+      onDropMaterialToNoteFolder(materialId, targetFolder)
+      return
+    }
+
+    const id = resolveNoteIdFromEvent(e)
+    setDraggingNote(null)
     if (!id) return
     const target = noteById.get(id)
     if (!target) return
@@ -86,10 +145,18 @@ export function NoteTreeSection({
           onDrop={e => {
             e.preventDefault()
             e.stopPropagation()
-            handleDropToFolder('')
+            handleDropToFolder('', e)
           }}
         >
           拖到这里移出文件夹（放到根目录）
+        </div>
+      )}
+
+      {crossDropFolderPath && (
+        <div className={s.crossDropBanner} role="status" aria-live="polite">
+          {draggingMaterialId != null
+            ? `松开，移入笔记「${crossDropFolderPath}」`
+            : `松开，导入笔记到「${crossDropFolderPath}」`}
         </div>
       )}
 
@@ -102,6 +169,7 @@ export function NoteTreeSection({
             selectedLocalId={selectedLocalId}
             draggingNoteId={draggingNoteId}
             dropFolderPath={dropFolderPath}
+            crossDropFolderPath={crossDropFolderPath}
             onToggleFolder={onToggleFolder}
             onSelectNote={onSelectNote}
             onCreateNoteInFolder={onCreateNoteInFolder}
@@ -113,21 +181,42 @@ export function NoteTreeSection({
             onRequestMoveNote={onRequestMoveNote}
             onDeleteNote={onDeleteNote}
             onDragStartNote={(noteId, e) => {
-              setDraggingNoteId(noteId)
+              setDraggingNote(noteId)
               e.dataTransfer.effectAllowed = 'move'
+              e.dataTransfer.setData(MAIEUTOR_NOTE_DRAG_MIME, noteId)
               e.dataTransfer.setData('text/plain', `note:${noteId}`)
             }}
             onDragEndNote={() => {
-              setDraggingNoteId(null)
+              setDraggingNote(null)
               setDropFolderPath(null)
+              setCrossDropFolderPath(null)
             }}
-            onDragOverFolder={path => {
-              if (draggingNoteId !== null) setDropFolderPath(path)
+            onDragOverFolder={(path, e) => {
+              const isExternal = hasExternalFileDrag(e) && Boolean(onDropExternalFilesToNoteFolder)
+              const isMaterial = hasMaterialDrag(e) && Boolean(onDropMaterialToNoteFolder)
+              if (draggingNoteId === null && !isMaterial && !isExternal) return
+              e.preventDefault()
+              e.stopPropagation()
+              if (isMaterial || isExternal) {
+                setCrossDropFolderPath(path)
+                setDropFolderPath(null)
+              } else {
+                setDropFolderPath(path)
+                setCrossDropFolderPath(null)
+              }
             }}
             onDragLeaveFolder={path => {
               if (dropFolderPath === path) setDropFolderPath(null)
+              if (crossDropFolderPath === path) setCrossDropFolderPath(null)
             }}
-            onDropOnFolder={handleDropToFolder}
+            onDropOnFolder={(path, e) => {
+              const isExternal = hasExternalFileDrag(e) && Boolean(onDropExternalFilesToNoteFolder)
+              const isMaterial = hasMaterialDrag(e) && Boolean(onDropMaterialToNoteFolder)
+              if (draggingNoteId === null && !isMaterial && !isExternal) return
+              e.preventDefault()
+              e.stopPropagation()
+              handleDropToFolder(path, e)
+            }}
           />
         ))}
 
@@ -142,13 +231,15 @@ export function NoteTreeSection({
             onMove={() => onRequestMoveNote(note)}
             onDelete={() => onDeleteNote(note)}
             onDragStart={e => {
-              setDraggingNoteId(note._localId)
+              setDraggingNote(note._localId)
               e.dataTransfer.effectAllowed = 'move'
+              e.dataTransfer.setData(MAIEUTOR_NOTE_DRAG_MIME, note._localId)
               e.dataTransfer.setData('text/plain', `note:${note._localId}`)
             }}
             onDragEnd={() => {
-              setDraggingNoteId(null)
+              setDraggingNote(null)
               setDropFolderPath(null)
+              setCrossDropFolderPath(null)
             }}
           />
         ))}
@@ -163,6 +254,7 @@ function NoteTreeBranch({
   selectedLocalId,
   draggingNoteId,
   dropFolderPath,
+  crossDropFolderPath,
   onToggleFolder,
   onSelectNote,
   onCreateNoteInFolder,
@@ -184,6 +276,7 @@ function NoteTreeBranch({
   selectedLocalId: string | null
   draggingNoteId: string | null
   dropFolderPath: string | null
+  crossDropFolderPath: string | null
   onToggleFolder: (path: string) => void
   onSelectNote: (note: OfflineNoteItem) => void
   onCreateNoteInFolder: (folderPath: string) => void
@@ -196,29 +289,23 @@ function NoteTreeBranch({
   onDeleteNote: (note: OfflineNoteItem) => void
   onDragStartNote: (noteId: string, e: DragEvent<HTMLLIElement>) => void
   onDragEndNote: () => void
-  onDragOverFolder: (path: string) => void
+  onDragOverFolder: (path: string, e: DragEvent<HTMLDivElement>) => void
   onDragLeaveFolder: (path: string) => void
-  onDropOnFolder: (path: string) => void
+  onDropOnFolder: (path: string, e: DragEvent<HTMLDivElement>) => void
 }) {
   const expanded = expandedFolders.has(node.path)
   return (
     <li className={s.treeBranch}>
       <div
         className={s.treeFolderRow}
-        data-drop={dropFolderPath === node.path || undefined}
-        onDragOver={e => {
-          if (draggingNoteId === null) return
-          e.preventDefault()
-          e.stopPropagation()
-          onDragOverFolder(node.path)
+        data-drop={dropFolderPath === node.path ? 'true' : undefined}
+        data-cross-drop={crossDropFolderPath === node.path ? 'true' : undefined}
+        onDragOver={e => onDragOverFolder(node.path, e)}
+        onDragLeave={e => {
+          if (e.relatedTarget instanceof Node && e.currentTarget.contains(e.relatedTarget)) return
+          onDragLeaveFolder(node.path)
         }}
-        onDragLeave={() => onDragLeaveFolder(node.path)}
-        onDrop={e => {
-          if (draggingNoteId === null) return
-          e.preventDefault()
-          e.stopPropagation()
-          onDropOnFolder(node.path)
-        }}
+        onDrop={e => onDropOnFolder(node.path, e)}
       >
         <button
           type="button"
@@ -310,6 +397,7 @@ function NoteTreeBranch({
               selectedLocalId={selectedLocalId}
               draggingNoteId={draggingNoteId}
               dropFolderPath={dropFolderPath}
+              crossDropFolderPath={crossDropFolderPath}
               onToggleFolder={onToggleFolder}
               onSelectNote={onSelectNote}
               onCreateNoteInFolder={onCreateNoteInFolder}

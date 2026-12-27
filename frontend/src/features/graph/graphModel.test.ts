@@ -130,7 +130,7 @@ describe('relationsOf', () => {
 
   it('reads each relation from the chosen concept’s point of view', () => {
     const r = relationsOf(1, nodes, edges)
-    expect(r.prerequisites.map(x => [x.other.name, x.role])).toEqual([['条件概率', '先修']])
+    expect(r.prerequisites.map(x => [x.other.name, x.role])).toEqual([['条件概率', '前置']])
     expect(r.unlocks.map(x => [x.other.name, x.role])).toEqual([['朴素贝叶斯', '后续']])
     expect(r.related.map(x => x.other.name)).toEqual(['全概率公式'])
     expect(r.structure.map(x => [x.other.name, x.role])).toEqual([['概率论', '所属整体']])
@@ -139,7 +139,7 @@ describe('relationsOf', () => {
   it('builds the coach hand-off from the graph neighbourhood', () => {
     const ask = coachAsk(nodes[0], relationsOf(1, nodes, edges))
     expect(ask).toContain('「贝叶斯定理」')
-    expect(ask).toContain('它的先修是「条件概率」')
+    expect(ask).toContain('需要先会「条件概率」')
     expect(ask).toContain('学完它可以继续学「朴素贝叶斯」')
   })
 

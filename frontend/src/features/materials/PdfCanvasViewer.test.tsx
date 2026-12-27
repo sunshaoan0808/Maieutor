@@ -137,7 +137,9 @@ it('resets page and zoom when switching materials', async () => {
   await act(async () => root.render(<PdfCanvasViewer materialId={2} />))
   await flush()
   expect(host.querySelector<HTMLInputElement>('input')!.value).toBe('1')
-  expect(host.textContent).toContain('110%')
+  expect(host.textContent).toContain('100%')
+  // Continuous scroll renders all page frames vertically inside the preview stage
+  expect(host.querySelectorAll('[data-page]').length).toBe(3)
 })
 
 it('retains external target-page navigation including repeated jumps', async () => {

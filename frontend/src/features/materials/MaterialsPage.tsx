@@ -9,7 +9,17 @@ import { renameBoundProjectFolders, type ChatProject } from '../../services/conv
 import { Button, Confirm, Dialog, Empty, Field, IconButton, Input, Menu, Notice, Segmented, Select, Skeleton, toast, type MenuEntry } from '../../ui'
 import { getDesktopBridge } from '../../services/desktopBridge'
 import { getApiErrorMessage } from '../../services/apiClient'
-import type { MaterialItem, MaterialSortMode, MaterialSortPreferences } from '../../services/materialApi'
+import {
+  autoFileMaterials,
+  createMaterial,
+  getMaterial,
+  undoAutoFileMaterials,
+  type AutoFileBatchResponse,
+  type AutoFileMovedItem,
+  type MaterialItem,
+  type MaterialSortMode,
+  type MaterialSortPreferences,
+} from '../../services/materialApi'
 import { usePageChrome } from '../../app/shell/shellStore'
 import { shortDate } from '../../lib/dates'
 import {
@@ -25,9 +35,11 @@ import {
 } from './materialModel'
 import {
   FOLDER_SEP,
+  buildMaterialTitle,
   buildMaterialTree,
   buildNoteTree,
   extractDroppedFilesWithMeta,
+  isIgnoredPath,
   normalizeFolderPath,
   parseMaterialPath,
   resolveFolderSortMode,
@@ -35,9 +47,13 @@ import {
   type MaterialTreeNode,
 } from './folderDrop'
 import { useOfflineNotes, type OfflineNoteItem } from '../../hooks/useOfflineNotes'
-import { renameNoteFolder } from '../../services/noteApi'
+import { importNoteFile, renameNoteFolder } from '../../services/noteApi'
 import { syncEngine } from '../../sync/SyncEngine'
-import { NoteTreeSection } from './NoteTreeSection'
+import {
+  MAIEUTOR_MATERIAL_DRAG_MIME,
+  MAIEUTOR_NOTE_DRAG_MIME,
+  NoteTreeSection,
+} from './NoteTreeSection'
 import { EmbeddedNoteEditor } from './EmbeddedNoteEditor'
 import { NoteTreeDialogs } from './NoteTreeDialogs'
 import { MATERIAL_LIMIT, useContentSearch, useMaterialsLibrary, type UploadJob } from './useMaterials'
@@ -46,6 +62,7 @@ import { MaterialReader, type MaterialOutlineBridge } from './MaterialReader'
 import { FolderMindmapView } from './FolderMindmapView'
 import { MaterialBulkTools } from './MaterialBulkTools'
 import { FolderProjectDialog } from './FolderProjectDialog'
+import { AutoFilingBar } from './AutoFilingBar'
 import s from './materials.module.css'
 
 type ProjectFilter = 'all' | 'none' | number
@@ -172,7 +189,15 @@ export function MaterialsPage() {
   const [pendingEditId, setPendingEditId] = useState<number | null>(null)
   const [moveCustomFolder, setMoveCustomFolder] = useState('')
   const [draggingMaterialId, setDraggingMaterialId] = useState<number | null>(null)
+  const [draggingNoteId, setDraggingNoteId] = useState<string | null>(null)
   const [dropFolderPath, setDropFolderPath] = useState<string | null>(null)
+  const [crossDropToMaterials, setCrossDropToMaterials] = useState<string | null>(null)
+  const [crossDropToNotes, setCrossDropToNotes] = useState<boolean>(false)
+  const [autoFilingCount, setAutoFilingCount] = useState(0)
+  const [autoFilingBatch, setAutoFilingBatch] = useState<AutoFileBatchResponse | null>(null)
+  const [autoFilingUndoing, setAutoFilingUndoing] = useState<string | null>(null)
+  const [autoFiledFolders, setAutoFiledFolders] = useState<Set<string>>(() => new Set())
+  const autoFiledPulseTimerRef = useRef<number | null>(null)
   const [leftPaneMode, setLeftPaneMode] = useState<'shelf' | 'toc'>('shelf')
   const [readerOutline, setReaderOutline] = useState<MaterialOutlineBridge | null>(null)
   const handleOutlineStateChange = useCallback((next: MaterialOutlineBridge | null) => {
@@ -311,6 +336,8 @@ export function MaterialsPage() {
   }
   const fileRef = useRef<HTMLInputElement | null>(null)
   const folderRef = useRef<HTMLInputElement | null>(null)
+  const noteFileRef = useRef<HTMLInputElement | null>(null)
+  const noteFolderRef = useRef<HTMLInputElement | null>(null)
   const dragDepth = useRef(0)
   const mountedRef = useRef(true)
 
@@ -322,10 +349,11 @@ export function MaterialsPage() {
   }, [])
 
   useEffect(() => {
-    const el = folderRef.current
-    if (!el) return
-    el.setAttribute('webkitdirectory', '')
-    el.setAttribute('directory', '')
+    for (const el of [folderRef.current, noteFolderRef.current]) {
+      if (!el) continue
+      el.setAttribute('webkitdirectory', '')
+      el.setAttribute('directory', '')
+    }
   }, [])
 
   const items = lib.list.data ?? []
@@ -604,6 +632,118 @@ export function MaterialsPage() {
     bare: true,
   })
 
+  const pulseAutoFiledFolders = useCallback((folders: string[]) => {
+    const unique = Array.from(new Set(folders.map(f => normalizeFolderPath(f)).filter(Boolean)))
+    if (unique.length === 0) return
+    const toExpand = new Set<string>()
+    for (const folder of unique) {
+      const parts = folder.split(FOLDER_SEP).filter(Boolean)
+      for (let i = 1; i <= parts.length; i += 1) {
+        toExpand.add(parts.slice(0, i).join(FOLDER_SEP))
+      }
+    }
+    setExpandedFolders(prev => {
+      const next = new Set(prev)
+      toExpand.forEach(p => next.add(p))
+      return next
+    })
+    setAutoFiledFolders(new Set(unique))
+    if (autoFiledPulseTimerRef.current != null) {
+      window.clearTimeout(autoFiledPulseTimerRef.current)
+    }
+    autoFiledPulseTimerRef.current = window.setTimeout(() => {
+      setAutoFiledFolders(new Set())
+      autoFiledPulseTimerRef.current = null
+    }, 1700)
+  }, [])
+
+  useEffect(() => () => {
+    if (autoFiledPulseTimerRef.current != null) {
+      window.clearTimeout(autoFiledPulseTimerRef.current)
+    }
+  }, [])
+
+  const triggerAutoFiling = useCallback(async (materialIds: number[]) => {
+    const cleanIds = Array.from(new Set(materialIds.filter(id => Number.isFinite(id) && id > 0)))
+    if (cleanIds.length === 0 || typeof autoFileMaterials !== 'function') return
+    setAutoFilingCount(c => c + cleanIds.length)
+    try {
+      const res = await autoFileMaterials(cleanIds)
+      if (!mountedRef.current) return
+      if (res && res.status === 'applied' && res.moved.length > 0) {
+        setAutoFilingBatch(res)
+        await qc.invalidateQueries({ queryKey: qk.materials })
+        void qc.invalidateQueries({ queryKey: qk.projects })
+        pulseAutoFiledFolders(res.moved.map(item => item.target_folder))
+      }
+    } catch {
+      // Silent degradation: never interrupt or alarm after a successful import.
+    } finally {
+      if (mountedRef.current) {
+        setAutoFilingCount(c => Math.max(0, c - cleanIds.length))
+      }
+    }
+  }, [pulseAutoFiledFolders, qc])
+
+  const handleLocateAutoFiled = useCallback((item: AutoFileMovedItem) => {
+    pulseAutoFiledFolders([item.target_folder])
+    select(item.material_id)
+  }, [pulseAutoFiledFolders])
+
+  const handleReassignAutoFiled = useCallback((item: AutoFileMovedItem) => {
+    const target = items.find(m => m.id === item.material_id)
+    if (!target) {
+      toast.info(tr('请稍候，资料列表同步中…'))
+      return
+    }
+    setMovingMaterials([target])
+    setMoveCustomFolder('')
+  }, [items])
+
+  const handleUndoAutoFilingAll = useCallback(async () => {
+    if (!autoFilingBatch?.batch_id || autoFilingUndoing) return
+    setAutoFilingUndoing('all')
+    try {
+      const res = await undoAutoFileMaterials(autoFilingBatch.batch_id)
+      if (!mountedRef.current) return
+      setAutoFilingBatch(null)
+      await qc.invalidateQueries({ queryKey: qk.materials })
+      void qc.invalidateQueries({ queryKey: qk.projects })
+      if (res.restored_ids.length > 0) {
+        toast.success(tr('已撤回本次自动整理，恢复到原位置'))
+      }
+    } catch (error) {
+      toast.error(getApiErrorMessage(error, tr('撤回自动整理失败，请稍后重试')))
+    } finally {
+      if (mountedRef.current) setAutoFilingUndoing(null)
+    }
+  }, [autoFilingBatch, autoFilingUndoing, qc])
+
+  const handleUndoAutoFilingItem = useCallback(async (item: AutoFileMovedItem) => {
+    if (!autoFilingBatch?.batch_id || autoFilingUndoing) return
+    setAutoFilingUndoing(String(item.material_id))
+    try {
+      const res = await undoAutoFileMaterials(autoFilingBatch.batch_id, item.material_id)
+      if (!mountedRef.current) return
+      setAutoFilingBatch(prev => {
+        if (!prev) return null
+        const nextMoved = prev.moved.map(m =>
+          m.material_id === item.material_id ? { ...m, reverted: true } : m,
+        )
+        return nextMoved.some(m => !m.reverted) ? { ...prev, moved: nextMoved } : null
+      })
+      await qc.invalidateQueries({ queryKey: qk.materials })
+      void qc.invalidateQueries({ queryKey: qk.projects })
+      if (res.restored_ids.length > 0) {
+        toast.success(trf('已将「{0}」退回原位置', [item.leaf_title]))
+      }
+    } catch (error) {
+      toast.error(getApiErrorMessage(error, tr('撤回失败，请稍后重试')))
+    } finally {
+      if (mountedRef.current) setAutoFilingUndoing(null)
+    }
+  }, [autoFilingBatch, autoFilingUndoing, qc])
+
   const submitUrlImport = async () => {
     const clean = urlInput.trim()
     if (!clean || urlImporting) return
@@ -614,7 +754,10 @@ export function MaterialsPage() {
       setUrlDialogOpen(false)
       setUrlInput('')
       setUrlTitle('')
-      if (id) select(id)
+      if (id) {
+        select(id)
+        void triggerAutoFiling([id])
+      }
     } catch (error) {
       toast.error(getApiErrorMessage(error, '网页导入失败，请检查地址是否为可公开访问的 HTTP/HTTPS 网页'))
     } finally {
@@ -628,7 +771,304 @@ export function MaterialsPage() {
   ) => {
     if (!files || files.length === 0) return
     const landed = await lib.upload(Array.from(files), true, options?.targetFolder ?? '', options)
-    if (mountedRef.current && landed.length > 0) select(landed[0])
+    if (mountedRef.current && landed.length > 0) {
+      select(landed[0])
+      if (!options?.targetFolder) {
+        void triggerAutoFiling(landed)
+      }
+    }
+  }
+
+  const normalizeNoteContentKey = (content: string | null | undefined): string =>
+    (content ?? '').replace(/\r\n?/g, '\n').trim()
+
+  const handleNoteFiles = async (
+    files: FileList | Array<File | CollectedUploadFile> | null,
+    baseFolder = '',
+  ) => {
+    if (!files || files.length === 0) return
+    const entries: CollectedUploadFile[] = Array.from(files).map(entry => {
+      if ('file' in entry && entry.file instanceof File) return entry
+      const f = entry as File
+      const rel = (f as File & { webkitRelativePath?: string }).webkitRelativePath || f.name
+      return { file: f, relativePath: rel }
+    })
+
+    const cleanBase = normalizeFolderPath(baseFolder)
+    let createdCount = 0
+    let serverImportedCount = 0
+    let duplicateCount = 0
+    const skippedItems: Array<{ filename: string; reason: string }> = []
+    const createdFolders = new Set<string>()
+    let firstLocalCreated: OfflineNoteItem | null = null
+    let firstDuplicateNote: OfflineNoteItem | null = null
+    let firstDuplicateTitle: string | null = null
+
+    const existingByContent = new Map<string, OfflineNoteItem>()
+    for (const existing of offlineNotes.notes) {
+      const key = normalizeNoteContentKey(existing.content)
+      if (key && !existingByContent.has(key)) {
+        existingByContent.set(key, existing)
+      }
+    }
+
+    for (const { file, relativePath } of entries) {
+      const relClean = (relativePath || file.name).replace(/\\/g, '/').trim()
+      if (isIgnoredPath(relClean)) continue
+
+      const lowerName = file.name.toLowerCase()
+      const ext = lowerName.includes('.') ? lowerName.slice(lowerName.lastIndexOf('.')) : ''
+      const isPlainMarkdownOrTxt = ext === '.md' || ext === '.markdown' || ext === '.txt'
+
+      if (isPlainMarkdownOrTxt) {
+        if (file.size === 0) {
+          skippedItems.push({ filename: relClean, reason: '文件内容为空' })
+          continue
+        }
+        try {
+          const text = await file.text()
+          const contentKey = normalizeNoteContentKey(text)
+          if (!contentKey) {
+            skippedItems.push({ filename: relClean, reason: '文件内容为空' })
+            continue
+          }
+          const matchedExisting = existingByContent.get(contentKey)
+          if (matchedExisting) {
+            duplicateCount += 1
+            if (!firstDuplicateNote) firstDuplicateNote = matchedExisting
+            if (!firstDuplicateTitle) firstDuplicateTitle = matchedExisting.title || '未命名笔记'
+            continue
+          }
+          const relParts = relClean.split('/').map(s => s.trim()).filter(s => s && s !== '.' && s !== '..')
+          const parentParts = relParts.length > 1 ? relParts.slice(0, -1) : []
+          const leafName = relParts[relParts.length - 1] || file.name
+          const noteTitle = leafName.replace(/\.[^.]+$/, '').trim() || leafName || '未命名笔记'
+          const folderParts = [
+            ...(cleanBase ? cleanBase.split(FOLDER_SEP).filter(Boolean) : []),
+            ...parentParts,
+          ]
+          const targetFolder = folderParts.length > 0 ? normalizeFolderPath(folderParts.join('/')) : ''
+          const created = await offlineNotes.createNote({
+            title: noteTitle.slice(0, 200),
+            content: text,
+            note_type: 'general',
+            folder_path: targetFolder || null,
+            tags: [],
+          })
+          existingByContent.set(contentKey, created)
+          createdCount += 1
+          if (!firstLocalCreated) firstLocalCreated = created
+          if (targetFolder) createdFolders.add(targetFolder)
+        } catch (error) {
+          skippedItems.push({ filename: relClean, reason: getApiErrorMessage(error, '读取文件失败') })
+        }
+        continue
+      }
+
+      try {
+        const res = await importNoteFile(file, {
+          folderPath: cleanBase || undefined,
+          relativePath: relClean !== file.name ? relClean : undefined,
+        })
+        if (res.created.length > 0) {
+          createdCount += res.created.length
+          serverImportedCount += res.created.length
+          for (const item of res.created) {
+            if (item.folder_path) createdFolders.add(normalizeFolderPath(item.folder_path))
+          }
+        }
+        if (res.duplicates && res.duplicates.length > 0) {
+          duplicateCount += res.duplicates.length
+          const firstDup = res.duplicates[0]
+          if (!firstDuplicateTitle && firstDup?.title) firstDuplicateTitle = firstDup.title
+          if (!firstDuplicateNote && firstDup?.id != null) {
+            const localMatch = offlineNotes.notes.find(n => n._serverId === firstDup.id)
+            if (localMatch) firstDuplicateNote = localMatch
+          }
+        }
+        if (res.skipped.length > 0) {
+          skippedItems.push(...res.skipped)
+        }
+      } catch (error) {
+        skippedItems.push({ filename: relClean, reason: getApiErrorMessage(error, '导入失败') })
+      }
+    }
+
+    if (!mountedRef.current) return
+    for (const fp of createdFolders) {
+      expandNoteFolderAncestors(fp)
+    }
+    if (serverImportedCount > 0 || createdCount > 0) {
+      void syncEngine.syncAll()
+    }
+    if (firstLocalCreated) {
+      selectNote(firstLocalCreated)
+    } else if (createdCount === 0 && duplicateCount === 1 && firstDuplicateNote) {
+      if (firstDuplicateNote.folder_path) {
+        expandNoteFolderAncestors(normalizeFolderPath(firstDuplicateNote.folder_path))
+      }
+      selectNote(firstDuplicateNote)
+    }
+
+    if (createdCount > 0) {
+      const notes: string[] = []
+      if (duplicateCount > 0) notes.push(`自动跳过 ${duplicateCount} 篇重复`)
+      if (skippedItems.length > 0) notes.push(`跳过 ${skippedItems.length} 项`)
+      toast.success(
+        notes.length > 0
+          ? `已导入 ${createdCount} 篇笔记（${notes.join('，')}）`
+          : `已导入 ${createdCount} 篇笔记`,
+      )
+    } else if (duplicateCount > 0 && skippedItems.length === 0) {
+      if (duplicateCount === 1 && firstDuplicateTitle) {
+        toast.info('这篇笔记已经在「我的笔记」里', {
+          description: `沿用已有的「${firstDuplicateTitle}」。`,
+        })
+      } else {
+        toast.info(`这 ${duplicateCount} 篇笔记都已在「我的笔记」里，已自动去重`)
+      }
+    } else if (skippedItems.length > 0) {
+      toast.warning(
+        duplicateCount > 0
+          ? `未新增笔记（${duplicateCount} 篇重复，跳过 ${skippedItems.length} 项）`
+          : `未能导入笔记（跳过 ${skippedItems.length} 项）`,
+        {
+          description: skippedItems[0]?.reason,
+        },
+      )
+    }
+  }
+
+  const handleConvertNoteToMaterial = async (note: OfflineNoteItem, targetFolderPath = '') => {
+    const cleanFolder = normalizeFolderPath(targetFolderPath)
+    const leafTitle = (note.title || '').trim() || '未命名笔记'
+    const fullTitle = buildMaterialTitle(cleanFolder, leafTitle)
+    try {
+      const created = await createMaterial({
+        title: fullTitle,
+        content: note.content || '',
+        file_type: 'md',
+      })
+      qc.setQueryData<MaterialItem[]>(qk.materials, prev => {
+        const list = prev ?? []
+        return list.some(m => m.id === created.id)
+          ? list.map(m => (m.id === created.id ? created : m))
+          : [created, ...list]
+      })
+      void qc.invalidateQueries({ queryKey: qk.materials })
+      void qc.invalidateQueries({ queryKey: ['rag', 'health'] })
+
+      await offlineNotes.deleteNote(note._localId)
+      void syncEngine.syncAll()
+
+      if (!mountedRef.current) return
+      if (cleanFolder) expandFolderAncestors(cleanFolder)
+      if (selectedNoteId === note._localId) {
+        select(created.id)
+      }
+      toast.success(`已将笔记「${leafTitle}」移入学习资料`)
+    } catch (error) {
+      toast.error(getApiErrorMessage(error, '移入学习资料失败'))
+    }
+  }
+
+  const handleConvertMaterialToNote = async (materialId: number, targetNoteFolder = '') => {
+    const material = items.find(m => m.id === materialId)
+    if (!material) return
+    const cleanNoteFolder = normalizeFolderPath(targetNoteFolder)
+    try {
+      const full = material.content == null ? await getMaterial(materialId) : material
+      const cleanTitle = displayTitle(parseMaterialPath(material.title).name).trim() || '未命名笔记'
+      const content = full?.content ?? ''
+      const fileType = String(material.file_type || '').toLowerCase()
+      const isPureText = ['md', 'markdown', 'txt'].includes(fileType) && !material.file_path
+
+      const contentKey = normalizeNoteContentKey(content)
+      const existingNote = offlineNotes.notes.find(n => {
+        if (contentKey && normalizeNoteContentKey(n.content) === contentKey) return true
+        return !isPureText && n.material_id === material.id && (n.title || '').trim() === cleanTitle
+      })
+      if (existingNote) {
+        if (existingNote.folder_path) {
+          expandNoteFolderAncestors(normalizeFolderPath(existingNote.folder_path))
+        }
+        selectNote(existingNote)
+        toast.info('这份资料已在「我的笔记」里', {
+          description: `已为你定位到「${existingNote.title || cleanTitle}」。`,
+        })
+        return
+      }
+
+      const createdNote = await offlineNotes.createNote({
+        title: cleanTitle,
+        content,
+        note_type: 'general',
+        folder_path: cleanNoteFolder || null,
+        material_id: isPureText ? null : material.id,
+        tags: [],
+      })
+      if (cleanNoteFolder) expandNoteFolderAncestors(cleanNoteFolder)
+
+      if (isPureText) {
+        await lib.remove(material)
+        if (!mountedRef.current) return
+        if (selectedId === material.id) select(null)
+        selectNote(createdNote)
+        void syncEngine.syncAll()
+        toast.success(`已将「${cleanTitle}」移入我的笔记`)
+      } else {
+        if (!mountedRef.current) return
+        selectNote(createdNote)
+        void syncEngine.syncAll()
+        toast.success(`已提取「${cleanTitle}」内容生成笔记（原文件保留在资料库中）`)
+      }
+    } catch (error) {
+      toast.error(getApiErrorMessage(error, '移入我的笔记失败'))
+    }
+  }
+
+  const resolveDraggedNote = (e: DragEvent): OfflineNoteItem | null => {
+    const localId = draggingNoteId || e.dataTransfer?.getData(MAIEUTOR_NOTE_DRAG_MIME) || ''
+    if (!localId) return null
+    return offlineNotes.notes.find(n => n._localId === localId) ?? null
+  }
+
+  const hasDraggedNote = (e: DragEvent): boolean =>
+    draggingNoteId !== null ||
+    Boolean(e.dataTransfer?.types && Array.from(e.dataTransfer.types).includes(MAIEUTOR_NOTE_DRAG_MIME))
+
+  const resolveDraggedMaterialId = (e: DragEvent): number | null => {
+    if (draggingMaterialId != null) return draggingMaterialId
+    const raw = e.dataTransfer?.getData(MAIEUTOR_MATERIAL_DRAG_MIME)
+    if (raw) {
+      const parsed = Number(raw)
+      if (Number.isFinite(parsed) && parsed > 0) return parsed
+    }
+    return null
+  }
+
+  const hasDraggedMaterial = (e: DragEvent): boolean =>
+    draggingMaterialId !== null ||
+    Boolean(e.dataTransfer?.types && Array.from(e.dataTransfer.types).includes(MAIEUTOR_MATERIAL_DRAG_MIME))
+
+  const handleExternalDropToNotes = (e: DragEvent, targetFolder = '') => {
+    e.preventDefault()
+    e.stopPropagation()
+    dragDepth.current = 0
+    setDragging(false)
+    setDropFolderPath(null)
+    setCrossDropToNotes(false)
+    setCrossDropToMaterials(null)
+    cancelTocBackSpringPeek()
+    springPeekActiveRef.current = false
+    void extractDroppedFilesWithMeta(e.dataTransfer)
+      .then(async ({ files }) => {
+        if (!mountedRef.current || files.length === 0) return
+        await handleNoteFiles(files, targetFolder)
+      })
+      .catch(() => {
+        // ignore dropped read errors
+      })
   }
 
   const handleRetryUpload = async (id: string) => {
@@ -873,7 +1313,11 @@ export function MaterialsPage() {
     const clearExternalDrag = () => {
       dragDepth.current = 0
       setDragging(false)
+      setDraggingMaterialId(null)
+      setDraggingNoteId(null)
       setDropFolderPath(null)
+      setCrossDropToMaterials(null)
+      setCrossDropToNotes(false)
       cancelTocBackSpringPeek()
       if (springPeekActiveRef.current) {
         springPeekActiveRef.current = false
@@ -933,6 +1377,8 @@ export function MaterialsPage() {
     if (dragDepth.current === 0) {
       setDragging(false)
       setDropFolderPath(null)
+      setCrossDropToNotes(false)
+      setCrossDropToMaterials(null)
       cancelTocBackSpringPeek()
       if (springPeekActiveRef.current) {
         springPeekActiveRef.current = false
@@ -994,6 +1440,28 @@ export function MaterialsPage() {
         hidden
         onChange={e => {
           void handleFiles(e.target.files)
+          e.target.value = ''
+        }}
+      />
+      <input
+        ref={noteFileRef}
+        type="file"
+        aria-label="选择要导入的笔记文件"
+        multiple
+        accept={ACCEPT_UPLOAD_ATTR}
+        hidden
+        onChange={e => {
+          void handleNoteFiles(e.target.files, selectedNote?.folder_path ?? '')
+          e.target.value = ''
+        }}
+      />
+      <input
+        ref={noteFolderRef}
+        type="file"
+        multiple
+        hidden
+        onChange={e => {
+          void handleNoteFiles(e.target.files, selectedNote?.folder_path ?? '')
           e.target.value = ''
         }}
       />
@@ -1201,10 +1669,42 @@ export function MaterialsPage() {
           ) : (
             <>
               {libraryScope !== 'notes' && (
-                <>
+                <section
+                  className={s.materialsTreeGroup}
+                  aria-label="学习资料"
+                  data-cross-drop={crossDropToMaterials !== null ? 'true' : undefined}
+                  onDragOver={e => {
+                    if (!hasDraggedNote(e)) return
+                    e.preventDefault()
+                    e.dataTransfer.dropEffect = 'move'
+                    if (crossDropToMaterials === null) setCrossDropToMaterials('')
+                  }}
+                  onDragLeave={e => {
+                    if (e.relatedTarget instanceof Node && e.currentTarget.contains(e.relatedTarget)) return
+                    setCrossDropToMaterials(null)
+                  }}
+                  onDrop={e => {
+                    const note = resolveDraggedNote(e)
+                    if (!note) return
+                    e.preventDefault()
+                    e.stopPropagation()
+                    setDraggingNoteId(null)
+                    setCrossDropToMaterials(null)
+                    setDropFolderPath(null)
+                    triggerDropStamp('__root__')
+                    void handleConvertNoteToMaterial(note, '')
+                  }}
+                >
                   {libraryScope === 'all' && (
                     <div className={s.libraryGroupHead}>
                       <span className={s.libraryGroupTitle}>学习资料</span>
+                    </div>
+                  )}
+                  {crossDropToMaterials !== null && (
+                    <div className={s.crossDropBanner} role="status" aria-live="polite">
+                      {crossDropToMaterials
+                        ? `松开，将笔记移入「${crossDropToMaterials}」`
+                        : '松开，将笔记移入「学习资料」'}
                     </div>
                   )}
                   {lib.list.isLoading ? (
@@ -1229,21 +1729,35 @@ export function MaterialsPage() {
             <Empty
               icon={<Library />}
               title="资料库还是空的"
-              body="上传课本、讲义或自己的笔记。教练回答时会引用其中的原文，还能按章节帮你排学习计划。"
+              body="上传学习资料，教练会结合原文为你讲解与出题。"
               actions={
                 <>
                   <Button variant="primary" icon={<SquarePen />} onClick={() => void handleCreateMarkdown('')}>
                     新建 Markdown 文档
                   </Button>
-                  <Button variant="secondary" icon={<FileUp />} onClick={() => fileRef.current?.click()}>
-                    上传资料或 ZIP
-                  </Button>
-                  <Button variant="ghost" icon={<FolderUp />} onClick={() => folderRef.current?.click()}>
-                    选择文件夹
-                  </Button>
-                  <Button variant="ghost" icon={<Link2 />} onClick={() => setUrlDialogOpen(true)}>
-                    网址导入
-                  </Button>
+                  <Menu
+                    side="bottom"
+                    align="center"
+                    trigger={
+                      <Button variant="secondary" icon={<Upload />}>
+                        上传资料或文件夹
+                      </Button>
+                    }
+                    items={[
+                      {
+                        key: 'empty-upload-files',
+                        label: '选择文件 / ZIP',
+                        icon: <FileUp />,
+                        onSelect: () => fileRef.current?.click(),
+                      },
+                      {
+                        key: 'empty-upload-folder',
+                        label: '选择文件夹',
+                        icon: <FolderUp />,
+                        onSelect: () => folderRef.current?.click(),
+                      },
+                    ]}
+                  />
                 </>
               }
             />
@@ -1291,7 +1805,9 @@ export function MaterialsPage() {
                     bulkSelected={bulkSelected}
                     draggingMaterialId={draggingMaterialId}
                     dropFolderPath={dropFolderPath}
+                    crossDropFolderPath={crossDropToMaterials}
                     dropStampFolder={dropStampFolder}
+                    autoFiledFolders={autoFiledFolders}
                     hasSelectedOutline={hasSelectedOutline}
                     onOpenToc={() => setLeftPaneMode('toc')}
                     onOpen={select}
@@ -1325,18 +1841,39 @@ export function MaterialsPage() {
                     onDragEndMaterial={() => {
                       setDraggingMaterialId(null)
                       setDropFolderPath(null)
+                      setCrossDropToNotes(false)
                     }}
                     onDragOverFolder={(e, folderPath) => {
                       const hasFiles = e.dataTransfer.types.includes('Files')
-                      if (draggingMaterialId == null && !hasFiles) return
+                      const hasNote = hasDraggedNote(e)
+                      if (draggingMaterialId == null && !hasFiles && !hasNote) return
                       e.preventDefault()
-                      if (hasFiles) e.stopPropagation()
-                      setDropFolderPath(folderPath)
+                      if (hasFiles || hasNote) e.stopPropagation()
+                      if (hasNote) {
+                        setCrossDropToMaterials(folderPath)
+                        setDropFolderPath(null)
+                      } else {
+                        setDropFolderPath(folderPath)
+                      }
                     }}
-                    onDragLeaveFolder={() => setDropFolderPath(null)}
+                    onDragLeaveFolder={() => {
+                      setDropFolderPath(null)
+                      setCrossDropToMaterials(null)
+                    }}
                     onDropOnFolder={(e, folderPath) => {
                       if (e.dataTransfer.types.includes('Files')) {
                         handleExternalDrop(e, folderPath)
+                        return
+                      }
+                      const draggedNote = resolveDraggedNote(e)
+                      if (draggedNote) {
+                        e.preventDefault()
+                        e.stopPropagation()
+                        setDraggingNoteId(null)
+                        setCrossDropToMaterials(null)
+                        setDropFolderPath(null)
+                        triggerDropStamp(folderPath)
+                        void handleConvertNoteToMaterial(draggedNote, folderPath)
                         return
                       }
                       if (draggingMaterialId == null) return
@@ -1376,11 +1913,13 @@ export function MaterialsPage() {
                       if (bulkMode) return
                       setDraggingMaterialId(m.id)
                       e.dataTransfer.effectAllowed = 'move'
+                      e.dataTransfer.setData(MAIEUTOR_MATERIAL_DRAG_MIME, String(m.id))
                       e.dataTransfer.setData('text/plain', String(m.id))
                     }}
                     onDragEnd={() => {
                       setDraggingMaterialId(null)
                       setDropFolderPath(null)
+                      setCrossDropToNotes(false)
                     }}
                   />
                 ))}
@@ -1398,11 +1937,13 @@ export function MaterialsPage() {
                     if (bulkMode) return
                     setDraggingMaterialId(m.id)
                     e.dataTransfer.effectAllowed = 'move'
+                    e.dataTransfer.setData(MAIEUTOR_MATERIAL_DRAG_MIME, String(m.id))
                     e.dataTransfer.setData('text/plain', String(m.id))
                   }}
                   onDragEnd={() => {
                     setDraggingMaterialId(null)
                     setDropFolderPath(null)
+                    setCrossDropToNotes(false)
                   }}
                 >
                   <div className={bulkMode ? s.bulkItem : s.fileItemRow}>
@@ -1456,14 +1997,69 @@ export function MaterialsPage() {
               ))}
             </ul>
           )}
-                </>
+                </section>
               )}
 
               {libraryScope !== 'materials' && (
-                <section className={s.notesTreeGroup} aria-label="我的笔记">
+                <section
+                  className={s.notesTreeGroup}
+                  aria-label="我的笔记"
+                  data-cross-drop={crossDropToNotes ? 'true' : undefined}
+                  onDragOver={e => {
+                    const isMaterial = hasDraggedMaterial(e)
+                    const isExternal = Boolean(e.dataTransfer?.types && Array.from(e.dataTransfer.types).includes('Files'))
+                    if (!isMaterial && !isExternal) return
+                    e.preventDefault()
+                    e.stopPropagation()
+                    e.dataTransfer.dropEffect = isMaterial ? 'move' : 'copy'
+                    setCrossDropToNotes(true)
+                  }}
+                  onDragLeave={e => {
+                    if (e.relatedTarget instanceof Node && e.currentTarget.contains(e.relatedTarget)) return
+                    setCrossDropToNotes(false)
+                  }}
+                  onDrop={e => {
+                    const isExternal = Boolean(e.dataTransfer?.types && Array.from(e.dataTransfer.types).includes('Files'))
+                    if (isExternal) {
+                      handleExternalDropToNotes(e, '')
+                      return
+                    }
+                    const materialId = resolveDraggedMaterialId(e)
+                    if (materialId == null) return
+                    e.preventDefault()
+                    e.stopPropagation()
+                    setDraggingMaterialId(null)
+                    setCrossDropToNotes(false)
+                    setDropFolderPath(null)
+                    void handleConvertMaterialToNote(materialId, '')
+                  }}
+                >
                   <div className={s.libraryGroupHead}>
                     <span className={s.libraryGroupTitle}>我的笔记</span>
                     <span className={s.libraryGroupActions}>
+                      <Menu
+                        side="bottom"
+                        align="end"
+                        trigger={
+                          <IconButton label="上传笔记" size="sm">
+                            <Upload />
+                          </IconButton>
+                        }
+                        items={[
+                          {
+                            key: 'upload-note-files',
+                            label: '上传文件 / ZIP',
+                            icon: <FileUp />,
+                            onSelect: () => noteFileRef.current?.click(),
+                          },
+                          {
+                            key: 'upload-note-folder',
+                            label: '上传文件夹',
+                            icon: <FolderUp />,
+                            onSelect: () => noteFolderRef.current?.click(),
+                          },
+                        ]}
+                      />
                       <IconButton
                         label="新建个人笔记"
                         size="sm"
@@ -1484,11 +2080,18 @@ export function MaterialsPage() {
                       </IconButton>
                     </span>
                   </div>
+                  {crossDropToNotes && (
+                    <div className={s.crossDropBanner} role="status" aria-live="polite">
+                      {draggingMaterialId != null
+                        ? '松开，将资料移入「我的笔记」'
+                        : '松开，导入文件到「我的笔记」'}
+                    </div>
+                  )}
                   {filteredNotes.length === 0 && (isNoteSearch || customNoteFolders.length === 0) ? (
                     <p className={s.notesTreeEmpty}>
                       {isNoteSearch
                         ? '没有找到匹配的笔记。'
-                        : '还没有个人笔记，点击右上角新建，支持与资料库一致的嵌套文件夹管理。'}
+                        : '还没有笔记，支持上传或直接拖入文件/文件夹。'}
                     </p>
                   ) : (
                     <NoteTreeSection
@@ -1496,6 +2099,21 @@ export function MaterialsPage() {
                       customFolders={isNoteSearch ? [] : customNoteFolders}
                       expandedFolders={effectiveExpandedNoteFolders}
                       selectedLocalId={selectedNoteId}
+                      draggingNoteId={draggingNoteId}
+                      onDraggingNoteChange={next => {
+                        setDraggingNoteId(next)
+                        if (next === null) setCrossDropToMaterials(null)
+                      }}
+                      draggingMaterialId={draggingMaterialId}
+                      onDropMaterialToNoteFolder={(matId, targetFolder) => {
+                        setDraggingMaterialId(null)
+                        setCrossDropToNotes(false)
+                        setDropFolderPath(null)
+                        void handleConvertMaterialToNote(matId, targetFolder)
+                      }}
+                      onDropExternalFilesToNoteFolder={(ev, targetFolder) => {
+                        handleExternalDropToNotes(ev, targetFolder)
+                      }}
                       onToggleFolder={toggleNoteFolder}
                       onSelectNote={selectNote}
                       onCreateNoteInFolder={fp => void handleCreateNoteInFolder(fp)}
@@ -1525,9 +2143,6 @@ export function MaterialsPage() {
             </>
           )}
           {items.length >= MATERIAL_LIMIT && mode === 'title' && <p className={s.shelfNote}>只显示最近加入的 {MATERIAL_LIMIT} 份资料。</p>}
-          {items.length === 0 && mode === 'title' && !lib.list.isLoading && !lib.list.isError && (
-            <p className={s.shelfNote}>支持拖入 PDF、Word（.docx）、PPT、EPUB、Markdown、TXT、图片（PNG/JPG/GIF/WebP/SVG）、代码文件或 ZIP 压缩包。图片可直接预览，也可被 Markdown 相对路径链接引用。</p>
-          )}
           {bulkMode && mode === 'title' && (
             <MaterialBulkTools
               selectedIds={bulkSelected}
@@ -2110,6 +2725,17 @@ export function MaterialsPage() {
         onConfirmDeleteFolder={handleDeleteNoteFolder}
       />
 
+      <AutoFilingBar
+        filingCount={autoFilingCount}
+        batch={autoFilingBatch}
+        undoingKey={autoFilingUndoing}
+        onLocate={handleLocateAutoFiled}
+        onReassign={handleReassignAutoFiled}
+        onUndoAll={handleUndoAutoFilingAll}
+        onUndoItem={handleUndoAutoFilingItem}
+        onDismiss={() => setAutoFilingBatch(null)}
+      />
+
       <Dialog
         open={urlDialogOpen}
         onOpenChange={v => !urlImporting && setUrlDialogOpen(v)}
@@ -2295,7 +2921,9 @@ function MaterialTreeBranch({
   bulkSelected,
   draggingMaterialId,
   dropFolderPath,
+  crossDropFolderPath,
   dropStampFolder,
+  autoFiledFolders,
   hasSelectedOutline,
   onOpenToc,
   onOpen,
@@ -2329,7 +2957,9 @@ function MaterialTreeBranch({
   bulkSelected: number[]
   draggingMaterialId: number | null
   dropFolderPath: string | null
+  crossDropFolderPath: string | null
   dropStampFolder: string | null
+  autoFiledFolders: Set<string>
   hasSelectedOutline: boolean
   onOpenToc: () => void
   onOpen: (id: number) => void
@@ -2363,7 +2993,9 @@ function MaterialTreeBranch({
       <div
         className={s.treeFolderRow}
         data-drop={dropFolderPath === node.path ? 'true' : undefined}
+        data-cross-drop={crossDropFolderPath === node.path ? 'true' : undefined}
         data-drop-stamped={dropStampFolder === node.path ? 'true' : undefined}
+        data-auto-filed={autoFiledFolders.has(node.path) ? 'true' : undefined}
         data-mindmap-active={activeFolderMindmap === node.path || undefined}
         onDragOver={e => onDragOverFolder(e, node.path)}
         onDragLeave={e => {
@@ -2530,7 +3162,9 @@ function MaterialTreeBranch({
               bulkSelected={bulkSelected}
               draggingMaterialId={draggingMaterialId}
               dropFolderPath={dropFolderPath}
+              crossDropFolderPath={crossDropFolderPath}
               dropStampFolder={dropStampFolder}
+              autoFiledFolders={autoFiledFolders}
               hasSelectedOutline={hasSelectedOutline}
               onOpenToc={onOpenToc}
               onOpen={onOpen}
@@ -2574,6 +3208,7 @@ function MaterialTreeBranch({
                 if (bulkMode) return
                 onDragStartMaterial(m.id)
                 e.dataTransfer.effectAllowed = 'move'
+                e.dataTransfer.setData(MAIEUTOR_MATERIAL_DRAG_MIME, String(m.id))
                 e.dataTransfer.setData('text/plain', String(m.id))
               }}
               onDragEnd={onDragEndMaterial}

@@ -22,6 +22,7 @@ const apiMocks = vi.hoisted(() => ({
   listProjects: vi.fn(),
   getRagHealth: vi.fn(),
   getCurrentStudySession: vi.fn(),
+  importNoteFile: vi.fn(),
 }))
 
 vi.mock('../../services/materialApi', async original => ({
@@ -50,6 +51,11 @@ vi.mock('../../services/ragApi', async original => ({
 vi.mock('../../services/studySessionApi', async original => ({
   ...(await original<object>()),
   getCurrentStudySession: apiMocks.getCurrentStudySession,
+}))
+
+vi.mock('../../services/noteApi', async original => ({
+  ...(await original<object>()),
+  importNoteFile: apiMocks.importNoteFile,
 }))
 
 vi.mock('../../ui/MarkdownLiveEditor', () => ({
@@ -130,6 +136,7 @@ beforeEach(() => {
   apiMocks.listProjects.mockReset().mockResolvedValue([])
   apiMocks.getRagHealth.mockReset().mockResolvedValue({ embedding_enabled: false, rag_online: false })
   apiMocks.getCurrentStudySession.mockReset().mockResolvedValue(null)
+  apiMocks.importNoteFile.mockReset().mockResolvedValue({ created: [], skipped: [], total: 0 })
 
   host = document.createElement('div')
   document.body.appendChild(host)
@@ -625,5 +632,283 @@ describe('MaterialsPage Obsidian-style tree and markdown workflow', () => {
     expect(
       host.querySelector<HTMLButtonElement>('button[aria-label="默认排序方式：文件名（数字 / A→Z）"]'),
     ).toBeTruthy()
+  })
+
+  it('renders simplified Materials & Notes empty states with unified upload entry and note upload parity', async () => {
+    const studyDb = await import('../../db/studyDb')
+    await studyDb.openStudyDatabase({ id: 92, created_at: '2026-09-01' })
+    await studyDb.db.notes.clear()
+
+    try {
+      await renderPage([])
+
+      // Materials empty state: concise copy, 2 actions only (no standalone 选择文件夹 or center 网址导入), no verbose format wall
+      const materialsSection = host.querySelector<HTMLElement>('section[aria-label="学习资料"]')!
+      expect(materialsSection).not.toBeNull()
+      expect(materialsSection.textContent).toContain('上传学习资料，教练会结合原文为你讲解与出题。')
+      expect(materialsSection.textContent).toContain('新建 Markdown 文档')
+      expect(materialsSection.textContent).toContain('上传资料或文件夹')
+      expect(materialsSection.textContent).not.toContain('选择文件夹')
+      expect(materialsSection.textContent).not.toContain('网址导入')
+      expect(host.textContent).not.toContain('支持拖入 PDF')
+      expect(host.textContent).not.toContain('上传课本、讲义或自己的笔记')
+
+      // Top toolbar 网址导入 icon button remains intact
+      expect(host.querySelector('button[aria-label="网址导入"]')).toBeTruthy()
+
+      // Unified upload menu in Materials empty state exposes file/ZIP and folder options
+      const unifiedUploadBtn = [...materialsSection.querySelectorAll<HTMLButtonElement>('button')].find(
+        b => b.textContent?.includes('上传资料或文件夹'),
+      )!
+      expect(unifiedUploadBtn).toBeTruthy()
+      await act(async () => {
+        unifiedUploadBtn.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0 }))
+        unifiedUploadBtn.click()
+        await new Promise(r => setTimeout(r, 30))
+      })
+      const uploadMenuLabels = [...document.querySelectorAll('[role="menuitem"]')].map(el => el.textContent?.trim())
+      expect(uploadMenuLabels).toContain('选择文件 / ZIP')
+      expect(uploadMenuLabels).toContain('选择文件夹')
+      await act(async () => {
+        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+        await new Promise(r => setTimeout(r, 20))
+      })
+
+      // Notes empty state: crisp copy + 上传笔记 button present
+      const notesSection = host.querySelector<HTMLElement>('section[aria-label="我的笔记"]')!
+      expect(notesSection).not.toBeNull()
+      expect(notesSection.textContent).toContain('还没有笔记，支持上传或直接拖入文件/文件夹。')
+      const noteUploadBtn = notesSection.querySelector<HTMLButtonElement>('button[aria-label="上传笔记"]')!
+      expect(noteUploadBtn).toBeTruthy()
+      await act(async () => {
+        noteUploadBtn.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0 }))
+        noteUploadBtn.click()
+        await new Promise(r => setTimeout(r, 30))
+      })
+      const noteUploadMenuLabels = [...document.querySelectorAll('[role="menuitem"]')].map(el => el.textContent?.trim())
+      expect(noteUploadMenuLabels).toContain('上传文件 / ZIP')
+      expect(noteUploadMenuLabels).toContain('上传文件夹')
+    } finally {
+      await studyDb.db.notes.clear().catch(() => {})
+      studyDb.closeStudyDatabase()
+    }
+  })
+
+  it('supports bidirectional drag-and-drop between Notes and Materials (Note->Material, MD->Note, PDF->Note)', async () => {
+    const studyDb = await import('../../db/studyDb')
+    await studyDb.openStudyDatabase({ id: 93, created_at: '2026-09-01' })
+    await studyDb.db.notes.clear()
+
+    const ts = '2026-12-01T00:00:00Z'
+    await studyDb.db.notes.add({
+      _localId: 'note-drag-1',
+      _serverId: null,
+      _syncStatus: 'pending_create',
+      _updatedAt: ts,
+      _lastSyncedAt: null,
+      _conflictAt: null,
+      _conflictServerData: null,
+      title: '微积分笔记',
+      content: '# 微积分\n\n导数定义',
+      note_type: 'general',
+      folder_path: null,
+      material_id: null,
+      chapter_id: null,
+      tags: '[]',
+      links: '[]',
+      created_at: ts,
+    })
+
+    const mdMaterial = makeMaterial(101, '纯文本讲义.md', 'md', '# 讲义\n\n核心概念')
+    const pdfMaterial: MaterialItem = {
+      ...makeMaterial(102, '论文原文.pdf', 'pdf', 'PDF 正文摘要'),
+      file_path: 'data/uploads/paper.pdf',
+    }
+    const createdFromNote = makeMaterial(201, '微积分笔记', 'md', '# 微积分\n\n导数定义')
+    apiMocks.createMaterial.mockResolvedValue(createdFromNote)
+    apiMocks.deleteMaterial.mockResolvedValue(undefined)
+
+    const createDataTransfer = () => {
+      const store = new Map<string, string>()
+      return {
+        effectAllowed: 'all',
+        dropEffect: 'move',
+        get types() {
+          return [...store.keys()]
+        },
+        setData(type: string, val: string) {
+          store.set(type, val)
+        },
+        getData(type: string) {
+          return store.get(type) ?? ''
+        },
+      }
+    }
+
+    const fireDragEvent = (el: Element, type: string, dt: ReturnType<typeof createDataTransfer>) => {
+      const ev = new Event(type, { bubbles: true, cancelable: true })
+      Object.defineProperty(ev, 'dataTransfer', { value: dt })
+      el.dispatchEvent(ev)
+    }
+
+    try {
+      await renderPage([mdMaterial, pdfMaterial])
+
+      // 1. Cross-drag Note -> Materials section: calls createMaterial and deletes original note
+      const noteRow = host.querySelector<HTMLLIElement>('[aria-label="个人笔记目录树"] li[draggable="true"]')!
+      const materialsSection = host.querySelector<HTMLElement>('section[aria-label="学习资料"]')!
+      expect(noteRow).not.toBeNull()
+      expect(materialsSection).not.toBeNull()
+
+      const dtNote = createDataTransfer()
+      await act(async () => {
+        fireDragEvent(noteRow, 'dragstart', dtNote)
+        fireDragEvent(materialsSection, 'dragover', dtNote)
+        fireDragEvent(materialsSection, 'drop', dtNote)
+        fireDragEvent(noteRow, 'dragend', dtNote)
+        await new Promise(r => setTimeout(r, 80))
+      })
+
+      expect(apiMocks.createMaterial).toHaveBeenCalledWith(
+        expect.objectContaining({
+          title: '微积分笔记',
+          content: '# 微积分\n\n导数定义',
+          file_type: 'md',
+        }),
+      )
+      const remainingAfterNoteMove = await studyDb.db.notes
+        .where('_syncStatus')
+        .notEqual('pending_delete')
+        .toArray()
+      expect(remainingAfterNoteMove.find(n => n._localId === 'note-drag-1')).toBeUndefined()
+
+      // 2. Cross-drag pure Markdown Material -> Notes section: creates note and removes original material
+      const notesSection = host.querySelector<HTMLElement>('section[aria-label="我的笔记"]')!
+      const mdRow = [...host.querySelectorAll<HTMLLIElement>('[aria-label="资料目录树"] li[draggable="true"]')].find(
+        li => li.textContent?.includes('纯文本讲义'),
+      )!
+      expect(mdRow).toBeTruthy()
+
+      const dtMd = createDataTransfer()
+      await act(async () => {
+        fireDragEvent(mdRow, 'dragstart', dtMd)
+        fireDragEvent(notesSection, 'dragover', dtMd)
+        fireDragEvent(notesSection, 'drop', dtMd)
+        fireDragEvent(mdRow, 'dragend', dtMd)
+        await new Promise(r => setTimeout(r, 80))
+      })
+
+      expect(apiMocks.deleteMaterial).toHaveBeenCalledWith(101)
+      const notesAfterMd = await studyDb.db.notes
+        .where('_syncStatus')
+        .notEqual('pending_delete')
+        .toArray()
+      const convertedMdNote = notesAfterMd.find(n => n.title === '纯文本讲义')
+      expect(convertedMdNote).toBeTruthy()
+      expect(convertedMdNote?.content).toContain('核心概念')
+      expect(convertedMdNote?.material_id).toBeNull()
+
+      // 3. Cross-drag binary PDF Material -> Notes section: creates linked note while preserving original PDF
+      apiMocks.deleteMaterial.mockClear()
+      const pdfRow = [...host.querySelectorAll<HTMLLIElement>('[aria-label="资料目录树"] li[draggable="true"]')].find(
+        li => li.textContent?.includes('论文原文'),
+      )!
+      expect(pdfRow).toBeTruthy()
+
+      const dtPdf = createDataTransfer()
+      await act(async () => {
+        fireDragEvent(pdfRow, 'dragstart', dtPdf)
+        fireDragEvent(notesSection, 'dragover', dtPdf)
+        fireDragEvent(notesSection, 'drop', dtPdf)
+        fireDragEvent(pdfRow, 'dragend', dtPdf)
+        await new Promise(r => setTimeout(r, 80))
+      })
+
+      expect(apiMocks.deleteMaterial).not.toHaveBeenCalled()
+      const notesAfterPdf = await studyDb.db.notes
+        .where('_syncStatus')
+        .notEqual('pending_delete')
+        .toArray()
+      const convertedPdfNote = notesAfterPdf.find(n => n.title === '论文原文')
+      expect(convertedPdfNote).toBeTruthy()
+      expect(convertedPdfNote?.content).toBe('PDF 正文摘要')
+      expect(convertedPdfNote?.material_id).toBe(102)
+
+      // 4. Re-dragging the same PDF Material -> Notes deduplicates instead of creating a second copy
+      const countBeforeRedrag = notesAfterPdf.length
+      const dtPdfAgain = createDataTransfer()
+      await act(async () => {
+        fireDragEvent(pdfRow, 'dragstart', dtPdfAgain)
+        fireDragEvent(notesSection, 'dragover', dtPdfAgain)
+        fireDragEvent(notesSection, 'drop', dtPdfAgain)
+        fireDragEvent(pdfRow, 'dragend', dtPdfAgain)
+        await new Promise(r => setTimeout(r, 80))
+      })
+      const notesAfterRedrag = await studyDb.db.notes
+        .where('_syncStatus')
+        .notEqual('pending_delete')
+        .toArray()
+      expect(notesAfterRedrag.length).toBe(countBeforeRedrag)
+    } finally {
+      await studyDb.db.notes.clear().catch(() => {})
+      studyDb.closeStudyDatabase()
+    }
+  })
+
+  it('deduplicates repeated local Markdown note imports even with renamed files or CRLF whitespace differences', async () => {
+    const studyDb = await import('../../db/studyDb')
+    await studyDb.openStudyDatabase({ id: 99, created_at: '2026-09-01' })
+    await studyDb.db.notes.clear()
+    const ts = new Date().toISOString()
+    await studyDb.db.notes.add({
+      _localId: 'note-existing-dup',
+      _serverId: 301,
+      _syncStatus: 'synced',
+      _updatedAt: ts,
+      _lastSyncedAt: ts,
+      _conflictAt: null,
+      _conflictServerData: null,
+      title: '已有复习笔记',
+      content: '# 记忆机制\n短期上下文与长期记忆协同',
+      tags: '[]',
+      links: '[]',
+      note_type: 'general',
+      folder_path: 'Agent',
+      material_id: null,
+      chapter_id: null,
+      created_at: ts,
+    })
+
+    try {
+      await renderPage([])
+      const noteFileInput = host.querySelector<HTMLInputElement>('input[aria-label="选择要导入的笔记文件"]')
+      expect(noteFileInput).not.toBeNull()
+
+      const dupFile = new File(['  # 记忆机制\r\n短期上下文与长期记忆协同  '], '重命名副本.md', { type: 'text/markdown' })
+      Object.defineProperty(dupFile, 'text', { value: () => Promise.resolve('  # 记忆机制\r\n短期上下文与长期记忆协同  ') })
+      const freshFile = new File(['# 全新笔记\n独一无二的内容'], 'fresh.md', { type: 'text/markdown' })
+      Object.defineProperty(freshFile, 'text', { value: () => Promise.resolve('# 全新笔记\n独一无二的内容') })
+      const intraDupFile = new File(['# 全新笔记\r\n独一无二的内容\n'], 'fresh-copy.md', { type: 'text/markdown' })
+      Object.defineProperty(intraDupFile, 'text', { value: () => Promise.resolve('# 全新笔记\r\n独一无二的内容\n') })
+
+      await act(async () => {
+        Object.defineProperty(noteFileInput!, 'files', {
+          configurable: true,
+          value: [dupFile, freshFile, intraDupFile],
+        })
+        noteFileInput!.dispatchEvent(new Event('change', { bubbles: true }))
+        await new Promise(r => setTimeout(r, 120))
+      })
+
+      const stored = await studyDb.db.notes
+        .where('_syncStatus')
+        .notEqual('pending_delete')
+        .toArray()
+      expect(stored.length).toBe(2)
+      expect(stored.map(n => n.title).sort()).toEqual(['fresh', '已有复习笔记'])
+    } finally {
+      await studyDb.db.notes.clear().catch(() => {})
+      studyDb.closeStudyDatabase()
+    }
   })
 })

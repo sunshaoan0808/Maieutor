@@ -35,7 +35,7 @@ import { toast } from './toast'
 import { classifyVisualBlock, extractCodeLanguage, RichVisualBlock } from './RichVisualBlock'
 import { extractMaterialIdFromImageUrl, FigureExplainBlock } from './FigureExplainBlock'
 import { ImageLightbox } from './ImageLightbox'
-import { normalizeModelMarkdown } from './proseSanitize'
+import { normalizeModelMarkdown, normalizeUserMarkdown } from './proseSanitize'
 import s from './prose.module.css'
 
 const FIGURE_EXPLAIN_LANGS = new Set(['figure-explain', 'image-breakdown'])
@@ -893,6 +893,7 @@ export const Prose = memo(function Prose({
   onOpenMaterial,
   onSaveMindmap,
   saveMindmapLabel,
+  preserveUserMarkdown = false,
 }: {
   children: string
   streaming?: boolean
@@ -902,11 +903,13 @@ export const Prose = memo(function Prose({
   onOpenMaterial?: (materialId: number) => void
   onSaveMindmap?: (nextSource: string, prevSource?: string) => Promise<void>
   saveMindmapLabel?: string
+  /** Keep user-authored Markdown verbatim (only normalize LaTeX delimiters, never rewrite prose). */
+  preserveUserMarkdown?: boolean
 }) {
-  const normalized = useMemo(
-    () => normalizeModelMarkdown(resolveImageSrc ? normalizeWikiImages(children) : children),
-    [children, resolveImageSrc],
-  )
+  const normalized = useMemo(() => {
+    const withImages = resolveImageSrc ? normalizeWikiImages(children) : children
+    return preserveUserMarkdown ? normalizeUserMarkdown(withImages) : normalizeModelMarkdown(withImages)
+  }, [children, preserveUserMarkdown, resolveImageSrc])
   const streamingSplit = useMemo(
     () => (streaming ? splitStreamingMarkdown(normalized) : null),
     [normalized, streaming],

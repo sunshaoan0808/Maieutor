@@ -218,7 +218,7 @@ it('renders a different evidence state for another learner and keeps review due 
   expect(host.textContent).toContain('已掌握')
   expect(host.textContent).toContain('复习到期')
   expect(host.textContent).toContain('记录为独立无提示')
-  expect(host.textContent).toContain('本路线全部知识节点已完成独立验证')
+  expect(host.textContent).toContain('这条路线的知识点已经全部掌握')
   expect(host.textContent).not.toContain('查看下一节点')
   expect(host.textContent).not.toContain('已掌握 100%')
 })
@@ -226,10 +226,10 @@ it('renders a different evidence state for another learner and keeps review due 
 it('node details give criteria, dimensions and source without writing a task', async () => {
   await render()
   await click('Tool Calling / Schema 校验')
-  expect(host.textContent).toContain('五维能力证据')
+  expect(host.textContent).toContain('掌握情况')
   expect(host.textContent).toContain('需求与设计')
   expect(host.textContent).toContain('完成条件')
-  expect(host.textContent).toContain('AI Coding 生成项目不算独立实现')
+  expect(host.textContent).toContain('AI 帮写的代码不算自己掌握')
   const criteria = [...host.querySelectorAll<HTMLDetailsElement>('details')].find(el => el.textContent?.includes('完成条件'))!
   expect(criteria.open).toBe(false)
   expect(criteria.querySelector('strong')?.textContent).toBe('L3')

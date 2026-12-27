@@ -1,10 +1,10 @@
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type RefObject } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
-import { keepPreviousData, useQuery } from '@tanstack/react-query'
-import { Library, Maximize, Palette, Search, Shuffle, SlidersHorizontal, Sparkles, Waypoints, X, ZoomIn, ZoomOut } from 'lucide-react'
+import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query'
+import { CheckCheck, Library, Maximize, Palette, Search, Shuffle, SlidersHorizontal, Sparkles, Trash2, Waypoints, X, ZoomIn, ZoomOut } from 'lucide-react'
 import { Button, Checkbox, Empty, IconButton, Input, Notice, Popover, Segmented, Select, Spinner, toast } from '../../ui'
 import { getApiErrorMessage } from '../../services/apiClient'
-import { getConceptGraph, type GraphEdge, type GraphNode } from '../../services/graphApi'
+import { aiTriageConcepts, batchReviewConcepts, getConceptGraph, type GraphEdge, type GraphNode } from '../../services/graphApi'
 import { usePageChrome } from '../../app/shell/shellStore'
 import { useIsCompact, usePrefersReducedMotion } from '../../app/useMediaQuery'
 import { LEVEL_LABEL, pct } from '../mastery/masteryModel'
@@ -269,7 +269,7 @@ function Legend({
       <span className={s.legendGroup}>
         <span className={s.legendItem}>
           <i className={s.keyArrow} aria-hidden />
-          先修
+          前置知识
         </span>
         <span className={s.legendItem}>
           <i className={s.keyLine} aria-hidden />
@@ -289,7 +289,231 @@ function Legend({
   )
 }
 
+function BatchCleanupPopover({
+  pendingNodes,
+  materialId,
+  onDone,
+}: {
+  pendingNodes: GraphNode[]
+  materialId: number | null
+  onDone: () => void
+}) {
+  const [open, setOpen] = useState(false)
+  const [filter, setFilter] = useState('')
+  const [selectedIds, setSelectedIds] = useState<Set<number>>(new Set())
+  const [busy, setBusy] = useState(false)
+  const [aiBusy, setAiBusy] = useState(false)
+  const [confirmClearAll, setConfirmClearAll] = useState(false)
+
+  const filtered = useMemo(() => {
+    const q = filter.trim().toLowerCase()
+    if (!q) return pendingNodes
+    return pendingNodes.filter(n => n.name.toLowerCase().includes(q))
+  }, [pendingNodes, filter])
+
+  const allFilteredSelected = filtered.length > 0 && filtered.every(n => selectedIds.has(n.id))
+
+  const toggleOne = (id: number) => {
+    setSelectedIds(prev => {
+      const next = new Set(prev)
+      if (next.has(id)) next.delete(id)
+      else next.add(id)
+      return next
+    })
+  }
+
+  const toggleAllFiltered = () => {
+    setSelectedIds(prev => {
+      const next = new Set(prev)
+      if (allFilteredSelected) {
+        filtered.forEach(n => next.delete(n.id))
+      } else {
+        filtered.forEach(n => next.add(n.id))
+      }
+      return next
+    })
+  }
+
+  const runBatch = async (action: 'reject' | 'confirm', scope: 'selected' | 'all_pending') => {
+    if (busy || aiBusy) return
+    const ids = scope === 'selected' ? [...selectedIds] : []
+    if (scope === 'selected' && ids.length === 0) return
+    setBusy(true)
+    try {
+      const res = await batchReviewConcepts({
+        action,
+        scope,
+        concept_ids: ids,
+        material_id: scope === 'all_pending' ? materialId : null,
+      })
+      toast.success(
+        action === 'reject'
+          ? `已将 ${res.affected_count} 项设为「不是知识点」`
+          : `已批量确认 ${res.affected_count} 个知识点`,
+      )
+      setSelectedIds(new Set())
+      setConfirmClearAll(false)
+      setOpen(false)
+      onDone()
+    } catch (err) {
+      toast.error(getApiErrorMessage(err, '批量处理失败，请稍后重试'))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const runAiTriage = async () => {
+    if (busy || aiBusy || pendingNodes.length === 0) return
+    setAiBusy(true)
+    try {
+      const res = await aiTriageConcepts({ material_id: materialId })
+      const totalRejected = (res.rule_rejected || 0) + (res.ai_rejected || 0)
+      if (res.status === 'rule_only') {
+        toast.info(
+          res.rule_rejected > 0
+            ? `已通过规则清理 ${res.rule_rejected} 条非知识点（配置 AI 模型后可做语义判别）`
+            : (res.message || '暂未配置可用 AI 模型，未能执行语义筛查'),
+        )
+      } else if (res.status === 'failed') {
+        toast.error('AI 筛查暂时失败，请检查模型配置或稍后重试')
+      } else {
+        const parts: string[] = []
+        if (res.ai_confirmed > 0) parts.push(`确认 ${res.ai_confirmed} 个知识点`)
+        if (totalRejected > 0) parts.push(`过滤 ${totalRejected} 条非知识点`)
+        if (res.remaining_pending > 0) parts.push(`剩余 ${res.remaining_pending} 项待确认`)
+        toast.success(parts.length > 0 ? `AI 筛查完成：${parts.join('，')}` : 'AI 筛查完成，暂无需要调整的条目')
+      }
+      setSelectedIds(new Set())
+      setConfirmClearAll(false)
+      if (res.remaining_pending === 0) setOpen(false)
+      onDone()
+    } catch (err) {
+      toast.error(getApiErrorMessage(err, 'AI 智能筛查失败，请稍后重试'))
+    } finally {
+      setAiBusy(false)
+    }
+  }
+
+  return (
+    <Popover
+      open={open}
+      onOpenChange={next => {
+        setOpen(next)
+        if (!next) setConfirmClearAll(false)
+      }}
+      align="start"
+      trigger={
+        <button
+          type="button"
+          className={s.focusChip}
+          data-tone="cleanup"
+          aria-expanded={open}
+          title="批量勾选清理非知识点，或一键清空待确认"
+        >
+          批量整理
+        </button>
+      }
+    >
+      <div className={s.batchPanel}>
+        <div className={s.batchHead}>
+          <strong>批量整理待确认（{pendingNodes.length}）</strong>
+          <button
+            type="button"
+            className={s.batchSelectAll}
+            onClick={toggleAllFiltered}
+            disabled={filtered.length === 0 || aiBusy}
+          >
+            {allFilteredSelected ? '取消全选' : `全选 (${filtered.length})`}
+          </button>
+        </div>
+        <div className={s.batchAiCard}>
+          <div className={s.batchAiCopy}>
+            <span className={s.batchAiTitle}>AI 自动辨别知识点</span>
+            <span className={s.batchAiDesc}>新资料上传后会自动筛查，也可立即清理当前待确认项</span>
+          </div>
+          <Button
+            size="sm"
+            variant="primary"
+            icon={<Sparkles size={13} />}
+            disabled={busy || aiBusy || pendingNodes.length === 0}
+            onClick={() => void runAiTriage()}
+          >
+            {aiBusy ? '筛查中…' : 'AI 智能筛查'}
+          </Button>
+        </div>
+        <Input
+          size="sm"
+          prefix={<Search />}
+          placeholder="筛选名称，如 单选题 / 故选…"
+          value={filter}
+          onChange={e => setFilter(e.target.value)}
+        />
+        <div className={s.batchList} role="list">
+          {filtered.length === 0 ? (
+            <p className={s.batchEmpty}>没有匹配的待确认项</p>
+          ) : (
+            filtered.slice(0, 120).map(node => (
+              <div key={node.id} className={s.batchRow}>
+                <Checkbox
+                  checked={selectedIds.has(node.id)}
+                  onCheckedChange={() => toggleOne(node.id)}
+                  label={<span className={s.batchName} title={node.name}>{node.name}</span>}
+                />
+              </div>
+            ))
+          )}
+        </div>
+        <div className={s.batchActions}>
+          <Button
+            size="sm"
+            variant="secondary"
+            icon={<Trash2 size={13} />}
+            disabled={busy || selectedIds.size === 0}
+            onClick={() => void runBatch('reject', 'selected')}
+          >
+            不是知识点{selectedIds.size > 0 ? ` (${selectedIds.size})` : ''}
+          </Button>
+          <Button
+            size="sm"
+            variant="ghost"
+            icon={<CheckCheck size={13} />}
+            disabled={busy || selectedIds.size === 0}
+            onClick={() => void runBatch('confirm', 'selected')}
+          >
+            确认{selectedIds.size > 0 ? ` (${selectedIds.size})` : ''}
+          </Button>
+        </div>
+        <div className={s.batchDangerRow}>
+          {confirmClearAll ? (
+            <>
+              <span className={s.batchDangerHint}>将全部 {pendingNodes.length} 项待确认标为非知识点？</span>
+              <div className={s.batchDangerBtns}>
+                <Button size="sm" variant="danger" disabled={busy} onClick={() => void runBatch('reject', 'all_pending')}>
+                  确认清空
+                </Button>
+                <Button size="sm" variant="ghost" disabled={busy} onClick={() => setConfirmClearAll(false)}>
+                  取消
+                </Button>
+              </div>
+            </>
+          ) : (
+            <button
+              type="button"
+              className={s.batchClearAllBtn}
+              disabled={busy || pendingNodes.length === 0}
+              onClick={() => setConfirmClearAll(true)}
+            >
+              一键清空全部待确认 ({pendingNodes.length})
+            </button>
+          )}
+        </div>
+      </div>
+    </Popover>
+  )
+}
+
 export function GraphPage() {
+  const queryClient = useQueryClient()
   const navigate = useNavigate()
   const [params, setParams] = useSearchParams()
   const selectedId = Number(params.get('concept')) || null
@@ -446,7 +670,7 @@ export function GraphPage() {
           <Empty
             icon={<Waypoints />}
             title="图谱还是空的"
-            body="在资料库上传教材、记下错题或和教练对话后，里面的知识点会自动出现在这里，并按先修和相关关系连成网。"
+            body="在资料库上传教材、记下错题或和教练对话后，里面的知识点会自动出现在这里，并按前置和相关关系连成网。"
             actions={
               <Button size="sm" variant="secondary" icon={<Library />} onClick={() => navigate('/materials')}>
                 去资料库
@@ -526,6 +750,15 @@ export function GraphPage() {
                 >
                   待确认{pendingVisibleCount > 0 ? ` ${pendingVisibleCount}` : ''}
                 </button>
+                {pendingVisibleCount > 0 && (
+                  <BatchCleanupPopover
+                    pendingNodes={visible.nodes.filter(n => n.review_status === 'pending')}
+                    materialId={materialId}
+                    onDone={() => {
+                      void queryClient.invalidateQueries({ queryKey: [GRAPH_QUERY_ROOT] })
+                    }}
+                  />
+                )}
               </div>
             </div>
 

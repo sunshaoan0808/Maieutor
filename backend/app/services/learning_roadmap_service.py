@@ -35,10 +35,10 @@ DIMENSIONS = (
     ("independent_implementation", "独立实现"),
 )
 STATUS_LABELS = {
-    "needs_diagnosis": "待诊断",
+    "needs_diagnosis": "未测",
     "not_started": "未开始",
     "learning": "学习中",
-    "needs_validation": "待验收",
+    "needs_validation": "待自测",
     "mastered": "已掌握",
 }
 DIRECT_TYPES = frozenset({"answer", "recall", "explanation", "application", "review_result"})
@@ -227,7 +227,7 @@ def build_roadmap(
             }
             why = n["why"]
             if status == "needs_diagnosis":
-                reason = "当前没有足够的个人证据；待诊断不代表不会。"
+                reason = "还没做过自测，暂不判定掌握程度。"
             elif status == "mastered":
                 reason = ("跨天独立无提示证据及实操/排错证据达标；仍需按期复习。"
                           if require_application else "至少两个不同日期的独立无提示直接证据达标；仍需按期复习。")
@@ -350,8 +350,8 @@ def build_roadmap(
             "progress_denominator": "当前路线中的必修节点，不代表真实能力的百分比",
         },
         "limitations": [
-            "目标标题与自述不等于独立能力证据；没有证据均标为待诊断。",
-            "课程节点之间的建议先修关系不是已审核的个人知识图谱硬依赖。",
+            "目标标题和自述不代表已经掌握，做完自测后会自动点亮进度。",
+            "路线里的前置顺序只是建议，不会硬性卡住学习。",
             "路线调整需确认后生效，不自动创建任务。",
             *(["用户证据超过只读查询上限；结果可能不完整，不据此认证新掌握。"] if truncated else []),
             *(["个人知识图谱存在先修依赖环；相关节点不应用作硬阻断，请核对关系。"] if cyclical else []),

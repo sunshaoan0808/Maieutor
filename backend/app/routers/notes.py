@@ -1,15 +1,20 @@
 """笔记系统路由（MVP）"""
 from app.utils.utc import utc_now_db
 import asyncio
+import hashlib
 import json
 import logging
+import os
 import re
+import tempfile
 import weakref
+import zipfile
 from contextlib import asynccontextmanager
 from datetime import datetime
-from typing import List, Optional
+from pathlib import Path, PurePosixPath
+from typing import Any, List, Optional
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Query
+from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, Query, UploadFile
 from pydantic import BaseModel
 from sqlalchemy import select, or_, delete
 from sqlalchemy.orm import defer, selectinload
@@ -32,7 +37,8 @@ from app.models.user import User
 from app.services.learning_event_service import record_learning_event
 from app.services.account_data_graph import NOTE_LINK_PARENT_TABLES
 from app.services.knowledge_source_service import delete_source, register_note_source
-from app.utils.error_safety import safe_exception_summary
+from app.utils.error_safety import redact_sensitive_text, safe_exception_summary
+from app.utils.file_extract import TEXT_LIKE_EXTENSIONS, extract_text_isolated
 from app.utils.prompt_safety import wrap_untrusted_context
 from app.utils.pydantic_compat import provided_model_fields
 from app.utils.sync import (
@@ -84,10 +90,225 @@ class NoteFolderRenameRequest(BaseModel):
 def _normalize_folder_path(raw: Optional[str]) -> Optional[str]:
     if raw is None:
         return None
-    parts = [seg.strip() for seg in str(raw).replace("\\", "/").split("/") if seg.strip()]
+    parts = [
+        seg.strip()
+        for seg in str(raw).replace("\\", "/").split("/")
+        if seg.strip() and seg.strip() not in (".", "..")
+    ]
     if not parts:
         return None
     return " / ".join(parts)[:500]
+
+
+_NOTE_IMPORT_DOC_EXTENSIONS = {".pdf", ".docx", ".pptx", ".epub"}
+_NOTE_IMPORT_ALLOWED_EXTENSIONS = _NOTE_IMPORT_DOC_EXTENSIONS | set(TEXT_LIKE_EXTENSIONS)
+_NOTE_IMPORT_MAX_FILE_BYTES = max(1, int(settings.MATERIAL_UPLOAD_MAX_MB)) * 1024 * 1024
+_NOTE_IMPORT_MAX_ZIP_FILES = 150
+_NOTE_IMPORT_MAX_ZIP_ENTRIES = 500
+_NOTE_IMPORT_MAX_ZIP_TOTAL_BYTES = min(_NOTE_IMPORT_MAX_FILE_BYTES * 2, 300 * 1024 * 1024)
+_NOTE_IMPORT_MAX_CHARS = 500_000
+_NOTE_IMPORT_EXTRACT_TIMEOUT_SEC = 30.0
+
+
+def _clean_note_path_parts(raw: Optional[str]) -> list[str]:
+    if not raw:
+        return []
+    return [
+        seg.strip()
+        for seg in str(raw).replace("\\", "/").split("/")
+        if seg.strip() and seg.strip() not in (".", "..")
+    ]
+
+
+def _compose_note_folder_path(
+    base_folder: Optional[str],
+    relative_parent_parts: list[str],
+) -> Optional[str]:
+    base_parts = _clean_note_path_parts(base_folder)
+    combined = [*base_parts, *[p for p in relative_parent_parts if p and p not in (".", "..")]]
+    if not combined:
+        return None
+    return " / ".join(combined)[:500]
+
+
+def _note_title_from_filename(filename: str) -> str:
+    leaf = Path(filename or "").name.strip()
+    stem = Path(leaf).stem.strip() if leaf else ""
+    title = stem or leaf or "未命名笔记"
+    return title[:200]
+
+
+def _is_unsafe_relative_path(raw_path: str) -> bool:
+    cleaned = str(raw_path or "").replace("\\", "/").strip()
+    if not cleaned:
+        return False
+    if cleaned.startswith("/"):
+        return True
+    parts = [p for p in cleaned.split("/") if p not in ("", ".")]
+    if not parts:
+        return False
+    if ".." in parts or ":" in parts[0]:
+        return True
+    return False
+
+
+def _extract_note_items_from_archive(
+    archive_path: Path,
+    base_folder: Optional[str],
+) -> tuple[list[dict[str, Any]], list[dict[str, str]]]:
+    """Safely extract text notes from a ZIP archive with zip-slip & zip-bomb guards."""
+    from app.routers.materials import _decode_zip_entry_name, _validate_material_file_signature
+
+    if not zipfile.is_zipfile(archive_path):
+        raise HTTPException(status_code=400, detail="上传的文件不是有效的 ZIP 压缩包")
+
+    items: list[dict[str, Any]] = []
+    skipped: list[dict[str, str]] = []
+    total_uncompressed = 0
+    seen_entries = 0
+
+    with tempfile.TemporaryDirectory(prefix="mx_note_zip_") as tmpdir:
+        tmp_root = Path(tmpdir)
+        try:
+            with zipfile.ZipFile(archive_path, "r") as zf:
+                for info in zf.infolist():
+                    if info.is_dir():
+                        continue
+                    seen_entries += 1
+                    decoded_name = _decode_zip_entry_name(info).replace("\\", "/").strip()
+                    posix = PurePosixPath(decoded_name)
+                    parts = [p for p in posix.parts if p not in ("", ".")]
+
+                    if not parts:
+                        continue
+                    if any(part == "__MACOSX" or part.startswith("._") or part == ".DS_Store" for part in parts):
+                        continue
+                    if _is_unsafe_relative_path(decoded_name):
+                        skipped.append({"filename": decoded_name, "reason": "检测到不安全路径，已拒绝"})
+                        continue
+                    if any(part.startswith(".") for part in parts):
+                        skipped.append({"filename": decoded_name, "reason": "已跳过隐藏文件"})
+                        continue
+                    if ((info.external_attr >> 16) & 0o170000) == 0o120000:
+                        skipped.append({"filename": decoded_name, "reason": "不支持软链接文件"})
+                        continue
+                    if info.flag_bits & 0x1:
+                        skipped.append({"filename": decoded_name, "reason": "不支持加密压缩包内的文件"})
+                        continue
+                    if seen_entries > _NOTE_IMPORT_MAX_ZIP_ENTRIES:
+                        skipped.append({"filename": decoded_name, "reason": f"超过压缩包最大条目数限制 ({_NOTE_IMPORT_MAX_ZIP_ENTRIES})"})
+                        continue
+
+                    leaf = parts[-1]
+                    ext = Path(leaf).suffix.lower()
+                    if ext not in _NOTE_IMPORT_ALLOWED_EXTENSIONS:
+                        skipped.append({"filename": decoded_name, "reason": f"不支持的文件类型 ({ext or '无后缀'})"})
+                        continue
+                    if len(items) >= _NOTE_IMPORT_MAX_ZIP_FILES:
+                        skipped.append({"filename": decoded_name, "reason": f"超过单次压缩包最大文件数 ({_NOTE_IMPORT_MAX_ZIP_FILES})"})
+                        continue
+                    if info.file_size > _NOTE_IMPORT_MAX_FILE_BYTES:
+                        skipped.append({"filename": decoded_name, "reason": "单文件体积超过上限"})
+                        continue
+
+                    entry_dest = tmp_root / f"entry_{seen_entries}{ext}"
+                    entry_bytes = 0
+                    try:
+                        with zf.open(info, "r") as src, entry_dest.open("wb") as dst:
+                            while True:
+                                chunk = src.read(65536)
+                                if not chunk:
+                                    break
+                                entry_bytes += len(chunk)
+                                total_uncompressed += len(chunk)
+                                if entry_bytes > _NOTE_IMPORT_MAX_FILE_BYTES:
+                                    raise HTTPException(status_code=400, detail="单文件解压体积超过上限")
+                                if total_uncompressed > _NOTE_IMPORT_MAX_ZIP_TOTAL_BYTES:
+                                    raise HTTPException(status_code=400, detail="压缩包解压总体积超过安全上限")
+                                dst.write(chunk)
+                        if entry_bytes == 0:
+                            skipped.append({"filename": decoded_name, "reason": "文件内容为空"})
+                            continue
+                        _validate_material_file_signature(entry_dest, ext)
+                        content = extract_text_isolated(
+                            entry_dest,
+                            _NOTE_IMPORT_MAX_CHARS,
+                            _NOTE_IMPORT_EXTRACT_TIMEOUT_SEC,
+                        )
+                    except HTTPException as exc:
+                        if total_uncompressed > _NOTE_IMPORT_MAX_ZIP_TOTAL_BYTES:
+                            raise
+                        skipped.append({"filename": decoded_name, "reason": str(exc.detail)})
+                        continue
+                    except Exception as exc:
+                        skipped.append({"filename": decoded_name, "reason": f"提取文本失败: {redact_sensitive_text(exc)}"})
+                        continue
+                    finally:
+                        entry_dest.unlink(missing_ok=True)
+
+                    if content is None or not content.strip():
+                        skipped.append({"filename": decoded_name, "reason": "未提取到可用文本内容"})
+                        continue
+
+                    parent_parts = list(parts[:-1])
+                    items.append({
+                        "title": _note_title_from_filename(leaf),
+                        "content": content,
+                        "folder_path": _compose_note_folder_path(base_folder, parent_parts),
+                    })
+        except zipfile.BadZipFile as exc:
+            raise HTTPException(status_code=400, detail="压缩包已损坏或格式不受支持") from exc
+
+    return items, skipped
+
+
+def _note_content_fingerprint(content: str | None) -> str:
+    """Normalized SHA-256 fingerprint for deduplicating imported notes across line endings."""
+    normalized = (content or "").replace("\r\n", "\n").replace("\r", "\n").strip()
+    if not normalized:
+        return ""
+    return hashlib.sha256(normalized.encode("utf-8")).hexdigest()
+
+
+def _extract_single_note_item(
+    saved_path: Path,
+    *,
+    ext: str,
+    original_name: str,
+    base_folder: Optional[str],
+    relative_path: Optional[str],
+) -> tuple[list[dict[str, Any]], list[dict[str, str]]]:
+    from app.routers.materials import _validate_material_file_signature
+
+    if saved_path.stat().st_size == 0:
+        return [], [{"filename": original_name, "reason": "文件内容为空"}]
+
+    try:
+        _validate_material_file_signature(saved_path, ext)
+        content = extract_text_isolated(
+            saved_path,
+            _NOTE_IMPORT_MAX_CHARS,
+            _NOTE_IMPORT_EXTRACT_TIMEOUT_SEC,
+        )
+    except HTTPException as exc:
+        return [], [{"filename": original_name, "reason": str(exc.detail)}]
+    except Exception as exc:
+        return [], [{"filename": original_name, "reason": f"提取文本失败: {redact_sensitive_text(exc)}"}]
+
+    if content is None or not content.strip():
+        return [], [{"filename": original_name, "reason": "未提取到可用文本内容"}]
+
+    rel_parts = _clean_note_path_parts(relative_path)
+    parent_parts = rel_parts[:-1] if len(rel_parts) > 1 else []
+    leaf_name = rel_parts[-1] if rel_parts else original_name
+    return (
+        [{
+            "title": _note_title_from_filename(leaf_name),
+            "content": content,
+            "folder_path": _compose_note_folder_path(base_folder, parent_parts),
+        }],
+        [],
+    )
 
 
 class NoteAIAssistRequest(BaseModel):
@@ -541,6 +762,142 @@ async def resolve_note_diagnosis_probe(
     if updated is None:
         raise HTTPException(status_code=404, detail="诊断引导记录不存在")
     return {"ok": True, "item": serialize_diagnosis_probe(updated)}
+
+
+@router.post("/import-file")
+async def import_note_file(
+    file: UploadFile = File(...),
+    folder_path: Optional[str] = Form(default=None),
+    relative_path: Optional[str] = Form(default=None),
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """导入单个文件（Markdown/TXT/PDF/DOCX/PPTX/EPUB/代码等）或 ZIP 压缩包为个人笔记。"""
+    from app.routers.materials import _save_upload_with_hash
+
+    raw_filename = str(file.filename or "").replace("\\", "/").strip()
+    original_name = Path(raw_filename).name.strip() or "未命名笔记"
+    ext = Path(original_name).suffix.lower()
+
+    if relative_path and _is_unsafe_relative_path(relative_path):
+        return {
+            "created": [],
+            "duplicates": [],
+            "skipped": [{"filename": relative_path, "reason": "检测到不安全路径，已拒绝"}],
+            "total": 0,
+        }
+
+    is_zip = ext == ".zip"
+    if not is_zip and ext not in _NOTE_IMPORT_ALLOWED_EXTENSIONS:
+        return {
+            "created": [],
+            "duplicates": [],
+            "skipped": [{"filename": original_name, "reason": f"不支持的文件类型 ({ext or '无后缀'})"}],
+            "total": 0,
+        }
+
+    tmp_fd, tmp_name = tempfile.mkstemp(prefix="mx_note_import_", suffix=ext or ".tmp")
+    os.close(tmp_fd)
+    tmp_path = Path(tmp_name)
+    try:
+        await asyncio.to_thread(_save_upload_with_hash, file, tmp_path, _NOTE_IMPORT_MAX_FILE_BYTES)
+        if is_zip:
+            extracted_items, skipped = await asyncio.to_thread(
+                _extract_note_items_from_archive,
+                tmp_path,
+                folder_path,
+            )
+        else:
+            extracted_items, skipped = await asyncio.to_thread(
+                _extract_single_note_item,
+                tmp_path,
+                ext=ext,
+                original_name=original_name,
+                base_folder=folder_path,
+                relative_path=relative_path,
+            )
+    finally:
+        tmp_path.unlink(missing_ok=True)
+
+    existing_by_fp: dict[str, dict[str, Any]] = {}
+    if extracted_items:
+        existing_rows = (
+            await db.execute(
+                select(Note.id, Note.title, Note.content, Note.folder_path)
+                .where(Note.user_id == current_user.id)
+                .order_by(Note.updated_at.desc(), Note.id.desc())
+                .limit(5000)
+            )
+        ).all()
+        for row_id, row_title, row_content, row_folder in existing_rows:
+            fp = _note_content_fingerprint(row_content)
+            if fp and fp not in existing_by_fp:
+                existing_by_fp[fp] = {
+                    "id": int(row_id),
+                    "title": row_title or "未命名笔记",
+                    "folder_path": row_folder,
+                }
+
+    created_notes: list[Note] = []
+    duplicates: list[dict[str, Any]] = []
+    for entry in extracted_items:
+        fp = _note_content_fingerprint(entry["content"])
+        if fp and fp in existing_by_fp:
+            matched = existing_by_fp[fp]
+            duplicates.append({
+                "id": matched["id"],
+                "title": matched["title"],
+                "folder_path": matched["folder_path"],
+                "filename": entry["title"],
+            })
+            continue
+        note = Note(
+            user_id=current_user.id,
+            title=entry["title"],
+            content=entry["content"],
+            tags=json.dumps([], ensure_ascii=False),
+            note_type="general",
+            folder_path=entry["folder_path"],
+        )
+        db.add(note)
+        created_notes.append(note)
+        if fp:
+            existing_by_fp[fp] = {
+                "id": None,
+                "title": entry["title"],
+                "folder_path": entry["folder_path"],
+            }
+
+    if created_notes:
+        await db.flush()
+        for note in created_notes:
+            if settings.KNOWLEDGE_V2_ENABLED:
+                try:
+                    await register_note_source(db, user_id=int(current_user.id), note_id=int(note.id))
+                except Exception as exc:
+                    logger.warning("导入笔记注册知识源失败 note_id=%s err=%s", note.id, safe_exception_summary(exc))
+            await record_learning_event(
+                db,
+                int(current_user.id),
+                "note.created",
+                source="notes_router",
+                payload={"title": note.title, "note_type": note.note_type, "tags": []},
+                note_id=int(note.id),
+                dedupe_key=f"note.created:{note.id}",
+            )
+        await db.commit()
+
+    serialized: list[dict[str, Any]] = []
+    for note in created_notes:
+        saved = await _get_note_for_response(db, int(note.id), int(current_user.id))
+        serialized.append(_to_item(saved or note))
+
+    return {
+        "created": serialized,
+        "duplicates": duplicates,
+        "skipped": skipped,
+        "total": len(serialized),
+    }
 
 
 @router.post("/folders/rename")

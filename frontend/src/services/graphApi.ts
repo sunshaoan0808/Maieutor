@@ -96,3 +96,39 @@ export async function reviewConceptEdge(
     body: JSON.stringify({ review_status: reviewStatus }),
   })
 }
+
+export async function batchReviewConcepts(body: {
+  action: 'reject' | 'confirm' | 'delete'
+  scope?: 'selected' | 'all_pending'
+  concept_ids?: number[]
+  material_id?: number | null
+}): Promise<{ action: string; affected_count: number; concept_ids: number[] }> {
+  return apiFetch('/api/concepts/batch-review', {
+    method: 'POST',
+    body: JSON.stringify(body),
+  })
+}
+
+export interface ConceptAITriageResult {
+  status: 'completed' | 'partial' | 'rule_only' | 'failed'
+  ai_used: boolean
+  scanned: number
+  rule_rejected: number
+  ai_confirmed: number
+  ai_rejected: number
+  uncertain: number
+  remaining_pending: number
+  confirmed_ids: number[]
+  rejected_ids: number[]
+  message?: string
+}
+
+export async function aiTriageConcepts(body: {
+  material_id?: number | null
+  limit?: number
+} = {}): Promise<ConceptAITriageResult> {
+  return apiFetch('/api/concepts/ai-triage', {
+    method: 'POST',
+    body: JSON.stringify(body),
+  })
+}

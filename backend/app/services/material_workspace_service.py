@@ -501,11 +501,13 @@ async def _ensure_active_material_goal(db: AsyncSession, user_id: int, material:
     )
     if goal is not None:
         return int(goal.id)
+    clean_title = (material.title or "").split(" / ")[-1].strip()
+    clean_title = re.sub(r"\.(?:pdf|docx|pptx|epub|md|markdown|html|htm|txt)$", "", clean_title, flags=re.I).strip() or (material.title or "")
     goal = Goal(
         user_id=int(user_id),
         material_id=int(material.id),
-        title=f"掌握《{material.title}》"[:200],
-        description="导入资料自动生成的学习目标，可直接按章节进入精讲或测漏。",
+        title=f"学习《{clean_title}》"[:200],
+        description="导入资料自动生成的学习目标，可直接按章节进入精讲或自测。",
         status="active",
     )
     db.add(goal)

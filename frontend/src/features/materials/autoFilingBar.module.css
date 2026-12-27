@@ -1,0 +1,389 @@
+/* ==========================================================================
+   AutoFilingBar — Minimalist Liquid Glass Auto-Filing Floating Bar
+   Zero toolbar clutter: quietly reports where newly dropped root files landed,
+   with instant locate, reassign, and lossless undo.
+   ========================================================================== */
+
+.host {
+  position: fixed;
+  left: 50%;
+  bottom: 1.35rem;
+  transform: translateX(-50%);
+  z-index: var(--mx-z-toast, 70);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.55rem;
+  max-width: min(92vw, 39rem);
+  pointer-events: none;
+}
+
+.bar,
+.sheet,
+.miniPill {
+  pointer-events: auto;
+  border: 0.5px solid var(--mx-hairline-outer, var(--mx-border-strong));
+  background: var(--mx-glass-thick, rgba(251, 250, 246, 0.92));
+  backdrop-filter: var(--mx-blur-thin, blur(22px) saturate(1.5));
+  -webkit-backdrop-filter: var(--mx-blur-thin, blur(22px) saturate(1.5));
+  box-shadow:
+    inset 0 1px 0 var(--mx-bezel-top),
+    0 1px 2px rgba(23, 22, 20, 0.08),
+    0 16px 38px -10px rgba(23, 22, 20, 0.22);
+}
+
+.bar {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.65rem;
+  padding: 0.52rem 0.68rem 0.52rem 0.72rem;
+  border-radius: 999px;
+  color: var(--mx-text);
+  font-size: 13px;
+  line-height: 1.35;
+  animation: mx-filing-pop 240ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.bar[data-state='working'] {
+  padding-right: 0.95rem;
+}
+
+.iconWrap {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 999px;
+  background: var(--mx-ink);
+  color: var(--mx-on-ink);
+  flex: none;
+}
+
+.iconWrap[data-active='true'] {
+  background: color-mix(in srgb, var(--mx-live, #d2472c) 14%, var(--mx-raised));
+  color: var(--mx-live, #d2472c);
+}
+
+.singleSummary {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  min-width: 0;
+}
+
+.message {
+  color: var(--mx-text-2);
+  white-space: nowrap;
+}
+
+.folderLink,
+.folderChip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  max-width: 15rem;
+  padding: 0.16rem 0.52rem;
+  border-radius: 999px;
+  border: 0.5px solid var(--mx-border);
+  background: var(--mx-raised);
+  color: var(--mx-text);
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 580;
+  cursor: pointer;
+  transition: background 140ms ease, border-color 140ms ease;
+}
+
+.folderLink span,
+.folderChip span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.folderLink:hover,
+.folderChip:hover {
+  background: var(--mx-hover);
+  border-color: var(--mx-border-strong);
+}
+
+.roleBadge {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.08rem 0.42rem;
+  border-radius: 6px;
+  font-size: 11px;
+  font-weight: 560;
+  border: 0.5px solid var(--mx-border);
+  background: var(--mx-sunken);
+  color: var(--mx-text-3);
+  flex: none;
+}
+
+.roleBadge[data-role='exam'] {
+  color: var(--mx-warning, #98610f);
+  background: color-mix(in srgb, var(--mx-warning, #98610f) 9%, var(--mx-raised));
+  border-color: var(--mx-warning-line);
+}
+
+.roleBadge[data-role='notes'] {
+  color: var(--mx-info, #2e5b88);
+  background: var(--mx-info-soft);
+  border-color: var(--mx-info-line);
+}
+
+.actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  padding-left: 0.35rem;
+  border-left: 0.5px solid var(--mx-hairline, var(--mx-border));
+}
+
+.actionBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.28rem;
+  padding: 0.3rem 0.58rem;
+  border-radius: 999px;
+  border: 0;
+  background: transparent;
+  color: var(--mx-text-2);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 540;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 140ms ease, color 140ms ease;
+}
+
+.actionBtn:hover:not(:disabled) {
+  background: var(--mx-hover);
+  color: var(--mx-text);
+}
+
+.actionBtn[data-tone='undo']:hover:not(:disabled) {
+  color: var(--mx-ink-text, var(--mx-text));
+}
+
+.actionBtn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.closeBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 999px;
+  border: 0;
+  background: transparent;
+  color: var(--mx-text-3);
+  cursor: pointer;
+  transition: background 140ms ease, color 140ms ease;
+}
+
+.closeBtn:hover {
+  background: var(--mx-hover);
+  color: var(--mx-text);
+}
+
+/* ---------- Expandable Batch Destination Sheet ---------- */
+.sheet {
+  width: min(92vw, 37rem);
+  border-radius: 16px;
+  padding: 0.9rem 1rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.65rem;
+  animation: mx-filing-pop 220ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.sheetHead {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+}
+
+.sheetTitle {
+  font-family: var(--mx-font-serif);
+  font-size: 0.92rem;
+  font-weight: 620;
+  color: var(--mx-text);
+}
+
+.sheetHint {
+  font-size: 11.5px;
+  color: var(--mx-text-3);
+}
+
+.sheetList {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  max-height: 15.5rem;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+}
+
+.sheetRow {
+  display: grid;
+  grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 0.55rem;
+  padding: 0.48rem 0.15rem;
+  border-bottom: 0.5px solid var(--mx-hairline, var(--mx-border));
+}
+
+.sheetRow:last-child {
+  border-bottom: 0;
+  padding-bottom: 0.1rem;
+}
+
+.sheetFile {
+  display: flex;
+  align-items: center;
+  gap: 0.38rem;
+  min-width: 0;
+}
+
+.fileNameBtn {
+  border: 0;
+  padding: 0;
+  background: transparent;
+  color: var(--mx-text);
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 520;
+  text-align: left;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.fileNameBtn:hover {
+  text-decoration: underline;
+}
+
+.sheetDest {
+  display: flex;
+  align-items: center;
+  gap: 0.32rem;
+  min-width: 0;
+}
+
+.destArrow {
+  color: var(--mx-text-4);
+  flex: none;
+}
+
+.sheetRowActions {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.2rem;
+}
+
+.rowTextBtn {
+  border: 0;
+  padding: 0.22rem 0.45rem;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--mx-text-3);
+  font: inherit;
+  font-size: 11.5px;
+  font-weight: 520;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 140ms ease, color 140ms ease;
+}
+
+.rowTextBtn:hover:not(:disabled) {
+  background: var(--mx-hover);
+  color: var(--mx-text);
+}
+
+.rowTextBtn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+/* ---------- Quiet Collapsed Reminder Pill ---------- */
+.miniPill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.2rem;
+  padding: 0.26rem 0.38rem 0.26rem 0.68rem;
+  border-radius: 999px;
+}
+
+.miniTrigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.38rem;
+  border: 0;
+  padding: 0.16rem 0.2rem;
+  background: transparent;
+  color: var(--mx-text-2);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 520;
+  cursor: pointer;
+}
+
+.miniTrigger:hover {
+  color: var(--mx-text);
+}
+
+.spin {
+  animation: mx-filing-spin 0.9s linear infinite;
+}
+
+@keyframes mx-filing-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes mx-filing-pop {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@media (max-width: 680px) {
+  .bar {
+    border-radius: 16px;
+    flex-wrap: wrap;
+    justify-content: center;
+  }
+
+  .actions {
+    border-left: 0;
+    padding-left: 0;
+  }
+
+  .sheetRow {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0.3rem;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .bar,
+  .sheet,
+  .spin {
+    animation: none;
+  }
+}

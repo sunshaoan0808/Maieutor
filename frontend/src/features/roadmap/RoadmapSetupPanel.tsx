@@ -240,7 +240,7 @@ export function RoadmapSetupPanel({
               <div className={s.setupProgress}>
                 <span>{tr('摸底进度')}</span>
                 <strong>{run.progress.answered}/{run.progress.total}</strong>
-                <small>{tr('不要求一次答完；提前生成草案时，未覆盖节点仍保持待诊断。')}</small>
+                <small>{tr('不要求一次答完；提前生成路线时，没测过的知识点默认标为未测。')}</small>
               </div>
 
               {question?.done ? (

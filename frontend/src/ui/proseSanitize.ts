@@ -17,15 +17,59 @@ function formatAsBlockquote(inner: string): string {
 
 const PANDOC_HEADING_ATTR_RE = /^(#{1,6}[ \t]+[^\r\n]+?)[ \t]+\{(?:[#.][^}\r\n]+|-)\}[ \t]*$/gm
 const BARE_BRACKET_LOCAL_IMAGE_RE = /!?\[(\/api\/(?:materials|uploads)\/[^\]\s()]+?\.(?:png|jpe?g|gif|webp|svg)(?:\?[^\]\s()]*)?)\](?!\()/gi
+const DISPLAY_LATEX_BRACKET_RE = /\\\[([\s\S]+?)\\\]/g
+const INLINE_LATEX_PAREN_RE = /\\\(([^\r\n]+?)\\\)/g
+
+/**
+ * Converts standard LaTeX delimiters `\(...\)` and `\[...\]` into remark-math
+ * `$...$` / `$$...$$` safely outside fenced code blocks and inline code spans.
+ */
+export function normalizeMathDelimiters(raw: string): string {
+  if (!raw || (!raw.includes('\\(') && !raw.includes('\\['))) return raw
+  const fenceSegments = raw.split(/(```[\s\S]*?```|~~~[\s\S]*?~~~)/g)
+  return fenceSegments
+    .map((seg, idx) => {
+      if (idx % 2 === 1) return seg
+      if (!seg.includes('\\(') && !seg.includes('\\[')) return seg
+      // Split by inline code spans (`...` or ``...``) so code examples stay untouched
+      const inlineSegments = seg.split(/(`+[^`\r\n]+?`+)/g)
+      return inlineSegments
+        .map((part, pIdx) => {
+          if (pIdx % 2 === 1) return part
+          let out = part.replace(DISPLAY_LATEX_BRACKET_RE, (_m, inner: string) => {
+            const trimmed = inner.trim()
+            return trimmed ? `\n\n$$\n${trimmed}\n$$\n\n` : _m
+          })
+          out = out.replace(INLINE_LATEX_PAREN_RE, (_m, inner: string) => {
+            const trimmed = inner.trim()
+            return trimmed ? `$${trimmed}$` : _m
+          })
+          return out
+        })
+        .join('')
+    })
+    .join('')
+}
+
+/**
+ * Preserves user-uploaded Markdown verbatim while only normalizing `\(...\)` / `\[...\]`
+ * LaTeX delimiters so KaTeX renders all standard math formats without altering prose.
+ */
+export function normalizeUserMarkdown(raw: string): string {
+  if (!raw) return raw
+  return normalizeMathDelimiters(raw)
+}
 
 /**
  * Cleans non-standard model wrapper tags (e.g. `<box>...</box>` or stray `</box>`)
  * and Pandoc/Quarto heading attributes (e.g. `{.unnumbered}`, `{#sec-intro}`)
- * outside fenced code blocks, without altering real HTML/XML code examples.
+ * and normalizes `\(...\)` / `\[...\]` LaTeX delimiters outside code blocks,
+ * without altering real HTML/XML code examples.
  */
 export function normalizeModelMarkdown(raw: string): string {
   if (!raw) return raw
-  const segments = raw.split(/(```[\s\S]*?```|~~~[\s\S]*?~~~)/g)
+  const withMath = normalizeMathDelimiters(raw)
+  const segments = withMath.split(/(```[\s\S]*?```|~~~[\s\S]*?~~~)/g)
   return segments
     .map((seg, i) => {
       if (i % 2 === 1) return seg

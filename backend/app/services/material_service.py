@@ -304,6 +304,32 @@ class MaterialService:
                     material.content_hash = hashlib.sha256(material.content.strip().encode("utf-8")).hexdigest()
             except Exception as exc:
                 logger.warning("PDF 图片提取降级: %s", safe_exception_summary(exc))
+        if (file_type or "").lower().lstrip(".") == "docx" and file_path:
+            from app.utils.docx_rich_extract import ensure_office_preview_pdf, extract_docx_rich
+            try:
+                source = from_repo_relative(file_path)
+                if source.is_file():
+                    assets_dir = material_assets_path(material.id)
+                    rich_text, docx_imgs = await asyncio.to_thread(
+                        extract_docx_rich,
+                        source,
+                        max_chars=settings.MATERIAL_EXTRACT_MAX_CHARS,
+                        assets_dir=assets_dir,
+                        material_id=int(material.id),
+                    )
+                    if rich_text:
+                        material.content = rich_text
+                        material.content_status = "extracted"
+                        material.content_hash = hashlib.sha256(
+                            rich_text.strip().encode("utf-8")
+                        ).hexdigest()
+                    # Best-effort pre-warm original-layout PDF preview (also lazily built on demand)
+                    try:
+                        await asyncio.to_thread(ensure_office_preview_pdf, source, assets_dir)
+                    except Exception as pexc:
+                        logger.warning("DOCX 原版预览预热降级: %s", safe_exception_summary(pexc))
+            except Exception as exc:
+                logger.warning("DOCX 富媒体与公式提取降级: %s", safe_exception_summary(exc))
         await sync_material_to_bound_project_folders(
             self.db,
             user_id=int(user_id),
@@ -373,6 +399,10 @@ class MaterialService:
 
         try:
             graph = await sync_material_concepts(self.db, int(user_id), material)
+            if int(graph.get("created_concepts") or 0) > 0:
+                from app.services.concept_ai_triage_service import enqueue_concept_triage
+
+                await enqueue_concept_triage(self.db, int(user_id), material_id=int(material.id))
             await self.db.commit()
             logger.info("资料 id=%s 概念抽取状态: %s", material_id, graph.get("status"))
         except Exception as exc:
@@ -467,6 +497,11 @@ class MaterialService:
                 raise HTTPException(409, '资料标题或所在目录已在其他窗口更新，请刷新后再修改标题。')
         is_image_material = (material.file_type or "").lower().lstrip(".") in _IMAGE_FILE_TYPES
         if title is not None:
+            from app.services.material_auto_filing_service import split_material_title
+            old_folder, _ = split_material_title(material.title)
+            new_folder, _ = split_material_title(title)
+            if old_folder != new_folder:
+                material.folder_source = "manual"
             material.title = title
             await sync_material_to_bound_project_folders(
                 self.db,
@@ -512,7 +547,11 @@ class MaterialService:
             await self.db.refresh(material)
             logger.warning("资料已保存，检索更新待重试 id=%s: %s", material_id, safe_exception_summary(exc))
         try:
-            await sync_material_concepts(self.db, int(user_id), material)
+            graph = await sync_material_concepts(self.db, int(user_id), material)
+            if int(graph.get("created_concepts") or 0) > 0:
+                from app.services.concept_ai_triage_service import enqueue_concept_triage
+
+                await enqueue_concept_triage(self.db, int(user_id), material_id=int(material.id))
             await self.db.commit()
         except Exception as exc:
             await self.db.rollback()

@@ -1,0 +1,851 @@
+"""AI-assisted Knowledge Graph concept triage (two-stage: strict rule sweep + LLM semantic judge).
+
+Design principles:
+- Two-stage purification:
+  1. Stage A (0 tokens): sweep pending candidates through ``is_valid_concept_candidate`` so
+     obvious worksheet shells, workflow boilerplate, filenames, and broken fragments are
+     immediately rejected without spending LLM tokens.
+  2. Stage B (batched LLM semantic judge): evaluate remaining pending concepts (with source
+     material titles and short excerpts) in compact JSON batches (up to 35 per call) to
+     auto-confirm high-confidence genuine domain concepts (backfilling a concise plain-Chinese
+     definition when missing), auto-reject non-concepts, and leave genuinely ambiguous cases
+     pending for human review.
+- Strictly respects human authority: never touches concepts already ``confirmed`` or ``rejected``.
+- Full auditability & reversibility: every AI action logs a ``ConceptAuditEvent``.
+- Zero DB locks across LLM calls in the background worker; full SQLite & Ollama support via
+  ``silent_ai_policy``.
+"""
+from __future__ import annotations
+
+import logging
+from datetime import datetime, timedelta
+from typing import Any, Literal
+from uuid import uuid4
+
+from pydantic import BaseModel, Field
+from sqlalchemy import and_, exists, func, or_, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.ai.base import close_provider_safely
+from app.ai.factory import AIProviderFactory
+from app.ai.structured import parse_structured_json
+from app.config import settings
+from app.models.agent import AgentJob
+from app.models.concept import Concept, ConceptAuditEvent, ConceptLink, ConceptSourceEvidence
+from app.models.material import Material
+from app.services.agent_budget_service import get_agent_kernel_daily_budget
+from app.services.agent_job_recovery_service import (
+    distillation_lease_seconds,
+    recover_stale_distillation_jobs,
+)
+from app.services.concept_graph_service import (
+    _audit,
+    _enqueue_concept_projection,
+    _enqueue_concept_projection_delete,
+    is_valid_concept_candidate,
+)
+from app.services.silent_ai_policy import (
+    call_silent_chat,
+    classify_silent_ai_failure,
+    get_active_ai_config_state,
+    get_effective_silent_daily_limits,
+    is_silent_agent_in_backoff,
+    resolve_silent_timeout,
+)
+from app.utils.utc import utc_now_db
+
+logger = logging.getLogger(__name__)
+
+CONCEPT_TRIAGE_AGENT = "concept_triage"
+CONCEPT_TRIAGE_TASK = "triage_pending_concepts"
+CONCEPT_TRIAGE_SCENARIO = "coach"
+TRIAGE_BATCH_SIZE = 35
+TRIAGE_MAX_BATCHES_BACKGROUND = 3
+TRIAGE_MAX_BATCHES_MANUAL = 4
+CONFIRM_CONFIDENCE_THRESHOLD = 0.78
+REJECT_CONFIDENCE_THRESHOLD = 0.70
+TRANSIENT_SKIP_REASONS = frozenset({"backoff", "budget_exhausted", "no_provider"})
+
+CONCEPT_TRIAGE_SYSTEM_PROMPT = """你是严格的知识星图学科编辑，负责审核候选项是不是「值得独立学习、复述和出题检验的学科/专业核心知识点」。
+
+请按「宁缺毋滥」的标准对每条候选逐一判定：
+1. keep（是真正的知识点）：
+   - 明确、独立、可复述的学科概念、定理、公式名称、方法、架构、机制、算法、核心原则或专业术语。
+   - 正例：「基本不等式」「作差法」「不等式的性质」「实数大小的比较」「KV Cache」「倒数排名融合 RRF」「反向传播」「上下文工程」「条件概率」「贝叶斯定理」「CAP 定理」。
+   - 如果某条判为 keep 且原简述为空，请在 description 里补一句 15~45 字的大白话通俗释义（说清楚它是什么、解决什么问题）。
+2. reject（不是知识点，果断淘汰）：
+   - 题型壳子、题干碎片、选项或解题套话（如「单选题」「多选题」「填空题」「解答题」「故选」「下列不等式正确的是」「对于C」「则最大值为」「典例1」「题型01」）。
+   - 学校名、考试年份、期中/期末/联考/校考标签。
+   - 文档目录、学习流程说明、自测模板或操作提示（如「本次状态」「环境与版本」「练习方式」「复习原则」「缺口清单」「自测记录模板」「分类目录」「模板 A」「五维评分」「多轮追问」「记录缺口」「按书籍章节查题」「给本地 AI 或检索程序」）。
+   - 完整疑问句或陈述句片段（如「为什么必须做混合检索」「如何处理中英文语义等价」「答案是否正确使用它」「是否足以回答」「检查顺序可以是」「一种常见的写法为」）。
+   - 文件名或文件格式名（如「questions.json」「README.md」「PDF」「DOCX」）。
+   - 过于宽泛无独立学科内涵的元词（如「入门」「评测」「范围」「总结」「前言」「例子」「工具」「配置」）。
+   - 数学公式残片、单个代数变量表达式或应用题人名故事句（如「ac」「cdot」「b-a」「刘老师沿着某公园的环形道」）。
+   - 把多个不相关主题用顿号拼接的章节目录句（如「2. KV Cache、量化与上下文预算」）。
+3. uncertain（边界模糊）：
+   - 仅当实在无法根据名称和上下文判断是否属于专业知识点时才标 uncertain，保持待用户决定。
+
+严格只输出合法 JSON 对象，不要输出任何额外解释或 Markdown 代码块以外的文字：
+{
+  "items": [
+    {
+      "id": 123,
+      "verdict": "keep" | "reject" | "uncertain",
+      "confidence": 0.92,
+      "reason": "不超过25字的简短中文理由",
+      "description": "仅 verdict 为 keep 时可选填的一句话大白话释义，否则为 null"
+    }
+  ]
+}"""
+
+
+class ConceptTriageVerdict(BaseModel):
+    id: int
+    verdict: Literal["keep", "reject", "uncertain"]
+    confidence: float = Field(default=0.8, ge=0.0, le=1.0)
+    reason: str = Field(default="", max_length=120)
+    description: str | None = Field(default=None, max_length=240)
+
+
+class ConceptTriageBatchOutput(BaseModel):
+    items: list[ConceptTriageVerdict] = Field(default_factory=list)
+
+
+def _sanitize_batch_output(raw: Any) -> dict[str, Any]:
+    if not isinstance(raw, dict):
+        return {"items": []}
+    raw_items = raw.get("items")
+    if not isinstance(raw_items, list):
+        return {"items": []}
+    cleaned: list[dict[str, Any]] = []
+    seen: set[int] = set()
+    for item in raw_items:
+        if not isinstance(item, dict):
+            continue
+        try:
+            cid = int(item.get("id"))
+        except (TypeError, ValueError):
+            continue
+        if cid <= 0 or cid in seen:
+            continue
+        verdict = str(item.get("verdict") or "").strip().lower()
+        if verdict in ("confirm", "confirmed", "valid", "yes", "true"):
+            verdict = "keep"
+        elif verdict in ("rejected", "invalid", "no", "false", "noise", "drop"):
+            verdict = "reject"
+        elif verdict not in ("keep", "reject", "uncertain"):
+            verdict = "uncertain"
+        try:
+            conf = float(item.get("confidence", 0.8))
+        except (TypeError, ValueError):
+            conf = 0.8
+        conf = max(0.0, min(1.0, conf))
+        reason = str(item.get("reason") or "").strip()[:120]
+        raw_desc = item.get("description")
+        desc = str(raw_desc).strip()[:240] if isinstance(raw_desc, str) and raw_desc.strip() else None
+        if desc and desc.lower() in ("null", "none", "n/a", "-"):
+            desc = None
+        seen.add(cid)
+        cleaned.append({
+            "id": cid,
+            "verdict": verdict,
+            "confidence": conf,
+            "reason": reason,
+            "description": desc,
+        })
+    return {"items": cleaned}
+
+
+def _pending_concept_stmt(
+    user_id: int,
+    *,
+    material_id: int | None = None,
+    skip_previously_uncertain: bool = False,
+):
+    uid = int(user_id)
+    stmt = select(Concept).where(
+        Concept.user_id == uid,
+        Concept.review_status == "pending",
+    )
+    if material_id is not None and int(material_id) > 0:
+        mid = int(material_id)
+        in_evidence = exists(
+            select(ConceptSourceEvidence.id).where(
+                ConceptSourceEvidence.user_id == uid,
+                ConceptSourceEvidence.concept_id == Concept.id,
+                ConceptSourceEvidence.source_type == "material",
+                ConceptSourceEvidence.source_id == mid,
+            )
+        )
+        in_links = exists(
+            select(ConceptLink.id).where(
+                ConceptLink.user_id == uid,
+                ConceptLink.concept_id == Concept.id,
+                ConceptLink.target_type == "material",
+                ConceptLink.target_id == mid,
+            )
+        )
+        stmt = stmt.where(or_(in_evidence, in_links))
+    if skip_previously_uncertain:
+        already_uncertain = exists(
+            select(ConceptAuditEvent.id).where(
+                ConceptAuditEvent.user_id == uid,
+                ConceptAuditEvent.concept_id == Concept.id,
+                ConceptAuditEvent.operation == "ai_triaged_uncertain",
+            )
+        )
+        stmt = stmt.where(~already_uncertain)
+    return stmt.order_by(Concept.id.asc())
+
+
+async def _load_concept_contexts(
+    db: AsyncSession,
+    user_id: int,
+    concept_ids: list[int],
+) -> dict[int, dict[str, Any]]:
+    """Attach source material title and short excerpt for each concept."""
+    if not concept_ids:
+        return {}
+    uid = int(user_id)
+    ev_rows = (
+        await db.execute(
+            select(ConceptSourceEvidence)
+            .where(
+                ConceptSourceEvidence.user_id == uid,
+                ConceptSourceEvidence.concept_id.in_(concept_ids),
+            )
+            .order_by(ConceptSourceEvidence.id.desc())
+        )
+    ).scalars().all()
+    excerpts: dict[int, str] = {}
+    material_ids_by_concept: dict[int, int] = {}
+    for ev in ev_rows:
+        cid = int(ev.concept_id)
+        if cid not in excerpts and ev.excerpt:
+            excerpts[cid] = str(ev.excerpt).strip()[:140]
+        if cid not in material_ids_by_concept and ev.source_type == "material" and ev.source_id:
+            material_ids_by_concept[cid] = int(ev.source_id)
+
+    missing_mids = [cid for cid in concept_ids if cid not in material_ids_by_concept]
+    if missing_mids:
+        link_rows = (
+            await db.execute(
+                select(ConceptLink.concept_id, ConceptLink.target_id)
+                .where(
+                    ConceptLink.user_id == uid,
+                    ConceptLink.concept_id.in_(missing_mids),
+                    ConceptLink.target_type == "material",
+                )
+            )
+        ).all()
+        for cid, mid in link_rows:
+            material_ids_by_concept.setdefault(int(cid), int(mid))
+
+    titles_by_mid: dict[int, str] = {}
+    mids = sorted(set(material_ids_by_concept.values()))
+    if mids:
+        m_rows = (
+            await db.execute(
+                select(Material.id, Material.title).where(
+                    Material.user_id == uid,
+                    Material.id.in_(mids),
+                )
+            )
+        ).all()
+        for mid, title in m_rows:
+            titles_by_mid[int(mid)] = str(title or "").strip()[:80]
+
+    out: dict[int, dict[str, Any]] = {}
+    for cid in concept_ids:
+        mid = material_ids_by_concept.get(cid)
+        out[cid] = {
+            "material_title": titles_by_mid.get(mid, "") if mid else "",
+            "excerpt": excerpts.get(cid, ""),
+        }
+    return out
+
+
+async def _set_pending_evidence_status(
+    db: AsyncSession,
+    user_id: int,
+    concept_id: int,
+    next_status: str,
+) -> None:
+    rows = (
+        await db.execute(
+            select(ConceptSourceEvidence).where(
+                ConceptSourceEvidence.user_id == int(user_id),
+                ConceptSourceEvidence.concept_id == int(concept_id),
+                ConceptSourceEvidence.review_status == "pending",
+            )
+        )
+    ).scalars().all()
+    for row in rows:
+        row.review_status = next_status
+
+
+async def _apply_rule_sweep(
+    db: AsyncSession,
+    user_id: int,
+    pending_rows: list[Concept],
+) -> tuple[list[Concept], list[int]]:
+    """Stage A: 0-token deterministic sweep using strict ``is_valid_concept_candidate``."""
+    uid = int(user_id)
+    survivors: list[Concept] = []
+    rejected_ids: list[int] = []
+    for row in pending_rows:
+        if not is_valid_concept_candidate(row.name):
+            row.review_status = "rejected"
+            await _set_pending_evidence_status(db, uid, int(row.id), "rejected")
+            await _audit(
+                db,
+                uid,
+                int(row.id),
+                "ai_triaged_reject",
+                actor="ai_triage_rule",
+                payload={"reason": "规则快筛：非知识点结构或噪声片段", "confidence": 1.0},
+            )
+            await _enqueue_concept_projection_delete(db, user_id=uid, concept_id=int(row.id))
+            rejected_ids.append(int(row.id))
+        else:
+            survivors.append(row)
+    if rejected_ids:
+        await db.flush()
+    return survivors, rejected_ids
+
+
+def _build_triage_user_prompt(items: list[dict[str, Any]]) -> str:
+    lines = [f"请判断以下 {len(items)} 条候选项中哪些是真正的知识点，哪些不是知识点：\n"]
+    for item in items:
+        parts = [f"- id={item['id']} | 名称={item['name']}"]
+        if item.get("description"):
+            parts.append(f"现有简述={item['description']}")
+        if item.get("material_title"):
+            parts.append(f"来源资料={item['material_title']}")
+        if item.get("excerpt"):
+            parts.append(f"摘录={item['excerpt']}")
+        lines.append(" | ".join(parts))
+    return "\n".join(lines)
+
+
+async def _judge_batch_with_llm(
+    provider: Any,
+    batch_items: list[dict[str, Any]],
+) -> list[ConceptTriageVerdict]:
+    prompt_body = _build_triage_user_prompt(batch_items)
+    timeout = resolve_silent_timeout(
+        provider,
+        default_timeout=max(45.0, float(getattr(settings, "SILENT_DISTILLATION_TIMEOUT_SECONDS", 120.0))),
+        local_timeout=float(getattr(settings, "SILENT_LOCAL_DISTILLATION_TIMEOUT_SECONDS", 420.0)),
+    )
+    reasoning_budget = max(4800, int(getattr(settings, "SILENT_DISTILLATION_REASONING_MAX_TOKENS", 16384)))
+    raw_reply = await call_silent_chat(
+        provider,
+        [{"role": "user", "content": prompt_body}],
+        system_prompt=CONCEPT_TRIAGE_SYSTEM_PROMPT,
+        temperature=0.1,
+        base_max_tokens=2000,
+        reasoning_max_tokens=reasoning_budget,
+        timeout=timeout,
+    )
+    parsed = parse_structured_json(raw_reply)
+    validated = ConceptTriageBatchOutput.model_validate(_sanitize_batch_output(parsed))
+    return validated.items
+
+
+async def _apply_llm_verdicts(
+    db: AsyncSession,
+    user_id: int,
+    verdicts: list[ConceptTriageVerdict],
+) -> dict[str, list[int]]:
+    """Persist LLM verdicts on still-pending concepts (never overrides manual edits)."""
+    uid = int(user_id)
+    confirmed_ids: list[int] = []
+    rejected_ids: list[int] = []
+    uncertain_ids: list[int] = []
+    if not verdicts:
+        return {"confirmed_ids": confirmed_ids, "rejected_ids": rejected_ids, "uncertain_ids": uncertain_ids}
+
+    id_list = [int(v.id) for v in verdicts]
+    rows_by_id = {
+        int(c.id): c
+        for c in (
+            await db.scalars(
+                select(Concept).where(
+                    Concept.user_id == uid,
+                    Concept.id.in_(id_list),
+                    Concept.review_status == "pending",
+                )
+            )
+        ).all()
+    }
+
+    for v in verdicts:
+        concept = rows_by_id.get(int(v.id))
+        if concept is None:
+            continue
+        cid = int(concept.id)
+        if v.verdict == "reject" and v.confidence >= REJECT_CONFIDENCE_THRESHOLD:
+            concept.review_status = "rejected"
+            await _set_pending_evidence_status(db, uid, cid, "rejected")
+            await _audit(
+                db,
+                uid,
+                cid,
+                "ai_triaged_reject",
+                actor="ai_triage",
+                payload={"reason": v.reason or "AI 判定为非知识点", "confidence": round(v.confidence, 3)},
+            )
+            await _enqueue_concept_projection_delete(db, user_id=uid, concept_id=cid)
+            rejected_ids.append(cid)
+        elif v.verdict == "keep" and v.confidence >= CONFIRM_CONFIDENCE_THRESHOLD:
+            concept.review_status = "confirmed"
+            if (not concept.description or not concept.description.strip()) and v.description:
+                concept.description = v.description[:500]
+            await _set_pending_evidence_status(db, uid, cid, "confirmed")
+            await _audit(
+                db,
+                uid,
+                cid,
+                "ai_triaged_confirm",
+                actor="ai_triage",
+                payload={"reason": v.reason or "AI 判定为核心知识点", "confidence": round(v.confidence, 3)},
+            )
+            await _enqueue_concept_projection(db, user_id=uid, concept_id=cid)
+            confirmed_ids.append(cid)
+        else:
+            await _audit(
+                db,
+                uid,
+                cid,
+                "ai_triaged_uncertain",
+                actor="ai_triage",
+                payload={"reason": v.reason or "边界模糊，留待确认", "confidence": round(v.confidence, 3)},
+            )
+            uncertain_ids.append(cid)
+
+    await db.flush()
+    return {
+        "confirmed_ids": confirmed_ids,
+        "rejected_ids": rejected_ids,
+        "uncertain_ids": uncertain_ids,
+    }
+
+
+async def triage_pending_concepts_manual(
+    db: AsyncSession,
+    user_id: int,
+    *,
+    material_id: int | None = None,
+    limit: int | None = None,
+    provider: Any | None = None,
+) -> dict[str, Any]:
+    """On-demand two-stage AI triage triggered from the Knowledge Star Map UI.
+
+    Always runs Stage A (0-token rule sweep) first and commits it before calling the LLM so
+    no write transaction is held open across network I/O. Gracefully returns Stage A results
+    if no AI provider is configured.
+    """
+    uid = int(user_id)
+    max_ai_items = max(
+        1,
+        min(
+            int(limit or (TRIAGE_BATCH_SIZE * TRIAGE_MAX_BATCHES_MANUAL)),
+            TRIAGE_BATCH_SIZE * TRIAGE_MAX_BATCHES_MANUAL,
+        ),
+    )
+    # 1) Load all pending concepts (up to 500) so rule sweep cleans bulk historical noise in one click
+    pending_rows = list(
+        (await db.scalars(_pending_concept_stmt(uid, material_id=material_id).limit(500))).all()
+    )
+    if not pending_rows:
+        return {
+            "status": "completed",
+            "ai_used": False,
+            "scanned": 0,
+            "rule_rejected": 0,
+            "ai_confirmed": 0,
+            "ai_rejected": 0,
+            "uncertain": 0,
+            "remaining_pending": 0,
+            "confirmed_ids": [],
+            "rejected_ids": [],
+        }
+
+    survivors, rule_rejected_ids = await _apply_rule_sweep(db, uid, pending_rows)
+    # Commit Stage A before any network call so we never hold a DB write lock across LLM I/O
+    if rule_rejected_ids:
+        await db.commit()
+
+    targets = survivors[:max_ai_items]
+    if not targets:
+        remaining = int(
+            (await db.scalar(select(func.count(Concept.id)).where(Concept.user_id == uid, Concept.review_status == "pending")))
+            or 0
+        )
+        return {
+            "status": "completed",
+            "ai_used": False,
+            "scanned": len(pending_rows),
+            "rule_rejected": len(rule_rejected_ids),
+            "ai_confirmed": 0,
+            "ai_rejected": 0,
+            "uncertain": 0,
+            "remaining_pending": remaining,
+            "confirmed_ids": [],
+            "rejected_ids": rule_rejected_ids,
+        }
+
+    contexts = await _load_concept_contexts(db, uid, [int(c.id) for c in targets])
+    serialized = [
+        {
+            "id": int(c.id),
+            "name": str(c.name),
+            "description": str(c.description or "").strip()[:120],
+            "material_title": contexts.get(int(c.id), {}).get("material_title", ""),
+            "excerpt": contexts.get(int(c.id), {}).get("excerpt", ""),
+        }
+        for c in targets
+    ]
+
+    owned_provider = False
+    active_provider = provider
+    if active_provider is None:
+        try:
+            active_provider = await AIProviderFactory.create_provider(
+                db=db, user_id=uid, scenario=CONCEPT_TRIAGE_SCENARIO,
+            )
+            owned_provider = active_provider is not None
+        except Exception as exc:
+            logger.info("Manual concept triage falling back to rule-only user=%s err=%s", uid, type(exc).__name__)
+            active_provider = None
+
+    if active_provider is None:
+        remaining = int(
+            (await db.scalar(select(func.count(Concept.id)).where(Concept.user_id == uid, Concept.review_status == "pending")))
+            or 0
+        )
+        return {
+            "status": "rule_only",
+            "ai_used": False,
+            "scanned": len(pending_rows),
+            "rule_rejected": len(rule_rejected_ids),
+            "ai_confirmed": 0,
+            "ai_rejected": 0,
+            "uncertain": 0,
+            "remaining_pending": remaining,
+            "confirmed_ids": [],
+            "rejected_ids": rule_rejected_ids,
+            "message": "暂未配置可用 AI 模型，已先通过严格规则清理明显非知识点。",
+        }
+
+    all_confirmed: list[int] = []
+    all_ai_rejected: list[int] = []
+    all_uncertain: list[int] = []
+    had_error = False
+    try:
+        for offset in range(0, len(serialized), TRIAGE_BATCH_SIZE):
+            batch = serialized[offset : offset + TRIAGE_BATCH_SIZE]
+            try:
+                verdicts = await _judge_batch_with_llm(active_provider, batch)
+            except Exception as exc:
+                had_error = True
+                err_code, _ = classify_silent_ai_failure(exc)
+                logger.warning("Manual concept triage LLM batch failed user=%s err=%s", uid, err_code)
+                break
+            applied = await _apply_llm_verdicts(db, uid, verdicts)
+            await db.commit()
+            all_confirmed.extend(applied["confirmed_ids"])
+            all_ai_rejected.extend(applied["rejected_ids"])
+            all_uncertain.extend(applied["uncertain_ids"])
+    finally:
+        if owned_provider:
+            await close_provider_safely(active_provider)
+
+    remaining = int(
+        (await db.scalar(select(func.count(Concept.id)).where(Concept.user_id == uid, Concept.review_status == "pending")))
+        or 0
+    )
+    status = "partial" if had_error and (all_confirmed or all_ai_rejected or rule_rejected_ids) else (
+        "failed" if had_error else "completed"
+    )
+    return {
+        "status": status,
+        "ai_used": True,
+        "scanned": len(pending_rows),
+        "rule_rejected": len(rule_rejected_ids),
+        "ai_confirmed": len(all_confirmed),
+        "ai_rejected": len(all_ai_rejected),
+        "uncertain": len(all_uncertain),
+        "remaining_pending": remaining,
+        "confirmed_ids": all_confirmed,
+        "rejected_ids": rule_rejected_ids + all_ai_rejected,
+    }
+
+
+async def enqueue_concept_triage(
+    db: AsyncSession,
+    user_id: int,
+    *,
+    material_id: int | None = None,
+    delay_seconds: int = 5,
+    now: datetime | None = None,
+) -> bool:
+    """Queue a deduplicated background AI concept triage job for this user."""
+    uid = int(user_id)
+    current = now or utc_now_db()
+    existing = await db.scalar(
+        select(AgentJob.id).where(
+            AgentJob.user_id == uid,
+            AgentJob.agent == CONCEPT_TRIAGE_AGENT,
+            AgentJob.task == CONCEPT_TRIAGE_TASK,
+            AgentJob.status.in_(("pending", "running")),
+        )
+    )
+    if existing is not None:
+        return False
+
+    scheduled_at = current + timedelta(seconds=max(0, int(delay_seconds)))
+    payload: dict[str, Any] = {}
+    if material_id is not None and int(material_id) > 0:
+        payload["material_id"] = int(material_id)
+    db.add(
+        AgentJob(
+            id=uuid4().hex,
+            user_id=uid,
+            agent=CONCEPT_TRIAGE_AGENT,
+            task=CONCEPT_TRIAGE_TASK,
+            scenario=CONCEPT_TRIAGE_SCENARIO,
+            status="pending",
+            run_key=f"concept_triage:{uid}:{uuid4().hex[:10]}",
+            payload=payload,
+            scheduled_for=scheduled_at,
+            created_at=current,
+        )
+    )
+    await db.flush()
+    return True
+
+
+async def run_silent_concept_triage(
+    sessions,
+    user_id: int,
+    *,
+    material_id: int | None = None,
+    now: datetime | None = None,
+) -> dict[str, Any]:
+    """Zero-lock background AI triage executed by ``CoachIdleDigestWorker``."""
+    uid = int(user_id)
+    current = now or utc_now_db()
+
+    # Phase 1: short read + Stage A zero-token rule sweep
+    async with sessions.begin() as db:
+        pending_rows = list(
+            (
+                await db.scalars(
+                    _pending_concept_stmt(
+                        uid,
+                        material_id=material_id,
+                        skip_previously_uncertain=True,
+                    ).limit(300)
+                )
+            ).all()
+        )
+        # If scoped to a material and none left, fall back to any un-triaged pending concepts of this user
+        if not pending_rows and material_id is not None:
+            pending_rows = list(
+                (
+                    await db.scalars(
+                        _pending_concept_stmt(uid, material_id=None, skip_previously_uncertain=True).limit(300)
+                    )
+                ).all()
+            )
+        if not pending_rows:
+            return {"status": "skipped", "reason": "no_pending"}
+
+        survivors, rule_rejected_ids = await _apply_rule_sweep(db, uid, pending_rows)
+        targets = survivors[: TRIAGE_BATCH_SIZE * TRIAGE_MAX_BATCHES_BACKGROUND]
+        has_more_after_run = len(survivors) > len(targets)
+        if not targets:
+            return {
+                "status": "completed",
+                "rule_rejected": len(rule_rejected_ids),
+                "ai_confirmed": 0,
+                "ai_rejected": 0,
+                "uncertain": 0,
+            }
+
+        has_cfg, cfg_fp = await get_active_ai_config_state(db, uid)
+        if not has_cfg:
+            return {
+                "status": "skipped",
+                "reason": "no_provider",
+                "rule_rejected": len(rule_rejected_ids),
+            }
+        if await is_silent_agent_in_backoff(
+            db,
+            uid,
+            agent=CONCEPT_TRIAGE_AGENT,
+            now=current,
+            config_fingerprint=cfg_fp,
+        ):
+            return {
+                "status": "skipped",
+                "reason": "backoff",
+                "rule_rejected": len(rule_rejected_ids),
+            }
+
+        call_limit, token_limit = await get_effective_silent_daily_limits(db, uid)
+        budget = await get_agent_kernel_daily_budget(
+            db,
+            uid,
+            now=current,
+            model_call_limit=call_limit,
+            estimated_token_limit=token_limit,
+        )
+        if budget["remaining_model_calls"] <= 0 or budget["remaining_estimated_tokens"] < 3000:
+            return {
+                "status": "skipped",
+                "reason": "budget_exhausted",
+                "rule_rejected": len(rule_rejected_ids),
+            }
+
+        contexts = await _load_concept_contexts(db, uid, [int(c.id) for c in targets])
+        serialized = [
+            {
+                "id": int(c.id),
+                "name": str(c.name),
+                "description": str(c.description or "").strip()[:120],
+                "material_title": contexts.get(int(c.id), {}).get("material_title", ""),
+                "excerpt": contexts.get(int(c.id), {}).get("excerpt", ""),
+            }
+            for c in targets
+        ]
+        try:
+            provider = await AIProviderFactory.create_provider(
+                db=db, user_id=uid, scenario=CONCEPT_TRIAGE_SCENARIO,
+            )
+        except Exception:
+            provider = None
+        if provider is None:
+            return {
+                "status": "skipped",
+                "reason": "no_provider",
+                "rule_rejected": len(rule_rejected_ids),
+            }
+
+    # Phase 2: LLM calls with NO DB transaction held open
+    all_confirmed: list[int] = []
+    all_ai_rejected: list[int] = []
+    all_uncertain: list[int] = []
+    try:
+        for offset in range(0, len(serialized), TRIAGE_BATCH_SIZE):
+            batch = serialized[offset : offset + TRIAGE_BATCH_SIZE]
+            verdicts = await _judge_batch_with_llm(provider, batch)
+            async with sessions.begin() as db:
+                applied = await _apply_llm_verdicts(db, uid, verdicts)
+                all_confirmed.extend(applied["confirmed_ids"])
+                all_ai_rejected.extend(applied["rejected_ids"])
+                all_uncertain.extend(applied["uncertain_ids"])
+    except Exception as exc:
+        err_code, _ = classify_silent_ai_failure(exc)
+        logger.warning(
+            "Silent concept triage failed user=%s err=%s",
+            uid,
+            err_code,
+        )
+        return {
+            "status": "failed",
+            "error": err_code,
+            "provider_fingerprint": cfg_fp,
+            "rule_rejected": len(rule_rejected_ids),
+            "ai_confirmed": len(all_confirmed),
+            "ai_rejected": len(all_ai_rejected),
+        }
+    finally:
+        await close_provider_safely(provider)
+
+    if has_more_after_run:
+        async with sessions.begin() as db:
+            await enqueue_concept_triage(db, uid, material_id=None, delay_seconds=30)
+
+    return {
+        "status": "completed",
+        "rule_rejected": len(rule_rejected_ids),
+        "ai_confirmed": len(all_confirmed),
+        "ai_rejected": len(all_ai_rejected),
+        "uncertain": len(all_uncertain),
+    }
+
+
+async def run_due_concept_triages(sessions, *, limit: int = 2) -> int:
+    """Process due background AI concept triage jobs in ``CoachIdleDigestWorker``."""
+    target_limit = max(1, int(limit))
+    now = utc_now_db()
+    async with sessions.begin() as db:
+        await recover_stale_distillation_jobs(db, now=now)
+    async with sessions() as db:
+        due_jobs = list(
+            (
+                await db.scalars(
+                    select(AgentJob)
+                    .where(
+                        AgentJob.agent == CONCEPT_TRIAGE_AGENT,
+                        AgentJob.task == CONCEPT_TRIAGE_TASK,
+                        AgentJob.status == "pending",
+                        AgentJob.scheduled_for <= now,
+                    )
+                    .order_by(AgentJob.scheduled_for.asc(), AgentJob.created_at.asc())
+                    .limit(max(target_limit * 5, 10))
+                )
+            ).all()
+        )
+
+    processed = 0
+    deferred_users: set[int] = set()
+    for job in due_jobs:
+        if processed >= target_limit:
+            break
+        uid = int(job.user_id)
+        if uid in deferred_users:
+            continue
+        payload = job.payload or {}
+        raw_mid = payload.get("material_id")
+        mid = int(raw_mid) if raw_mid else None
+
+        async with sessions.begin() as db:
+            locked = await db.get(AgentJob, job.id, with_for_update=True)
+            if locked is None or locked.status != "pending":
+                continue
+            claim_now = utc_now_db()
+            locked.status = "running"
+            locked.started_at = claim_now
+            locked.lease_expires_at = claim_now + timedelta(seconds=distillation_lease_seconds())
+            locked.attempt_count = int(locked.attempt_count or 0) + 1
+
+        outcome = await run_silent_concept_triage(sessions, uid, material_id=mid, now=now)
+        status = str(outcome.get("status") or "")
+        reason = str(outcome.get("reason") or "")
+        is_transient_skip = status == "skipped" and reason in TRANSIENT_SKIP_REASONS
+
+        async with sessions.begin() as db:
+            locked = await db.get(AgentJob, job.id, with_for_update=True)
+            if locked is not None:
+                locked.lease_owner = None
+                locked.lease_expires_at = None
+                if is_transient_skip:
+                    defer_minutes = 60 if reason == "budget_exhausted" else 15
+                    locked.status = "pending"
+                    locked.started_at = None
+                    locked.finished_at = None
+                    locked.scheduled_for = utc_now_db() + timedelta(minutes=defer_minutes)
+                    locked.result = outcome
+                else:
+                    locked.status = "completed" if status in ("completed", "skipped") else "failed"
+                    locked.finished_at = utc_now_db()
+                    locked.result = outcome
+        if is_transient_skip:
+            deferred_users.add(uid)
+            continue
+        processed += 1
+    return processed

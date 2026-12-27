@@ -11,7 +11,12 @@ import { uploadImage } from '../../services/imageApi'
 import { stagePendingCoachImages } from '../../services/chatSession'
 import { ChapterQuizDialog } from '../learning/ChapterQuizDialog'
 import { MaterialWorkspacePanel } from './MaterialWorkspacePanel'
-import { BookDistillationBar, ChapterDistillationBar } from './DistillationProgressBar'
+import {
+  BookDistillationBar,
+  ChapterDistillationBar,
+  DistillationTogglePill,
+  useMaterialDistillation,
+} from './DistillationProgressBar'
 import { ScannedPdfOcrBar } from './ScannedPdfOcrBar'
 import { SelectionPopover, type SelectionTarget } from '../coach/SelectionPopover'
 import { useCompanion } from '../companion/companionStore'
@@ -64,7 +69,7 @@ import { CompactOutlinePopover, DocumentOutlineRail, scrollToOutlineEntry, useOu
 import { replaceMindmapBlockInMarkdown, sliceMarkdownSafely } from '../../lib/markdownVisuals'
 import { PdfCanvasViewer } from './PdfCanvasViewer'
 import { ReadingRuler } from './ReadingRuler'
-import { materialAssetUrl, materialFileUrl, updateMaterialDocRole, type MaterialChapter, type MaterialDocRole, type MaterialItem, type MaterialPatch } from '../../services/materialApi'
+import { materialAssetUrl, materialFileUrl, materialPreviewPdfUrl, updateMaterialDocRole, type MaterialChapter, type MaterialDocRole, type MaterialItem, type MaterialPatch } from '../../services/materialApi'
 import type { ChatProject } from '../../services/conversationApi'
 import { apiFetch, ApiRequestError, getApiErrorMessage } from '../../services/apiClient'
 import type { ChapterProgressSnapshot, scheduleMaterialRoute } from '../../services/learningApi'
@@ -254,16 +259,6 @@ interface ReaderProps {
   onSearchContent?: (query: string) => void
 }
 
-function isOutlineSkeletonOnly(text: string): boolean {
-  const lines = text
-    .split(/\r?\n/)
-    .map(line => line.trim())
-    .filter(Boolean)
-  if (lines.length === 0) return true
-  if (lines[0] !== '## 目录骨架') return false
-  return lines.slice(1).every(line => /^[-*]\s+.+\(P\.\d+[–-]\d+\)$/.test(line))
-}
-
 function matchOutlineChapter(
   entry: OutlineEntry,
   outlineIndex: number,
@@ -330,6 +325,17 @@ export const MaterialReader = memo(function MaterialReader({
   const [startingLesson, setStartingLesson] = useState(false)
   const urlView = routeParams.get('view')
   const [readerViewChoice, setReaderViewChoice] = useState<{ materialId: number; view: 'read' | 'overview' } | null>(null)
+  const [distillPanelChoice, setDistillPanelChoice] = useState<{ materialId: number; open: boolean } | null>(null)
+  const isImageFile = /\.(png|jpe?g|webp|gif|bmp|svg)$/i.test(material.file_path || material.title || '') || material.file_type === 'image'
+  const distillOverview = useMaterialDistillation(!isImageFile ? material.id : null)
+  const distillIsActive = Boolean(
+    distillOverview.data?.progress?.book?.status === 'running'
+    || distillOverview.data?.progress?.book?.status === 'queued',
+  )
+  const distillExpanded =
+    distillPanelChoice?.materialId === material.id
+      ? distillPanelChoice.open
+      : distillIsActive
   const defaultReaderView = kindOf(material) !== 'image' && (
     urlView === 'mindmap' || urlView === 'roadmap' || urlView === 'overview'
     || (material.content_status === 'partial' && material.outline_status === 'ready')
@@ -426,10 +432,13 @@ export const MaterialReader = memo(function MaterialReader({
     isEditableDoc
     && latestEditRef.current.material.id === material.id
     && (draftTitle.trim() !== lastSyncedTitleRef.current || draftContent !== lastSyncedRawRef.current)
-  // The page title already names the material; skip a first heading that repeats it.
+  // Keep user-uploaded Markdown 100% verbatim (never silently strip their leading # heading).
   const isMarkdown = kind === 'md' || kind === 'html' || kind === 'docx' || kind === 'pptx' || kind === 'epub'
   const previewHeading = isMarkdown && lesson.data?.excerpt?.match(/^ {0,3}#{1,6}[ \t]+([^\r\n]+)/)?.[1].trim()
-  const content = useMemo(() => (isMarkdown ? stripLeadingTitle(raw, material.title) : raw), [isMarkdown, raw, material.title])
+  const content = useMemo(
+    () => (isMarkdown && kind !== 'md' ? stripLeadingTitle(raw, material.title) : raw),
+    [isMarkdown, kind, raw, material.title],
+  )
   // Prefer the continuously polled retrieval_projection from the shelf list so
   // indexing progress and completion reflect immediately instead of waiting on
   // the 5-minute detail cache.
@@ -549,22 +558,16 @@ export const MaterialReader = memo(function MaterialReader({
   }, [isEditableDoc, material, onSave, raw, full?.content_revision])
   // No extraction is not a failure to read the original (e.g. scanned PDFs).
   // Pure bookmarkless scanned PDFs only carry a placeholder "## 目录骨架" until OCR runs,
-  // so default them directly to the original PDF view where single-page OCR & visual capture work immediately.
-  const isPureScannedWithoutText =
-    kind === 'pdf' &&
-    (detail.data?.outline_status ?? material.outline_status) === 'scanned' &&
-    isOutlineSkeletonOnly(content)
+  // Default PDF and Word/PPT documents to original-layout preview so formulas, figures,
+  // and page layout match the source document 1:1 (with seamless fallback to extracted text).
+  const hasOriginalPreview = kind === 'pdf' || kind === 'docx' || kind === 'pptx'
   const pdfViewMode = pdfChoice?.materialId === material.id
     ? pdfChoice.mode
-    : isPureScannedWithoutText
+    : hasOriginalPreview
       ? 'pdf'
-      : detail.isLoading && material.content_status !== 'failed'
-        ? 'text'
-        : content.trim()
-          ? 'text'
-          : 'pdf'
+      : 'text'
   const setPdfViewMode = (mode: 'text' | 'pdf') => setPdfChoice({ materialId: material.id, mode })
-  const canAdjustReading = !editing && readerView === 'read' && kind !== 'image' && !(kind === 'pdf' && pdfViewMode === 'pdf')
+  const canAdjustReading = !editing && readerView === 'read' && kind !== 'image' && !(hasOriginalPreview && pdfViewMode === 'pdf')
   const projectById = useMemo(() => new Map(projects.map(p => [p.id, p])), [projects])
   const myProjects = (material.project_ids ?? []).map(id => projectById.get(id)).filter((p): p is ChatProject => Boolean(p))
 
@@ -1393,14 +1396,14 @@ export const MaterialReader = memo(function MaterialReader({
               <span className={s.savedPill}>已保存</span>
             )
           )}
-          {kind === 'pdf' && readerView === 'read' && (
+          {hasOriginalPreview && readerView === 'read' && (
             <Segmented
               size="sm"
-              ariaLabel="PDF 阅读模式"
+              ariaLabel={kind === 'pdf' ? 'PDF 阅读模式' : '文档阅读模式'}
               value={pdfViewMode}
               onChange={setPdfViewMode}
               options={[
-                { value: 'pdf', label: '原件 PDF' },
+                { value: 'pdf', label: kind === 'pdf' ? '原件 PDF' : '原版排版' },
                 { value: 'text', label: '提取文本' },
               ]}
             />
@@ -1423,6 +1426,7 @@ export const MaterialReader = memo(function MaterialReader({
           className={s.readerBody}
           style={readingStyleVars}
           data-no-outline={!showOutlineRail || undefined}
+          data-wide-original={(hasOriginalPreview && pdfViewMode === 'pdf') || undefined}
           data-has-studybar={validLinkedTask || undefined}
         >
           <article ref={articleRef}>
@@ -1631,6 +1635,11 @@ export const MaterialReader = memo(function MaterialReader({
                       >
                         从资料出题
                       </Button>
+                      <DistillationTogglePill
+                        materialId={material.id}
+                        expanded={distillExpanded}
+                        onToggle={() => setDistillPanelChoice({ materialId: material.id, open: !distillExpanded })}
+                      />
                       <div className={s.viewSwitch}>
                         <Segmented size="sm" ariaLabel={tr('资料视图切换')} value={readerView} onChange={setReaderView}
                           options={[
@@ -1776,8 +1785,12 @@ export const MaterialReader = memo(function MaterialReader({
               />
             )}
 
-            {!editing && readerView === 'read' && kind !== 'image' && (chapters.data?.length ?? 0) === 0 && (
-              <BookDistillationBar materialId={material.id} />
+            {!editing && readerView === 'read' && kind !== 'image' && distillExpanded && (
+              <BookDistillationBar
+                materialId={material.id}
+                data={distillOverview.data}
+                onCollapse={() => setDistillPanelChoice({ materialId: material.id, open: false })}
+              />
             )}
 
             {!editing && readerView !== 'read' ? (
@@ -1825,11 +1838,13 @@ export const MaterialReader = memo(function MaterialReader({
                   onClose={() => setImageLightboxOpen(false)}
                 />
               </div>
-            ) : kind === 'pdf' && pdfViewMode === 'pdf' ? (
+            ) : hasOriginalPreview && pdfViewMode === 'pdf' ? (
               <div className={s.pdfOriginal} data-material-prose-body="true">
                 <PdfCanvasViewer
                   key={`pdf-${material.id}`}
                   materialId={material.id}
+                  sourceUrl={kind === 'pdf' ? undefined : materialPreviewPdfUrl(material.id)}
+                  autoFallbackOn404={kind !== 'pdf'}
                   embedded
                   onPageChange={p => setCurrentPdfPage(p)}
                   onFallbackText={() => setPdfViewMode('text')}
@@ -1872,6 +1887,7 @@ export const MaterialReader = memo(function MaterialReader({
                 materialId={material.id}
                 content={shown}
                 markdown={isMarkdown}
+                preserveUserMarkdown={kind === 'md'}
                 outlineCount={outline.length}
                 onSaveMindmap={handleSaveMindmapToDoc}
               />
@@ -1968,12 +1984,14 @@ function MaterialText({
   materialId,
   content,
   markdown,
+  preserveUserMarkdown = false,
   outlineCount,
   onSaveMindmap,
 }: {
   materialId: number
   content: string
   markdown: boolean
+  preserveUserMarkdown?: boolean
   outlineCount: number
   onSaveMindmap?: (nextSource: string, prevSource?: string) => Promise<void>
 }) {
@@ -1993,6 +2011,7 @@ function MaterialText({
     <div ref={ref} className={s.text} data-material-prose-body="true">
       <Prose
         variant="document"
+        preserveUserMarkdown={preserveUserMarkdown}
         resolveImageSrc={src => materialAssetUrl(materialId, src)}
         onSaveMindmap={onSaveMindmap}
         saveMindmapLabel={onSaveMindmap ? '保存到文档' : undefined}

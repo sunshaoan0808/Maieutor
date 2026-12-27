@@ -1377,6 +1377,9 @@
   grid-template-columns: minmax(0, var(--reader-measure));
   justify-content: center;
 }
+.readerBody[data-wide-original='true'] {
+  --reader-measure: min(58rem, 100%);
+}
 .readerBody[data-no-outline='true'] > article {
   grid-column: 1;
 }
@@ -1849,6 +1852,7 @@
   .head,
   .shelf[data-drop-stamped='true']::after,
   .treeFolderRow[data-drop-stamped='true']::before,
+  .treeFolderRow[data-auto-filed='true']::before,
   .dropReceiptBar,
   .tocBackBtn[data-spring-dwell='true']::after,
   .uploadProgressDock,
@@ -2084,7 +2088,8 @@
   border-radius: var(--mx-r-xs);
   transition: background-color var(--mx-t-fast) var(--mx-ease);
 }
-.treeFolderRow[data-drop='true'] {
+.treeFolderRow[data-drop='true'],
+.treeFolderRow[data-cross-drop='true'] {
   box-shadow: inset 0 0 0 1.5px var(--mx-evidence);
   background: var(--mx-evidence-soft);
 }
@@ -2103,6 +2108,22 @@
   background: var(--mx-evidence-soft);
   pointer-events: none;
   animation: dropStamp 360ms var(--mx-ease-apple) both;
+}
+.treeFolderRow[data-auto-filed='true']::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  box-shadow: inset 0 0 0 1.5px var(--mx-evidence);
+  background: var(--mx-evidence-soft);
+  pointer-events: none;
+  animation: autoFiledPulse 1.55s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+@keyframes autoFiledPulse {
+  0% { opacity: 0; }
+  18% { opacity: 1; }
+  62% { opacity: 0.72; }
+  100% { opacity: 0; }
 }
 .treeFolderRow[data-drop] .treeRowActions { visibility: hidden; }
 .treeFolderRow[data-drop] .treeFolderBtn { padding-right: .4375rem; color: var(--mx-evidence); }
@@ -3110,10 +3131,32 @@
   gap: 0.125rem;
   margin-left: auto;
 }
+.materialsTreeGroup {
+  border-radius: var(--mx-r-sm);
+  transition: background-color var(--mx-t-fast) var(--mx-ease), box-shadow var(--mx-t-fast) var(--mx-ease);
+}
+.materialsTreeGroup[data-cross-drop='true'],
+.notesTreeGroup[data-cross-drop='true'] {
+  background: color-mix(in srgb, var(--mx-evidence-soft) 55%, transparent);
+  box-shadow: inset 0 0 0 1.5px var(--mx-evidence);
+  border-radius: var(--mx-r-sm);
+}
+.crossDropBanner {
+  margin: 0.25rem 0.5rem 0.375rem;
+  padding: 0.375rem 0.625rem;
+  border-radius: var(--mx-r-xs);
+  border: 1px dashed var(--mx-evidence);
+  background: color-mix(in srgb, var(--mx-evidence-soft) 68%, var(--mx-glass-thin));
+  color: var(--mx-evidence);
+  font-size: var(--mx-type-caption);
+  font-weight: 600;
+  text-align: center;
+}
 .notesTreeGroup {
   margin-top: 0.5rem;
   padding-top: 0.375rem;
   border-top: 1px solid var(--mx-hairline);
+  transition: background-color var(--mx-t-fast) var(--mx-ease), box-shadow var(--mx-t-fast) var(--mx-ease);
 }
 .notesTreeEmpty {
   margin: 0.25rem 0.5rem 0.5rem;

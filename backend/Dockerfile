@@ -3,9 +3,11 @@ FROM python:3.11-slim
 WORKDIR /app
 ENV MNEMOX_DATA_DIR=/app/data
 
-# Install system dependencies for psycopg/asyncpg and lightweight PDF rasterization (pdftoppm)
+# Install system dependencies for psycopg/asyncpg, PDF rasterization (pdftoppm),
+# and headless Word/PPT original-layout PDF preview (LibreOffice + CJK/math fonts).
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    gcc libpq-dev poppler-utils && \
+    gcc libpq-dev poppler-utils \
+    libreoffice-writer-nogui fonts-wqy-zenhei fonts-dejavu-core fonts-liberation && \
     rm -rf /var/lib/apt/lists/*
 
 COPY requirements.lock .

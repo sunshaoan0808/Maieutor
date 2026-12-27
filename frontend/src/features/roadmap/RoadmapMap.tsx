@@ -93,10 +93,19 @@ function dimensionArcPaths(slots: NodeDimensionSlot[], cx: number, cy: number, r
   })
 }
 
+const FILE_EXT_RE = /\.(?:pdf|docx|pptx|epub|md|markdown|html|htm|txt)$/i
+
+function cleanNodeLabel(raw: string): string {
+  const text = (raw || '').trim()
+  if (!FILE_EXT_RE.test(text)) return text
+  const leaf = text.split(' / ').pop()?.trim() || text
+  return leaf.replace(FILE_EXT_RE, '').trim() || leaf
+}
+
 function progressSummary(masteredNodes: number, totalNodes: number): { label: string; tone: 'start' | 'mid' | 'done' } {
-  if (totalNodes > 0 && masteredNodes >= totalNodes) return { label: '全部已验证', tone: 'done' }
-  if (masteredNodes > 0) return { label: '阶段进行中', tone: 'mid' }
-  return { label: '待开始验证', tone: 'start' }
+  if (totalNodes > 0 && masteredNodes >= totalNodes) return { label: '全部已掌握', tone: 'done' }
+  if (masteredNodes > 0) return { label: '学习进行中', tone: 'mid' }
+  return { label: '待开始', tone: 'start' }
 }
 
 export function RoadmapMap({
@@ -258,7 +267,7 @@ export function RoadmapMap({
             aria-valuemin={0}
             aria-valuemax={100}
             aria-label="路线总完成度"
-            title={`已完成 ${stats.clearedStages}/${stats.totalStages} 阶段 · 已验证 ${stats.masteredNodes}/${stats.totalNodes} 节点`}
+            title={`已完成 ${stats.clearedStages}/${stats.totalStages} 阶段 · 已掌握 ${stats.masteredNodes}/${stats.totalNodes}`}
           >
             <span className={s.journeyFill} style={{ width: `${Math.max(stats.pct, stats.masteredNodes > 0 ? 4 : 0)}%` }} />
           </div>
@@ -375,20 +384,20 @@ export function RoadmapMap({
                 <div className={s.islandHead}>
                   <span className={s.islandTitle}>
                     <span className={s.islandIndex}>{ROMAN[i] ?? `S${i + 1}`}</span>
-                    <span>第 {i + 1} 阶段 · {band.title}</span>
+                    <span>第 {i + 1} 阶段 · {cleanNodeLabel(band.title)}</span>
                   </span>
                   {territory === 'mastered' ? (
                     <span className={s.stageClearedSeal}>
                       <Check size={12} aria-hidden="true" />
-                      {`已验证 ${band.masteredCount}/${band.count} 节点 · 本阶段已完成`}
+                      {`已掌握 ${band.masteredCount}/${band.count} · 本阶段已完成`}
                     </span>
                   ) : territory === 'active' ? (
                     <span className={s.islandBadge} data-territory="active">
-                      {`已验证 ${band.masteredCount}/${band.count} 节点 · 阶段进行中`}
+                      {`已掌握 ${band.masteredCount}/${band.count} · 进行中`}
                     </span>
                   ) : (
                     <span className={s.islandBadge} data-territory="fog">
-                      {`待开始 · ${band.count} 节点`}
+                      {`待开始 · ${band.count} 个知识点`}
                     </span>
                   )}
                 </div>
@@ -519,20 +528,22 @@ export function RoadmapMap({
                       {isCurrent && node.status !== 'mastered'
                         ? '当前重点'
                         : node.status === 'needs_validation'
-                          ? '待独立验收'
-                          : node.status_label}
-                      {node.review_due ? ' · 复习到期' : ''}
+                          ? '待自测'
+                          : node.status === 'needs_diagnosis'
+                            ? '未测'
+                            : node.status_label}
+                      {node.review_due ? ' · 该复习了' : ''}
                     </span>
                   </span>
-                  <strong className={s.nodeTitle}>{node.title}</strong>
+                  <strong className={s.nodeTitle}>{cleanNodeLabel(node.title)}</strong>
                   <span className={s.nodeFootRow}>
                     {provenDims > 0 ? (
-                      <span className={s.nodeEvidenceLine}>{provenDims}/{dims.length} 维已实测</span>
+                      <span className={s.nodeEvidenceLine}>掌握度 {provenDims}/{dims.length}</span>
                     ) : (
-                      <span className={s.nodeWaitingLine}>暂无实测证据</span>
+                      <span className={s.nodeWaitingLine}>还没测过</span>
                     )}
                     {node.status === 'mastered' && (
-                      <span className={s.masteredStamp}>已验证</span>
+                      <span className={s.masteredStamp}>已掌握</span>
                     )}
                   </span>
                 </span>
@@ -541,7 +552,7 @@ export function RoadmapMap({
           })}
         </div>
 
-        {/* Route verification summary at the end of the trail */}
+        {/* Route progress summary at the end of the trail */}
         <div className={s.summitCard} data-done={stats.remainingNodes === 0 || undefined}>
           <span className={s.summitIcon} aria-hidden="true">
             {stats.remainingNodes === 0 ? <Check size={16} /> : <Flag size={16} />}
@@ -549,13 +560,13 @@ export function RoadmapMap({
           <div className={s.summitCopy}>
             <strong>
               {stats.remainingNodes === 0
-                ? '本路线全部知识节点已完成独立验证'
-                : `已验证 ${stats.masteredNodes} / ${stats.totalNodes} 个节点，其余 ${stats.remainingNodes} 个待推进`}
+                ? '这条路线的知识点已经全部掌握'
+                : `已掌握 ${stats.masteredNodes} / ${stats.totalNodes} 个，还剩 ${stats.remainingNodes} 个待学`}
             </strong>
             <span>
               {stats.remainingNodes === 0
-                ? '可前往知识图谱梳理跨概念关联，或切换至下一阶段目标。'
-                : '完成节点独立实测后，对应证据环与路径进度会同步更新。'}
+                ? '可以去知识星图串一串关联，或切到下一个学习目标。'
+                : '做完自测后，这里的进度环和路线会自动更新。'}
             </span>
           </div>
         </div>
@@ -563,10 +574,10 @@ export function RoadmapMap({
 
       {/* Minimal footer legend */}
       <footer className={s.legendBar} aria-label="地图连线说明">
-        <span><i className={s.legendLit} />已完成路径</span>
-        <span><i className={s.legendRoute} />建议学习顺序</span>
-        <span><i className={s.legendPrerequisite} />先修</span>
-        <span><i className={s.legendArc} />五维证据环</span>
+        <span><i className={s.legendLit} />已学完</span>
+        <span><i className={s.legendRoute} />建议顺序</span>
+        <span><i className={s.legendPrerequisite} />前置知识</span>
+        <span><i className={s.legendArc} />掌握进度环</span>
       </footer>
     </section>
   )

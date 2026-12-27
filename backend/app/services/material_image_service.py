@@ -267,6 +267,8 @@ async def list_material_images(db: AsyncSession, *, user_id: int, material_id: i
             source = "fallback_material"
         if canonical.startswith("pdf_images/"):
             source = "pdf_image"
+        elif canonical.startswith("docx_images/"):
+            source = "docx_image"
         width, height, media = await asyncio.to_thread(_dimensions, path, include_dimensions)
         entries.append({"material_id": material_id, "material_title": material.title,
                         "asset_path": canonical, "url": url, "alt": alt,

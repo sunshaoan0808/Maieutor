@@ -355,7 +355,7 @@ export function GraphInspector({
           <RelationSection title="学完能解锁" items={rel.unlocks} {...section} />
           <RelationSection title="相关" items={rel.related} showRole={rel.related.some(r => r.edge.type !== 'related_to')} {...section} />
           <RelationSection title="组成与例子" items={rel.structure} showRole {...section} />
-          {total === 0 && !adding && <p className={s.relEmpty}>还没有和其他知识点连起来。给它加一条先修或相关关系，教练就能把它放进学习路径里。</p>}
+          {total === 0 && !adding && <p className={s.relEmpty}>还没有和其他知识点连起来。给它加一条前置或相关关系，教练就能把它放进学习路径里。</p>}
         </div>
 
         {adding ? (

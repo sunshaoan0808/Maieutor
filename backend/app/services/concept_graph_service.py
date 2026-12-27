@@ -38,16 +38,145 @@ from app.services.concept_service import (
 from app.services.learner_model_service import recompute_concept_state
 
 
-MAX_MATERIAL_CONCEPTS = 40
+MAX_MATERIAL_CONCEPTS = 24
 _TERM = r"[A-Za-z\u4e00-\u9fff][A-Za-z0-9\u4e00-\u9fff_+./ -]{1,58}"
 _HEADING = re.compile(r"^#{1,6}\s+(?P<name>.{2,60}?)\s*#*\s*$", re.MULTILINE)
+_KNOWLEDGE_POINT_HEADING = re.compile(
+    r"^\s*(?:知识点|考点|核心概念|基本概念)[一二三四五六七八九十\d]+\s*[：:]\s*(?P<name>.{2,40}?)\s*$",
+    re.MULTILINE,
+)
 _DEFINITION = re.compile(rf"^\s*(?:[-*]\s*)?(?P<name>{_TERM})\s*[：:]\s*(?P<body>.{{4,240}})$", re.MULTILINE)
-_INLINE = re.compile(r"(?:\*\*|`)(?P<name>[A-Za-z\u4e00-\u9fff][^`*\n]{1,58})(?:\*\*|`)")
+# Only treat bold text as a concept candidate when it introduces an explicit definition
+# (prevents grabbing every bold emphasis word or inline code token in Markdown notes/READMEs).
+_INLINE = re.compile(
+    r"(?:^|\n)\s*(?:[-*•]\s*|\d+[.、)]\s*)?\*\*(?P<name>[A-Za-z\u4e00-\u9fff][^`*\n]{1,40}?)\*\*\s*(?:[：:]|是指|指的是|定义为)"
+)
 _ALIAS = re.compile(rf"(?P<name>{_TERM})\s*[（(](?P<alias>[^()（）\n]{{2,80}})[）)]")
 _ARROW = re.compile(rf"(?P<first>{_TERM}?)\s*(?:→|->)\s*(?P<second>{_TERM})(?=$|[，。；;\n])")
 _PREREQUISITE = re.compile(
-    rf"(?P<first>{_TERM}?)\s*(?:是|为)\s*(?P<second>{_TERM}?)\s*(?:的)?先修(?:知识|概念|条件)?"
+    rf"(?P<first>{_TERM}?)\s*(?:是|为)\s*(?P<second>{_TERM}?)\s*(?:的)?(?:先修|前置)(?:知识|概念|条件)?"
 )
+_MD_IMAGE_RE = re.compile(r"!\[[^\]]*\]\([^)]*\)")
+_BLOCK_MATH_RE = re.compile(r"\$\$[\s\S]*?\$\$")
+_CJK_INLINE_MATH_RE = re.compile(r"(?<=[\u4e00-\u9fff])\$[^$\n]{1,200}\$(?=[\u4e00-\u9fff])")
+_INLINE_MATH_RE = re.compile(r"\$[^$\n]{1,200}\$")
+
+_LATEX_COMMAND_NOISE = frozenset({
+    "cdot", "frac", "sqrt", "le", "ge", "leq", "geq", "neq", "pm", "mp", "times", "div",
+    "forall", "exists", "in", "notin", "subset", "cup", "cap", "infty",
+    "alpha", "beta", "gamma", "theta", "lambda", "sigma", "omega",
+    "sum", "prod", "int", "lim", "log", "sin", "cos", "tan",
+    "left", "right", "rightarrow", "leftarrow", "leftrightarrow", "to", "begin", "end", "matrix",
+})
+
+# Noise guardrails: keep exam/worksheet shells, choice stems, school headers, and broken fragments
+# out of the Knowledge Graph candidate pool.
+_CONCEPT_EXACT_NOISE = frozenset({
+    "单选题", "多选题", "选择题", "填空题", "解答题", "判断题", "计算题", "证明题", "简答题",
+    "综合题", "应用题", "压轴题", "基础题", "提高题", "拓展题", "参考答案", "答案", "解析",
+    "详解", "点睛", "分析", "故选", "故答案", "故答案为", "答案是", "则有", "可得", "即",
+    "因为", "所以", "综上", "综上所述", "由题意", "由题意得", "解得", "证明", "注意",
+    "提示", "特别提醒", "课程标准", "学习目标", "思维导图", "知识清单", "核心素养",
+    "综合素养", "能力提升", "基础巩固", "课后作业", "分层作业", "过关检测", "当堂检测",
+    "课堂小结", "易错点", "所用时间", "使用管理费", "自然语言", "符号语言",
+    # Document/study-workflow meta nouns & generic headings
+    "入门", "评测", "范围", "目录", "分类目录", "总结", "小结", "前言", "序言", "后记",
+    "附录", "参考", "参考文献", "背景", "目标", "概述", "简介", "说明", "备注", "练习",
+    "作业", "测试", "考试", "复习", "预习", "笔记", "资料", "文档", "章节", "正文",
+    "标题", "内容", "示例", "例子", "案例", "问题", "方法", "步骤", "流程", "工具",
+    "设置", "配置", "环境", "版本", "模板", "注意事项", "使用说明", "快速开始",
+    "本次状态", "环境与版本", "练习方式", "复习原则", "缺口清单", "每组题记录",
+    "本次会话", "自测记录模板", "资料范围与来源", "练习层级", "本次材料", "本次范围",
+    "开始可选", "多轮追问", "记录缺口", "用变式题复测", "每次只追问一项", "一次学习闭环",
+    "既不充分也不必要条件", "独立补充与覆盖缺口", "可直接配对的学习输入", "按书籍章节查题",
+    "给本地 AI 或检索程序", "如何与原书一起使用", "知识补充与易错前提",
+})
+_FILE_FORMAT_NOISE = frozenset({
+    "pdf", "doc", "docx", "ppt", "pptx", "xls", "xlsx", "csv", "tsv", "txt",
+    "md", "markdown", "json", "yaml", "yml", "xml", "html", "css", "zip",
+    "png", "jpg", "jpeg", "gif", "svg", "webp", "mp4", "mp3", "wav",
+})
+_FILENAME_EXT_RE = re.compile(
+    r"\.(?:json|ya?ml|toml|xml|csv|tsv|md|txt|pdf|docx?|pptx?|xlsx?|py|ts|tsx|js|jsx|html|css|sql|sh|log|zip|png|jpe?g|gif|svg|webp|mp4|mp3)$",
+    re.IGNORECASE,
+)
+_NUMBERED_OUTLINE_RE = re.compile(r"^\d+(?:\.\d+)*\s*[.、)\-]\s*")
+_CONCEPT_PREFIX_NOISE_RE = re.compile(
+    r"^(?:"
+    r"下列|那么|若|如果|已知|设|因为|所以|因此|由此|故(?:选|答案)?|则(?:有|下列)?|对于\s*[A-Za-z0-9]|"
+    r"在.{0,8}上|甲|乙|丙|小明|小红|小华|小李|小王|小张|小刚|小强|[\u4e00-\u9fff]{1,2}老师|"
+    r"某(?:工厂|公司|设备|商店|同学|班级|学校|公园|城市|人)|用该图形|中的|的(?:最大|最小|取值)|"
+    r"不等式两边|同一个数|"
+    r"本次|每组|每次|下面|以下|上面|以上|给|按|用|带着|检查|记录|开始|直接|可直接|"
+    r"一种|一个|这个|这种|并将|另外|另一半|模板|五维|连接\.|"
+    r"知识点[一二三四五六七八九十\d]+|性质\s*\d+|例\s*\d+|典例\s*\d+|变式\s*\d+|题型\s*\d+|"
+    r"[A-Da-d]\s*(?:能力提升|综合素养|基础过关|巩固提升)|"
+    r"第\s*[一二三四五六七八九十\d]+\s*(?:题|小题|问|讲|章|篇|节|步|轮|组)|小于等于|大于等于"
+    r")"
+)
+_CONCEPT_SUFFIX_NOISE_RE = re.compile(
+    r"(?:的是|一定成立的是|正确的是|错误的是|可以取到的是|的最小值(?:是|为)?|的最大值(?:是|为)?|"
+    r"的取值范围(?:是|为)?|的关系(?:是|为)?|的年限为|可以是|思路是|写法为|表达为|表示为|"
+    r"出来|使用它|一起使用|均适用|可选|记录|模板|清单|原则|方式|层级|目录|范围|状态|会话|"
+    r"版本|来源|输入|查题|程序|复测|追问|评分|闭环|前提|缺口|易错题|"
+    r"为|是|的|了|呢|吗|吧|啊|则有|故选|中学|附中|学校|实验中学|校考|期中|期末|月考|联考|模拟)$"
+)
+_CONCEPT_CONTAINS_NOISE_RE = re.compile(
+    r"(?:_{2,}|（\s*）|\(\s*\)|\.{3,}|……|校考|期中|期末|月考|专题练习|阶段练习|高[一二三]|初[一二三]|"
+    r"附属中学|实验中学|单选题|多选题|填空题|解答题|下列(?:选项|结论|不等式|说法|命题)|"
+    r"一定成立|正确的是|错误的是|故选|故答案为|取值范围是|最大值是|最小值是|最大值为|最小值为|"
+    r"为什么|如何|怎么|怎样|是否|能否|能不能|可不可以|哪些|什么叫|什么是|多大|多少|均适用|用含字母)"
+)
+_ALIAS_NOISE_INNER_RE = re.compile(
+    r"^(?:\s*|或.*|共\s*\d+\s*小题|[A-Da-d]|多选|单选|\d{4}\s*[春夏秋冬]?.*|全国|北京|上海|山东|广东|江苏|浙江|黑龙江|河南|河北|四川|湖南|湖北|.*(?:中学|期中|期末|校考|联考|练习|专题|解析|等价于|推出|涉及|周长|面积|速度|单价|如图|单位).*)$"
+)
+
+
+def is_valid_concept_candidate(name: str, *, from_alias: bool = False, alias_inner: str = "") -> bool:
+    """Reject worksheet boilerplate, question stems, school names, workflow prose, and broken fragments."""
+    clean = re.sub(r"\s+", " ", str(name or "")).strip(" -–—:：#.,，。；;()（）[]【】")
+    if not (2 <= len(clean) <= 36):
+        return False
+    lower = clean.lower()
+    if clean in _CONCEPT_EXACT_NOISE or lower in _LATEX_COMMAND_NOISE or lower in _FILE_FORMAT_NOISE:
+        return False
+    if _FILENAME_EXT_RE.search(clean):
+        return False
+    if _NUMBERED_OUTLINE_RE.match(clean):
+        return False
+    if re.fullmatch(r"[\d\s.\-+/*=<>|()（）\[\]【】_]+", clean):
+        return False
+    # Reject raw markdown image/formula, colons inside headings/templates, or LaTeX-heavy fragments
+    if "![" in clean or "$" in clean or "\\" in clean or "|" in clean or "：" in clean or ":" in clean:
+        return False
+    if re.fullmatch(r"[A-Za-z]\s*[-+*/=<>]\s*[A-Za-z0-9]?", clean):
+        return False
+    if re.search(r"(?<!\+)[+\-*/=<>]$", clean):
+        return False
+    if re.fullmatch(r"(?:le|ge|leq|geq|neq|lt|gt|eq)\s*[-+]?\d+(?:\.\d+)?", clean, re.IGNORECASE):
+        return False
+    # Tighter max length for pure-Chinese names (long pure-CJK strings are prose sentences, not concepts)
+    cjk_count = len(re.findall(r"[\u4e00-\u9fff]", clean))
+    compact_len = len(clean.replace(" ", ""))
+    if cjk_count > 0 and cjk_count == compact_len and cjk_count > 18:
+        return False
+    # Reject multi-topic compound outline headings like "KV Cache、量化与上下文预算"
+    if "、" in clean and ("与" in clean or "和" in clean or "及" in clean or clean.count("、") >= 2):
+        return False
+    if _CONCEPT_PREFIX_NOISE_RE.search(clean):
+        return False
+    if _CONCEPT_SUFFIX_NOISE_RE.search(clean):
+        return False
+    if _CONCEPT_CONTAINS_NOISE_RE.search(clean):
+        return False
+    # Reject natural sentences with clause punctuation
+    if any(p in clean for p in ("，", "。", "？", "?", "！", "!", "；", ";")):
+        return False
+    if from_alias:
+        inner = (alias_inner or "").strip()
+        if not inner or len(inner) < 2 or _ALIAS_NOISE_INNER_RE.match(inner):
+            return False
+    return True
 
 
 async def _enqueue_concept_projection(
@@ -217,18 +346,28 @@ async def _source_version(db: AsyncSession, user_id: int, material_id: int) -> i
 
 
 def _extract_candidates(content: str) -> tuple[list[tuple[str, str]], list[tuple[str, str]], list[tuple[str, str, str]]]:
-    text = str(content or "")[:80_000]
+    raw_text = str(content or "")[:80_000]
+    text = _MD_IMAGE_RE.sub("", raw_text)
+    text = _BLOCK_MATH_RE.sub(" ", text)
+    text = _CJK_INLINE_MATH_RE.sub("", text)
+    text = _INLINE_MATH_RE.sub(" ", text)
     candidates: dict[str, tuple[str, str]] = {}
     aliases: list[tuple[str, str]] = []
     relations: list[tuple[str, str, str]] = []
 
-    def add(name: str, excerpt: str) -> None:
+    def add(name: str, excerpt: str, *, from_alias: bool = False, alias_inner: str = "") -> bool:
         clean = re.sub(r"\s+", " ", str(name or "")).strip(" -–—:：#")[:MAX_NAME_LENGTH]
+        if not is_valid_concept_candidate(clean, from_alias=from_alias, alias_inner=alias_inner):
+            return False
         normalized = normalize_concept_name(clean)
         if len(normalized) >= 2 and len(candidates) < MAX_MATERIAL_CONCEPTS:
             candidates.setdefault(normalized, (clean, str(excerpt).strip()[:280]))
+            return True
+        return False
 
     for match in _HEADING.finditer(text):
+        add(match.group("name"), match.group(0))
+    for match in _KNOWLEDGE_POINT_HEADING.finditer(text):
         add(match.group("name"), match.group(0))
     for match in _DEFINITION.finditer(text):
         add(match.group("name"), match.group(0))
@@ -237,17 +376,69 @@ def _extract_candidates(content: str) -> tuple[list[tuple[str, str]], list[tuple
     for match in _ALIAS.finditer(text):
         name = match.group("name").strip()
         alias = match.group("alias").strip()
-        if "：" in name or ":" in name or len(alias) > 70:
+        if "：" in name or ":" in name or len(alias) > 50:
             continue
-        add(name, match.group(0))
-        aliases.append((name, alias))
+        if add(name, match.group(0), from_alias=True, alias_inner=alias):
+            aliases.append((name, alias))
     for pattern in (_ARROW, _PREREQUISITE):
         for match in pattern.finditer(text):
             first, second = match.group("first").strip(), match.group("second").strip()
-            add(first, match.group(0))
-            add(second, match.group(0))
-            relations.append((first, second, match.group(0)))
+            ok1 = add(first, match.group(0))
+            ok2 = add(second, match.group(0))
+            if ok1 and ok2:
+                relations.append((first, second, match.group(0)))
     return list(candidates.values()), aliases, relations
+
+
+async def batch_review_concepts(
+    db: AsyncSession,
+    user_id: int,
+    *,
+    action: str,
+    concept_ids: list[int] | None = None,
+    scope: str = "selected",
+    material_id: int | None = None,
+) -> dict[str, Any]:
+    """Batch confirm, reject ('不是知识点'), or delete owned concepts in one transaction."""
+    if action not in ("reject", "confirm", "delete"):
+        raise ValueError("不支持的批量操作类型")
+    uid = int(user_id)
+    stmt = select(Concept).where(Concept.user_id == uid)
+    if scope == "all_pending":
+        stmt = stmt.where(Concept.review_status == "pending")
+        if material_id is not None:
+            linked_ids = select(ConceptSourceEvidence.concept_id).where(
+                ConceptSourceEvidence.user_id == uid,
+                ConceptSourceEvidence.source_type == "material",
+                ConceptSourceEvidence.source_id == int(material_id),
+            )
+            stmt = stmt.where(Concept.id.in_(linked_ids))
+    else:
+        ids = sorted({int(cid) for cid in (concept_ids or []) if int(cid) > 0})
+        if not ids:
+            return {"action": action, "affected_count": 0, "concept_ids": []}
+        stmt = stmt.where(Concept.id.in_(ids))
+
+    rows = list((await db.scalars(stmt)).all())
+    if not rows:
+        return {"action": action, "affected_count": 0, "concept_ids": []}
+
+    target_ids = [int(r.id) for r in rows]
+    if action == "delete":
+        for cid in target_ids:
+            await delete_concept(db, uid, cid)
+        return {"action": action, "affected_count": len(target_ids), "concept_ids": target_ids}
+
+    next_status = "rejected" if action == "reject" else "confirmed"
+    for row in rows:
+        row.review_status = next_status
+        await _audit(
+            db, uid, int(row.id), "batch_review",
+            payload={"review_status": next_status, "scope": scope},
+        )
+        await _enqueue_concept_projection(db, user_id=uid, concept_id=int(row.id))
+    await db.commit()
+    return {"action": action, "review_status": next_status, "affected_count": len(target_ids), "concept_ids": target_ids}
 
 
 async def forget_material_concepts(
