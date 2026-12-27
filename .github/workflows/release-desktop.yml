@@ -177,6 +177,11 @@ jobs:
               throw "Installed release is missing: $path"
             }
           }
+          $installedExe = Join-Path $installDir "Maieutor.exe"
+          node -e "const fs=require('fs'),{NtExecutable,NtExecutableResource,Resource}=require('./desktop/node_modules/resedit');const r=NtExecutableResource.from(NtExecutable.from(fs.readFileSync(process.argv[1]),{ignoreCert:true}));const gs=Resource.IconGroupEntry.fromEntries(r.entries);if(!gs.length||gs[0].icons.length<7){console.error('Unexpected Maieutor.exe icon groups:',gs.map(g=>g.icons.length));process.exit(1)}console.log('[OK] Maieutor.exe embeds Maieutor icon group with',gs[0].icons.length,'resolutions');" "$installedExe"
+          if ($LASTEXITCODE -ne 0) {
+            throw "Installed Maieutor.exe icon resource check failed"
+          }
           Write-Host "[OK] Silent installer layout verified"
 
           # Launch the frozen backend WITHOUT PYTHONUTF8 to catch Windows ANSI/GBK startup crashes.

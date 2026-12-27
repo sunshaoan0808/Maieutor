@@ -6,6 +6,7 @@ import { ChevronRight, CloudOff, Maximize2, Menu, Minimize2, NotebookPen, PanelL
 import { IconButton, Popover, Skeleton } from '../../ui'
 import { useAuthStore } from '../../stores/authStore'
 import { useThemeStore } from '../../stores/themeStore'
+import { getDesktopBridge } from '../../services/desktopBridge'
 import { useSyncStatus } from '../../sync/useSyncStatus'
 import { findActiveEntry, findActiveTab, type BadgeKey } from '../nav'
 import { qk } from '../queryClient'
@@ -267,8 +268,10 @@ export function AppShell() {
     onboardingMode,
     conflictsOpen,
   } = useShell()
+  const resolvedTheme = useThemeStore(st => st.resolvedTheme)
   const bgImage = useThemeStore(st => st.bgImage)
   const bgOpacity = useThemeStore(st => st.bgOpacity)
+  const integratedTitleBar = Boolean(getDesktopBridge()?.windowChrome?.integratedTitleBar)
   const [mobile, setMobile] = useState(() => window.innerWidth <= 820)
   const [hasOpenedSettings, setHasOpenedSettings] = useState(settingsOpen)
   const [hasOpenedOnboarding, setHasOpenedOnboarding] = useState(onboardingOpen)
@@ -277,6 +280,12 @@ export function AppShell() {
   const navOpen = mobile && mobileNavOpen
   const allowOfflineRoute = isOfflineFirstRoute(location.pathname)
   const showOfflinePill = Boolean(offlineSession || (!ready && allowOfflineRoute))
+
+  useEffect(() => {
+    if (!integratedTitleBar) return
+    const nextTheme = resolvedTheme === 'dark' ? 'dark' : 'light'
+    void getDesktopBridge()?.setTitleBarTheme?.(nextTheme)?.catch(() => undefined)
+  }, [integratedTitleBar, resolvedTheme])
 
   useEffect(() => {
     if (settingsOpen) setHasOpenedSettings(true)
@@ -344,6 +353,7 @@ export function AppShell() {
       data-evidence={hasAside && asideOpen ? 'open' : undefined}
       data-mobile-nav={mobileNavOpen ? 'open' : undefined}
       data-immersive={immersive || undefined}
+      data-desktop-titlebar={integratedTitleBar ? 'overlay' : undefined}
     >
       {bgImage && (
         <div className={s.bgImage} aria-hidden style={{ backgroundImage: `url(${bgImage})`, opacity: bgOpacity }} />

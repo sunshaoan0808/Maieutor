@@ -14,6 +14,7 @@ import {
   type DesktopUpdateState,
 } from '../../../services/desktopUpdater'
 import {
+  formatReleaseSummary,
   getDisplayedLatestVersion,
   getDisplayedReleaseNotes,
   getUpdateOpenUrl,
@@ -36,6 +37,14 @@ import {
 import { Group, Row, Rows, settingsStyles as s } from '../SettingsDialog'
 
 const LAST_KEY = 'sys_update_last'
+
+function formatTransferSpeed(bytesPerSecond?: number): string {
+  if (!bytesPerSecond || bytesPerSecond <= 0) return ''
+  if (bytesPerSecond >= 1024 * 1024) {
+    return `${(bytesPerSecond / (1024 * 1024)).toFixed(1)} MB/s`
+  }
+  return `${Math.max(1, Math.round(bytesPerSecond / 1024))} KB/s`
+}
 
 function readLast(): SystemUpdateInfo | null {
   try {
@@ -102,7 +111,12 @@ export function SystemSection() {
 
   const latest = getDisplayedLatestVersion(info, desk)
   const notes = getDisplayedReleaseNotes(info, desk)
-  const canDownload = hasDownloadableUpdate(info, desk)
+  const releaseSummary = formatReleaseSummary(notes, latest)
+  const isDownloading = desk?.phase === 'downloading'
+  const isDownloaded = desk?.phase === 'downloaded'
+  const progressPercent = Math.max(0, Math.min(100, Math.round(desk?.progressPercent ?? 0)))
+  const speedText = formatTransferSpeed(desk?.bytesPerSecond)
+  const canDownload = hasDownloadableUpdate(info, desk) || isDownloading || isDownloaded
   const openUrl = getUpdateOpenUrl(info)
 
   return (
@@ -123,20 +137,39 @@ export function SystemSection() {
           )}
         </Rows>
         {canDownload && (
-          <Notice tone="ink" title={`有新版本 v${latest}`} className={s.testResult} role="status" actions={
-            desk?.phase === 'downloaded' ? (
-              <Button size="sm" variant="primary" icon={<RotateCw />} onClick={() => void quitAndInstallDesktopUpdate()}>
-                重启并安装
+          <Notice tone="ink" title={isDownloaded ? `新版本 v${latest} 已就绪` : `有新版本 v${latest}`} className={s.testResult} role="status" actions={
+            isDownloaded ? (
+              <Button
+                size="sm"
+                variant="primary"
+                icon={<RotateCw />}
+                onClick={() => void quitAndInstallDesktopUpdate().catch(e => toast.error(getApiErrorMessage(e, '启动安装失败')))}
+              >
+                更新并安装
               </Button>
+            ) : desktop && isDownloading ? (
+              desk?.autoInstallPending ? (
+                <Button size="sm" variant="primary" loading disabled>
+                  下载中 {progressPercent}%（完成后自动安装）
+                </Button>
+              ) : (
+                <Button
+                  size="sm"
+                  variant="primary"
+                  icon={<Download />}
+                  onClick={() => void downloadDesktopUpdate().then(setDesk).catch(e => toast.error(getApiErrorMessage(e, '下载失败')))}
+                >
+                  更新并安装
+                </Button>
+              )
             ) : desktop ? (
               <Button
                 size="sm"
                 variant="primary"
                 icon={<Download />}
-                loading={desk?.phase === 'downloading'}
                 onClick={() => void downloadDesktopUpdate().then(setDesk).catch(e => toast.error(getApiErrorMessage(e, '下载失败')))}
               >
-                {desk?.phase === 'downloading' ? `下载中 ${Math.round(desk.progressPercent ?? 0)}%` : '下载并安装'}
+                更新并安装
               </Button>
             ) : openUrl ? (
               <Button size="sm" variant="primary" icon={<Download />} onClick={() => window.open(openUrl, '_blank', 'noopener,noreferrer')}>
@@ -144,7 +177,51 @@ export function SystemSection() {
               </Button>
             ) : undefined
           }>
-            {notes ? notes.split('\n')[0].slice(0, 120) : '更新说明未提供。'}
+            <div>{releaseSummary || (isDownloaded ? '已在后台下载完成，点击「更新并安装」即可开始安装。' : '更新说明未提供。')}</div>
+            {desktop && isDownloading && (
+              <div style={{ marginTop: 10 }}>
+                <div
+                  role="progressbar"
+                  aria-label="更新下载进度"
+                  aria-valuenow={progressPercent}
+                  aria-valuemin={0}
+                  aria-valuemax={100}
+                  style={{
+                    position: 'relative',
+                    width: '100%',
+                    height: 5,
+                    overflow: 'hidden',
+                    borderRadius: 999,
+                    background: 'var(--mx-surface-2)',
+                    boxShadow: 'inset 0 0.5px 1px rgba(0, 0, 0, 0.08)',
+                  }}
+                >
+                  <div
+                    style={{
+                      width: `${progressPercent}%`,
+                      height: '100%',
+                      borderRadius: 'inherit',
+                      background: 'var(--mx-ink)',
+                      transition: 'width 220ms cubic-bezier(0.22, 1, 0.36, 1)',
+                    }}
+                  />
+                </div>
+                <div
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    marginTop: 6,
+                    fontSize: '0.75rem',
+                    color: 'var(--mx-text-3)',
+                    fontVariantNumeric: 'tabular-nums',
+                  }}
+                >
+                  <span>下载进度 {progressPercent}%</span>
+                  <span>{speedText || '连接更新源…'}</span>
+                </div>
+              </div>
+            )}
           </Notice>
         )}
         {info && (

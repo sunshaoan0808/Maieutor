@@ -551,40 +551,195 @@ it('opens split notes for a snippet, uploads pasted images and links active mate
   }))
 })
 
-it('keeps utility cards persistently hovering on outside click until toggled again or closed explicitly', async () => {
+it('auto-collapses utility popovers on outside pointerdown while still supporting toggle and explicit close', async () => {
   await mount()
 
-  // Open Learning Progress card
+  // Open Today Tasks card and dismiss via outside pointerdown
+  await act(async () => { railButton('今日任务')!.click() })
+  await settle()
+  expect(host.querySelector('[role="dialog"][aria-label="今日任务"]')).not.toBeNull()
+
+  await act(async () => {
+    document.body.dispatchEvent(new Event('pointerdown', { bubbles: true }))
+  })
+  expect(host.querySelector('[role="dialog"][aria-label="今日任务"]')).toBeNull()
+
+  // Open Learning Progress card and dismiss via outside pointerdown
   await act(async () => { railButton('学习进度')!.click() })
   await settle()
   expect(host.querySelector('[role="dialog"][aria-label="学习进度"]')).not.toBeNull()
 
-  // Clicking elsewhere on the page must NOT auto-close the card
   await act(async () => {
     document.body.dispatchEvent(new Event('pointerdown', { bubbles: true }))
-    document.body.click()
   })
-  expect(host.querySelector('[role="dialog"][aria-label="学习进度"]')).not.toBeNull()
-
-  // Clicking the same rail button again closes it
-  await act(async () => { railButton('学习进度')!.click() })
   expect(host.querySelector('[role="dialog"][aria-label="学习进度"]')).toBeNull()
 
-  // Open Today Tasks card, verify outside click keeps it open, then close via card close button
+  // Open contextual railPanel and verify capture-phase dismissal works even when target stops propagation
+  await act(async () => {
+    useChrome.setState({
+      railPanel: {
+        id: 'chapter-outline',
+        label: '章节目录',
+        icon: <BookOpen />,
+        render: close => <button type="button" onClick={close}>关闭目录</button>,
+      },
+    }, true)
+  })
+  await act(async () => { railButton('章节目录')!.click() })
+  await settle()
+  expect(host.querySelector('[role="dialog"][aria-label="章节目录"]')).not.toBeNull()
+
+  const outsideStopper = document.createElement('button')
+  const stopListener = vi.fn((e: Event) => e.stopPropagation())
+  outsideStopper.addEventListener('pointerdown', stopListener)
+  document.body.append(outsideStopper)
+  try {
+    const ev = new Event('pointerdown', { bubbles: true, cancelable: true })
+    await act(async () => { outsideStopper.dispatchEvent(ev) })
+    expect(ev.defaultPrevented).toBe(false)
+    expect(stopListener).toHaveBeenCalledOnce()
+    expect(host.querySelector('[role="dialog"][aria-label="章节目录"]')).toBeNull()
+  } finally {
+    outsideStopper.remove()
+  }
+
+  // Clicking the same rail button again still toggles closed cleanly (pointerdown inside rail must not double-toggle)
+  await act(async () => { railButton('学习进度')!.click() })
+  await settle()
+  expect(host.querySelector('[role="dialog"][aria-label="学习进度"]')).not.toBeNull()
+
+  const progressBtn = railButton('学习进度')!
+  await act(async () => {
+    progressBtn.dispatchEvent(new Event('pointerdown', { bubbles: true }))
+    progressBtn.click()
+  })
+  expect(host.querySelector('[role="dialog"][aria-label="学习进度"]')).toBeNull()
+
+  // Explicit close button closes Today Tasks and restores focus to the rail trigger
   await act(async () => { railButton('今日任务')!.click() })
   await settle()
   const tasksDialog = host.querySelector('[role="dialog"][aria-label="今日任务"]')!
   expect(tasksDialog).not.toBeNull()
 
-  await act(async () => {
-    document.body.dispatchEvent(new Event('pointerdown', { bubbles: true }))
-  })
-  expect(host.querySelector('[role="dialog"][aria-label="今日任务"]')).not.toBeNull()
-
   const closeBtn = tasksDialog.querySelector<HTMLButtonElement>('button[aria-label="收起面板"]')!
   expect(closeBtn).not.toBeNull()
   await act(async () => { closeBtn.click() })
   expect(host.querySelector('[role="dialog"][aria-label="今日任务"]')).toBeNull()
+  expect(document.activeElement).toBe(railButton('今日任务'))
+})
+
+it('keeps Today Tasks popover open when interacting inside the popover, portaled menus, or during IME composition', async () => {
+  await mount()
+
+  await act(async () => { railButton('今日任务')!.click() })
+  await settle()
+  const tasksDialog = host.querySelector('[role="dialog"][aria-label="今日任务"]')!
+  expect(tasksDialog).not.toBeNull()
+
+  // Interacting with the task input inside the popover keeps it open
+  const taskInput = tasksDialog.querySelector<HTMLInputElement>('input[aria-label="添加今日待办"]')!
+  expect(taskInput).not.toBeNull()
+  await act(async () => {
+    taskInput.dispatchEvent(new Event('pointerdown', { bubbles: true }))
+    taskInput.click()
+  })
+  expect(host.querySelector('[role="dialog"][aria-label="今日任务"]')).not.toBeNull()
+
+  // Interacting with a task row inside the popover keeps it open
+  const taskRow = tasksDialog.querySelector<HTMLButtonElement>('button[role="checkbox"]')!
+  expect(taskRow).not.toBeNull()
+  await act(async () => {
+    taskRow.dispatchEvent(new Event('pointerdown', { bubbles: true }))
+  })
+  expect(host.querySelector('[role="dialog"][aria-label="今日任务"]')).not.toBeNull()
+
+  // Interacting with portaled overlays/menus outside the popover keeps it open
+  const portalSpecs: Array<[string, string]> = [
+    ['data-radix-popper-content-wrapper', ''],
+    ['role', 'menu'],
+    ['role', 'listbox'],
+    ['role', 'alertdialog'],
+    ['data-mx-keep-rail-open', 'true'],
+  ]
+  for (const [attr, val] of portalSpecs) {
+    const portal = document.createElement('div')
+    portal.setAttribute(attr, val)
+    const item = document.createElement('button')
+    portal.append(item)
+    document.body.append(portal)
+    try {
+      await act(async () => {
+        item.dispatchEvent(new Event('pointerdown', { bubbles: true }))
+      })
+      expect(host.querySelector('[role="dialog"][aria-label="今日任务"]')).not.toBeNull()
+    } finally {
+      portal.remove()
+    }
+  }
+
+  // Active IME composition protects the popover from outside pointerdown until composition ends
+  await act(async () => {
+    taskInput.dispatchEvent(new Event('compositionstart', { bubbles: true }))
+    document.body.dispatchEvent(new Event('pointerdown', { bubbles: true }))
+  })
+  expect(host.querySelector('[role="dialog"][aria-label="今日任务"]')).not.toBeNull()
+
+  await act(async () => {
+    taskInput.dispatchEvent(new Event('compositionend', { bubbles: true }))
+    document.body.dispatchEvent(new Event('pointerdown', { bubbles: true }))
+  })
+  expect(host.querySelector('[role="dialog"][aria-label="今日任务"]')).toBeNull()
+})
+
+it('dismisses Today Tasks on outside input click without stealing focus back to the rail button', async () => {
+  await mount()
+
+  const externalInput = document.createElement('input')
+  externalInput.setAttribute('aria-label', '外部输入框')
+  document.body.append(externalInput)
+
+  try {
+    const tasksTrigger = railButton('今日任务')!
+    await act(async () => { tasksTrigger.click() })
+    await settle()
+
+    const tasksDialog = host.querySelector('[role="dialog"][aria-label="今日任务"]')!
+    const taskInput = tasksDialog.querySelector<HTMLInputElement>('input[aria-label="添加今日待办"]')!
+    expect(document.activeElement).toBe(taskInput)
+
+    // Real pointerdown fires before focus moves to the external input; closing must NOT refocus the rail button
+    const downEvent = new Event('pointerdown', { bubbles: true, cancelable: true })
+    await act(async () => {
+      externalInput.dispatchEvent(downEvent)
+    })
+    expect(downEvent.defaultPrevented).toBe(false)
+    expect(host.querySelector('[role="dialog"][aria-label="今日任务"]')).toBeNull()
+    expect(document.activeElement).not.toBe(tasksTrigger)
+
+    // Focusing the external input directly during/after outside pointerdown preserves focus in the external input
+    await act(async () => { tasksTrigger.click() })
+    await settle()
+    expect(host.querySelector('[role="dialog"][aria-label="今日任务"]')).not.toBeNull()
+
+    await act(async () => {
+      externalInput.focus()
+      externalInput.dispatchEvent(new Event('pointerdown', { bubbles: true }))
+    })
+    expect(host.querySelector('[role="dialog"][aria-label="今日任务"]')).toBeNull()
+    expect(document.activeElement).toBe(externalInput)
+    expect(document.activeElement).not.toBe(tasksTrigger)
+
+    // Keyboard Escape still restores focus to the rail trigger for accessibility
+    await act(async () => { tasksTrigger.click() })
+    await settle()
+    await act(async () => {
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+    })
+    expect(host.querySelector('[role="dialog"][aria-label="今日任务"]')).toBeNull()
+    expect(document.activeElement).toBe(tasksTrigger)
+  } finally {
+    externalInput.remove()
+  }
 })
 
 it('supports folder-grouped split note picker, folder-scoped note creation, and opening a note via split event', async () => {

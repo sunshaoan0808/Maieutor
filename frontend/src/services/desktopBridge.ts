@@ -31,7 +31,13 @@ export interface DesktopFileResult {
   error?: string
 }
 
+export interface DesktopWindowChrome {
+  integratedTitleBar: boolean
+}
+
 export interface MnemoxDesktopBridge {
+  windowChrome?: DesktopWindowChrome
+  setTitleBarTheme?: (theme: 'light' | 'dark') => Promise<void>
   checkForUpdates?: () => Promise<DesktopUpdateState>
   getUpdateState?: () => Promise<DesktopUpdateState>
   getUpdateSettings?: () => Promise<DesktopUpdateSettings>

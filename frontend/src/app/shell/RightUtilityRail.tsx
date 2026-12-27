@@ -432,12 +432,17 @@ export function RightUtilityRail({ ready }: { ready: boolean }) {
     return { minutes: 0, sessions: 0 }
   }, [pomodoroDailyQuery.data, today])
 
-  const dismissPanel = useCallback(() => {
-    if (popoverRef.current?.contains(document.activeElement)) {
+  const dismissPanel = useCallback((options?: { restoreFocus?: boolean }) => {
+    const restoreFocus = options?.restoreFocus ?? true
+    if (restoreFocus && popoverRef.current?.contains(document.activeElement)) {
       railRef.current?.querySelector<HTMLButtonElement>('[aria-controls]')?.focus({ preventScroll: true })
     }
     setActiveTool(null)
   }, [])
+
+  const closePanel = useCallback(() => {
+    dismissPanel()
+  }, [dismissPanel])
 
   useLayoutEffect(() => {
     const pane = popoverRef.current
@@ -468,6 +473,31 @@ export function RightUtilityRail({ ready }: { ready: boolean }) {
     document.addEventListener('keydown', onKeyDown)
     return () => {
       document.removeEventListener('keydown', onKeyDown)
+    }
+  }, [activeTool, composing, dismissPanel])
+
+  // Auto-collapse the floating drawer on outside pointerdown without blocking
+  // the user's target interaction or stealing focus back to the rail trigger.
+  useEffect(() => {
+    if (!activeTool) return
+    const onPointerDown = (event: PointerEvent) => {
+      if (composing.current) return
+      const target = event.target
+      if (!(target instanceof Node)) return
+      if (popoverRef.current?.contains(target) || railRef.current?.contains(target)) return
+      const targetEl = target instanceof Element ? target : target.parentElement
+      if (
+        targetEl?.closest(
+          '[data-radix-popper-content-wrapper], [role="menu"], [role="listbox"], [role="alertdialog"], [data-mx-keep-rail-open]',
+        )
+      ) {
+        return
+      }
+      dismissPanel({ restoreFocus: false })
+    }
+    document.addEventListener('pointerdown', onPointerDown, true)
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown, true)
     }
   }, [activeTool, composing, dismissPanel])
 
@@ -659,7 +689,7 @@ export function RightUtilityRail({ ready }: { ready: boolean }) {
             className={s.toolBody}
             style={{ '--switch-dir': `${switchDir}px` } as CSSProperties}
           >
-          {displayedTool === 'context' && panel?.render(dismissPanel)}
+          {displayedTool === 'context' && panel?.render(closePanel)}
           {displayedTool === 'tasks' && (
             <>
               <header className={s.cardHead}>
@@ -685,7 +715,7 @@ export function RightUtilityRail({ ready }: { ready: boolean }) {
                       type="button"
                       className={s.miniIconBtn}
                       aria-label="收起面板"
-                      onClick={dismissPanel}
+                      onClick={closePanel}
                     >
                       <X aria-hidden />
                     </button>
@@ -840,7 +870,7 @@ export function RightUtilityRail({ ready }: { ready: boolean }) {
                       type="button"
                       className={s.miniIconBtn}
                       aria-label="收起面板"
-                      onClick={dismissPanel}
+                      onClick={closePanel}
                     >
                       <X aria-hidden />
                     </button>

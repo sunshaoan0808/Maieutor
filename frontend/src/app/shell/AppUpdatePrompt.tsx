@@ -12,6 +12,7 @@ import {
   type DesktopUpdateState,
 } from '../../services/desktopUpdater'
 import {
+  formatReleaseSummary,
   getDisplayedLatestVersion,
   getDisplayedReleaseNotes,
   getUpdateOpenUrl,
@@ -47,24 +48,6 @@ function writeDismissedVersion(version: string) {
   } catch {
     // ignore restricted storage modes
   }
-}
-
-function formatSummaryLine(rawNotes: string | null): string | null {
-  if (!rawNotes) return null
-  const lines = rawNotes
-    .split(/\r?\n/)
-    .map(line =>
-      line
-        .replace(/^#+\s*/, '')
-        .replace(/^[-*•]\s*/, '')
-        .replace(/\*\*(.*?)\*\*/g, '$1')
-        .replace(/`([^`]+)`/g, '$1')
-        .trim(),
-    )
-    .filter(Boolean)
-  const first = lines[0]
-  if (!first) return null
-  return first.length > 96 ? `${first.slice(0, 95)}…` : first
 }
 
 function formatTransferSpeed(bytesPerSecond?: number): string {
@@ -135,6 +118,7 @@ export function AppUpdatePrompt({ authenticated }: { authenticated: boolean }) {
   const phase = desktopState?.phase
   const isDownloading = phase === 'downloading'
   const isDownloaded = phase === 'downloaded'
+  const autoInstallPending = Boolean(desktopState?.autoInstallPending)
   const isUserError = Boolean(localError || (userInitiatedRef.current && phase === 'error'))
   const hasUpdate = hasDownloadableUpdate(effectiveSystemInfo, desktopState) || isDownloading || isDownloaded
   const latestVersion =
@@ -145,11 +129,14 @@ export function AppUpdatePrompt({ authenticated }: { authenticated: boolean }) {
   // Web mode only prompts when there is a safe HTTPS release/download URL to open.
   const canPresent = isDownloading || isDownloaded || isUserError || (hasUpdate && (desktop || Boolean(openUrl)))
   if (!canPresent || !latestVersion) return null
-  if (!isDownloading && !isDownloaded && !isUserError && dismissedVersion === latestVersion) {
+  if (!(isDownloading && autoInstallPending) && !isUserError && dismissedVersion === latestVersion) {
     return null
   }
 
-  const releaseSummary = formatSummaryLine(getDisplayedReleaseNotes(effectiveSystemInfo, desktopState))
+  const releaseSummary = formatReleaseSummary(
+    getDisplayedReleaseNotes(effectiveSystemInfo, desktopState),
+    latestVersion,
+  )
   const progressPercent = Math.max(0, Math.min(100, Math.round(desktopState?.progressPercent ?? 0)))
   const speedText = formatTransferSpeed(desktopState?.bytesPerSecond)
   const errorText = localError || desktopState?.error || desktopState?.message || '下载更新失败，请稍后重试'
@@ -175,6 +162,11 @@ export function AppUpdatePrompt({ authenticated }: { authenticated: boolean }) {
         await quitAndInstallDesktopUpdate()
         return
       }
+      if (current?.phase === 'downloading') {
+        const next = await downloadDesktopUpdate()
+        setDesktopState(next)
+        return
+      }
       if (current?.phase !== 'available') {
         current = await checkForDesktopUpdate()
         setDesktopState(current)
@@ -188,7 +180,7 @@ export function AppUpdatePrompt({ authenticated }: { authenticated: boolean }) {
         handleDismiss()
         return
       }
-      if (current?.phase !== 'available') {
+      if (current?.phase !== 'available' && current?.phase !== 'downloading') {
         setLocalError(current?.error || current?.message || '未能连接到桌面更新源，可稍后重试或前往下载页手动安装')
         return
       }
@@ -214,7 +206,7 @@ export function AppUpdatePrompt({ authenticated }: { authenticated: boolean }) {
   }
 
   const title = isDownloaded
-    ? '更新已就绪，准备重启'
+    ? '新版本已就绪'
     : isDownloading
       ? '正在下载更新'
       : isUserError
@@ -222,12 +214,14 @@ export function AppUpdatePrompt({ authenticated }: { authenticated: boolean }) {
         : '发现新版本'
 
   const bodyText = isDownloaded
-    ? '安装包已下载完成，正在关闭本地服务并自动重启安装。'
+    ? `v${latestVersion} 已在后台下载完成，点击即可开始安装。`
     : isDownloading
-      ? '下载完成后将自动重启软件并安装，请提前保存正在编辑的内容。'
+      ? autoInstallPending
+        ? '下载完成后将自动启动安装，请提前保存正在编辑的内容。'
+        : releaseSummary || '正在后台静默下载新版本，点击「更新并安装」将在完成后自动安装。'
       : isUserError
         ? errorText
-        : releaseSummary || (desktop ? '点击一键下载并自动重启安装，保留原有全部本地学习数据。' : '查看本次版本更新说明并获取安装包。')
+        : releaseSummary || (desktop ? '点击更新并安装，完成后将自动启动安装程序并保留全部本地学习数据。' : '查看本次版本更新说明并获取安装包。')
 
   return (
     <aside className={s.root} role="status" aria-live="polite" aria-label="应用更新提示">
@@ -239,7 +233,7 @@ export function AppUpdatePrompt({ authenticated }: { authenticated: boolean }) {
           <h3 className={s.title}>{title}</h3>
           <span className={s.versionPill}>v{latestVersion}</span>
         </div>
-        {!isDownloading && !isDownloaded && (
+        {!(isDownloading && autoInstallPending) && (
           <IconButton label="关闭更新提示" size="sm" onClick={handleDismiss}>
             <X />
           </IconButton>
@@ -268,22 +262,44 @@ export function AppUpdatePrompt({ authenticated }: { authenticated: boolean }) {
 
       <div className={s.actions}>
         {isDownloaded ? (
-          <Button
-            size="sm"
-            variant="primary"
-            icon={<RotateCw />}
-            loading={busy}
-            onClick={() => void handleRestartInstall()}
-          >
-            立即重启安装
-          </Button>
-        ) : isDownloading ? (
           <>
-            <Button size="sm" variant="primary" loading disabled>
-              下载中 {progressPercent}%
+            <Button
+              size="sm"
+              variant="primary"
+              icon={<RotateCw />}
+              loading={busy}
+              onClick={() => void handleRestartInstall()}
+            >
+              更新并安装
             </Button>
-            <span className={s.hint}>完成后自动重启</span>
+            <Button size="sm" variant="ghost" onClick={handleDismiss}>
+              稍后提醒
+            </Button>
           </>
+        ) : isDownloading ? (
+          autoInstallPending ? (
+            <>
+              <Button size="sm" variant="primary" loading disabled>
+                下载中 {progressPercent}%
+              </Button>
+              <span className={s.hint}>完成后自动安装</span>
+            </>
+          ) : (
+            <>
+              <Button
+                size="sm"
+                variant="primary"
+                icon={<Download />}
+                loading={busy}
+                onClick={() => void handleOneClickUpdate()}
+              >
+                更新并安装
+              </Button>
+              <Button size="sm" variant="ghost" onClick={handleDismiss}>
+                稍后提醒
+              </Button>
+            </>
+          )
         ) : isUserError ? (
           <>
             <Button
@@ -315,7 +331,7 @@ export function AppUpdatePrompt({ authenticated }: { authenticated: boolean }) {
               loading={busy}
               onClick={() => void handleOneClickUpdate()}
             >
-              一键更新
+              更新并安装
             </Button>
             <Button size="sm" variant="ghost" onClick={handleDismiss}>
               稍后提醒

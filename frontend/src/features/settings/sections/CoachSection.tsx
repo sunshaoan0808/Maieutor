@@ -283,6 +283,14 @@ export function CoachSection() {
           </div>
           <MemoryPageLink hasUnsaved={Object.keys(draft).length > 0} />
         </div>
+        <div className={s.row}>
+          <SwitchField
+            label={tr('导入散落资料时自动归类')}
+            description={tr('新拖入根目录的教材、试卷或笔记会自动归入合适文件夹并提示去向；你手动挪过的文件永远不会被自动改动。')}
+            checked={p.auto_file_materials ?? true}
+            onCheckedChange={v => set({ auto_file_materials: v })}
+          />
+        </div>
         {p.last_awakened_at && (
           <div className={s.row}>
             <span className={s.rowHint} role="status">

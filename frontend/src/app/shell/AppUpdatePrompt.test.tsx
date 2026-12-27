@@ -115,12 +115,12 @@ it('useUpdateCheck runs quietly so background 502 failures do not trigger error 
   expect(desktopApi.checkForDesktopUpdate).toHaveBeenCalledTimes(1)
 })
 
-it('shows bottom-right update card, runs one-click download with progress, and supports restart install', async () => {
+it('shows bottom-right update card, strips HTML release notes, runs download with progress, and supports install', async () => {
   desktopApi.state = {
     phase: 'available',
     currentVersion: '2.5.0',
     version: '2.5.1',
-    releaseNotes: '修复 Windows 启动编码崩溃并更新 Maieutor 图标',
+    releaseNotes: '<h1>启问 Maieutor v2.5.1</h1><p>发布时间：2026-12-26</p><ul><li>修复 Windows 启动编码崩溃并更新 Maieutor 图标</li></ul>',
   }
   desktopApi.downloadDesktopUpdate.mockImplementation(async () => {
     emitDesktopState({
@@ -129,6 +129,7 @@ it('shows bottom-right update card, runs one-click download with progress, and s
       version: '2.5.1',
       progressPercent: 48,
       bytesPerSecond: 2 * 1024 * 1024,
+      autoInstallPending: true,
     })
     return desktopApi.state
   })
@@ -139,8 +140,9 @@ it('shows bottom-right update card, runs one-click download with progress, and s
   expect(host!.textContent).toContain('发现新版本')
   expect(host!.textContent).toContain('v2.5.1')
   expect(host!.textContent).toContain('修复 Windows 启动编码崩溃')
+  expect(host!.textContent).not.toContain('<h1>')
 
-  const updateBtn = Array.from(host!.querySelectorAll('button')).find(b => b.textContent?.includes('一键更新'))
+  const updateBtn = Array.from(host!.querySelectorAll('button')).find(b => b.textContent?.includes('更新并安装'))
   expect(updateBtn).toBeDefined()
 
   await act(async () => {
@@ -151,6 +153,8 @@ it('shows bottom-right update card, runs one-click download with progress, and s
   expect(desktopApi.downloadDesktopUpdate).toHaveBeenCalledTimes(1)
   expect(host!.textContent).toContain('下载进度 48%')
   expect(host!.textContent).toContain('2.0 MB/s')
+  expect(host!.textContent).toContain('下载中 48%')
+  expect(host!.textContent).toContain('完成后自动安装')
 
   await act(async () => {
     emitDesktopState({
@@ -162,12 +166,54 @@ it('shows bottom-right update card, runs one-click download with progress, and s
   })
   await settle()
 
-  const restartBtn = Array.from(host!.querySelectorAll('button')).find(b => b.textContent?.includes('立即重启安装'))
-  expect(restartBtn).toBeDefined()
+  expect(host!.textContent).toContain('新版本已就绪')
+  expect(host!.textContent).toContain('v2.5.1 已在后台下载完成，点击即可开始安装。')
+
+  const installBtn = Array.from(host!.querySelectorAll('button')).find(b => b.textContent?.includes('更新并安装'))
+  expect(installBtn).toBeDefined()
   await act(async () => {
-    restartBtn!.click()
+    installBtn!.click()
   })
   expect(desktopApi.quitAndInstallDesktopUpdate).toHaveBeenCalledTimes(1)
+})
+
+it('allows dismissing downloaded card and allows clicking 更新并安装 during background download', async () => {
+  desktopApi.state = {
+    phase: 'downloading',
+    currentVersion: '2.5.0',
+    version: '2.5.2',
+    progressPercent: 32,
+    bytesPerSecond: 512 * 1024,
+    autoInstallPending: false,
+  }
+
+  await mount(<AppUpdatePrompt authenticated />)
+  await settle()
+
+  const installDuringDownload = Array.from(host!.querySelectorAll('button')).find(b => b.textContent?.includes('更新并安装'))
+  expect(installDuringDownload).toBeDefined()
+  await act(async () => {
+    installDuringDownload!.click()
+  })
+  expect(desktopApi.downloadDesktopUpdate).toHaveBeenCalledTimes(1)
+
+  await act(async () => {
+    emitDesktopState({
+      phase: 'downloaded',
+      currentVersion: '2.5.0',
+      version: '2.5.2',
+      progressPercent: 100,
+    })
+  })
+  await settle()
+
+  const laterBtn = Array.from(host!.querySelectorAll('button')).find(b => b.textContent?.includes('稍后提醒'))
+  expect(laterBtn).toBeDefined()
+  await act(async () => {
+    laterBtn!.click()
+  })
+  await settle()
+  expect(host!.textContent).toBe('')
 })
 
 it('dismisses update card for the current session when user clicks 稍后提醒', async () => {
@@ -210,7 +256,7 @@ it('keeps retry UI visible when user-initiated desktop update fails without syst
   await mount(<AppUpdatePrompt authenticated />)
   await settle()
 
-  const updateBtn = Array.from(host!.querySelectorAll('button')).find(b => b.textContent?.includes('一键更新'))
+  const updateBtn = Array.from(host!.querySelectorAll('button')).find(b => b.textContent?.includes('更新并安装'))
   await act(async () => {
     updateBtn!.click()
   })

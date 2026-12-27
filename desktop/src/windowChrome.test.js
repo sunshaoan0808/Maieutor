@@ -4,6 +4,8 @@ const test = require('node:test')
 const {
   applyApplicationMenuChrome,
   applyMainWindowChrome,
+  buildMainWindowChromeOptions,
+  buildTitleBarOverlay,
 } = require('./windowChrome')
 
 test('removes default Electron File/Edit/View/Window/Help menu bar on Windows and Linux', () => {
@@ -42,4 +44,43 @@ test('preserves native application menu bar on macOS so Cmd edit shortcuts stay 
     },
   })
   assert.deepEqual(calls, [])
+})
+
+test('builds light and dark Windows titleBarOverlay configs matching app palette', () => {
+  assert.deepEqual(buildTitleBarOverlay({ theme: 'light' }), {
+    color: '#F4F1EA',
+    symbolColor: '#1E1C1A',
+    height: 52,
+  })
+  assert.deepEqual(buildTitleBarOverlay({ theme: 'dark' }), {
+    color: '#141311',
+    symbolColor: '#ECE8DF',
+    height: 52,
+  })
+  assert.deepEqual(buildTitleBarOverlay(), {
+    color: '#F4F1EA',
+    symbolColor: '#1E1C1A',
+    height: 52,
+  })
+})
+
+test('enables hidden titleBarStyle + titleBarOverlay only on win32', () => {
+  assert.deepEqual(buildMainWindowChromeOptions({ platform: 'win32', theme: 'light' }), {
+    titleBarStyle: 'hidden',
+    titleBarOverlay: {
+      color: '#F4F1EA',
+      symbolColor: '#1E1C1A',
+      height: 52,
+    },
+  })
+  assert.deepEqual(buildMainWindowChromeOptions({ platform: 'win32', theme: 'dark' }), {
+    titleBarStyle: 'hidden',
+    titleBarOverlay: {
+      color: '#141311',
+      symbolColor: '#ECE8DF',
+      height: 52,
+    },
+  })
+  assert.deepEqual(buildMainWindowChromeOptions({ platform: 'darwin', theme: 'dark' }), {})
+  assert.deepEqual(buildMainWindowChromeOptions({ platform: 'linux', theme: 'light' }), {})
 })

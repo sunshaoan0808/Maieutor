@@ -6,7 +6,6 @@ const { registerHandoffResume } = require('./handoffResume')
 const {
   createAutoUpdateManager,
   readUpdateSettings,
-  shouldAutoCheckForUpdates,
   writeUpdateSettings,
 } = require('./autoUpdate')
 
@@ -34,7 +33,12 @@ const {
   resolveSplashTheme,
 } = require('./desktopSplash')
 const { createAppIcon, createTrayIcon } = require('./trayIcon')
-const { applyApplicationMenuChrome, applyMainWindowChrome } = require('./windowChrome')
+const {
+  applyApplicationMenuChrome,
+  applyMainWindowChrome,
+  buildMainWindowChromeOptions,
+  buildTitleBarOverlay,
+} = require('./windowChrome')
 const { stableBackendPort } = require('./stableOrigin')
 const {
   createBackendLifecycle,
@@ -229,7 +233,7 @@ function loadMainWindowApp() {
   void mainWindow.loadURL(`http://127.0.0.1:${backendPort}/dashboard`)
 }
 
-function createWindow({ withSplash = false, backgroundColor = '#F4F1EA' } = {}) {
+function createWindow({ withSplash = false, theme = 'light', backgroundColor = getSplashBackgroundColor(theme) } = {}) {
   mainWindow = new BrowserWindow({
     width: 1280,
     height: 860,
@@ -239,6 +243,7 @@ function createWindow({ withSplash = false, backgroundColor = '#F4F1EA' } = {}) 
     icon: createAppIcon(nativeImage),
     autoHideMenuBar: true,
     backgroundColor,
+    ...buildMainWindowChromeOptions({ theme }),
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
@@ -339,7 +344,7 @@ function showMainWindow() {
     savedMode: readSavedSplashThemeMode(desktopPreferenceStore),
     shouldUseDarkColors: nativeTheme.shouldUseDarkColors,
   })
-  createWindow({ withSplash: false, backgroundColor: getSplashBackgroundColor(theme) })
+  createWindow({ withSplash: false, theme, backgroundColor: getSplashBackgroundColor(theme) })
 }
 
 function createTray() {
@@ -442,6 +447,26 @@ function registerDesktopPreferences() {
   handleTrustedIpc('desktop-preferences:set', (key, value) => desktopPreferenceStore.set(key, value))
 }
 
+function syncMainWindowTheme(theme) {
+  const resolvedTheme = theme === 'dark' ? 'dark' : 'light'
+  if (
+    process.platform === 'win32' &&
+    mainWindow &&
+    !mainWindow.isDestroyed() &&
+    typeof mainWindow.setTitleBarOverlay === 'function'
+  ) {
+    mainWindow.setTitleBarOverlay(buildTitleBarOverlay({ theme: resolvedTheme }))
+  }
+  if (mainWindow && !mainWindow.isDestroyed() && typeof mainWindow.setBackgroundColor === 'function') {
+    mainWindow.setBackgroundColor(getSplashBackgroundColor(resolvedTheme))
+  }
+  return resolvedTheme
+}
+
+function registerDesktopWindowChrome() {
+  handleTrustedIpc('desktop-window:set-titlebar-theme', (theme) => syncMainWindowTheme(theme))
+}
+
 function registerDesktopReminder() {
   reminderManager = createReminderManager({
     notify: ({ title, body, silent }) => {
@@ -499,9 +524,9 @@ async function maybeAutoCheckForUpdates() {
   if (!app.isPackaged) {
     return
   }
-  const { autoCheck, intervalMinutes, lastCheckedAt } = readUpdateSettings(updateSettingsPath)
+  const { autoCheck, intervalMinutes } = readUpdateSettings(updateSettingsPath)
 
-  if (!shouldAutoCheckForUpdates(autoCheck, lastCheckedAt, intervalMinutes)) {
+  if (autoCheck === false) {
     return
   }
 
@@ -533,13 +558,24 @@ if (singleInstanceLock) {
         theme: splashTheme,
       })
       registerSplashIpc()
+      nativeTheme.on('updated', () => {
+        const savedMode = readSavedSplashThemeMode(desktopPreferenceStore)
+        if (savedMode && savedMode !== 'system') return
+        const nextTheme = resolveSplashTheme({
+          savedMode,
+          shouldUseDarkColors: nativeTheme.shouldUseDarkColors,
+        })
+        syncMainWindowTheme(nextTheme)
+      })
       createWindow({
         withSplash: true,
+        theme: splashTheme,
         backgroundColor: getSplashBackgroundColor(splashTheme),
       })
 
       await startBackend()
       registerAutoUpdater()
+      registerDesktopWindowChrome()
       registerDesktopAuth()
       registerDesktopFiles()
       registerDesktopReminder()

@@ -214,3 +214,98 @@ it('excludes cards with unsynced edits, failures or conflicts and keeps local ID
   expect(host.textContent).not.toContain('甲')
   expect(host.textContent).toContain('还没有记忆卡')
 })
+
+it('hides deck answers by default without leaking them via title, and toggles individual rows on click', async () => {
+  await db.ankiCards.bulkAdd([
+    due(1, { front: '牛顿第二定律', back: 'F = ma' }),
+    due(2, { front: '欧姆定律', back: 'U = IR' }),
+  ])
+  await render()
+
+  expect(host.textContent).toContain('牛顿第二定律')
+  expect(host.textContent).toContain('欧姆定律')
+  expect(host.textContent).not.toContain('F = ma')
+  expect(host.textContent).not.toContain('U = IR')
+  expect(host.innerHTML).not.toContain('F = ma')
+  expect(host.innerHTML).not.toContain('U = IR')
+
+  const titledValues = [...host.querySelectorAll('[title]')].map(el => el.getAttribute('title'))
+  expect(titledValues).not.toContain('F = ma')
+  expect(titledValues).not.toContain('U = IR')
+
+  const toolbarToggle = [...host.querySelectorAll('button')].find(b => b.textContent?.trim() === '显示答案')
+  expect(toolbarToggle).toBeTruthy()
+  expect(toolbarToggle?.getAttribute('aria-pressed')).toBe('false')
+
+  const rowToggles = [...host.querySelectorAll<HTMLButtonElement>('button[data-revealed]')]
+  expect(rowToggles).toHaveLength(2)
+  for (const btn of rowToggles) {
+    expect(btn.getAttribute('data-revealed')).toBe('false')
+    expect(btn.getAttribute('aria-expanded')).toBe('false')
+    expect(btn.getAttribute('aria-label')).toBe('点击显示答案')
+    expect(btn.textContent?.trim()).toBe('点击显示答案')
+  }
+
+  await act(async () => rowToggles[0].click())
+  await settle()
+
+  const afterRevealFirst = [...host.querySelectorAll<HTMLButtonElement>('button[data-revealed]')]
+  expect(afterRevealFirst[0].getAttribute('data-revealed')).toBe('true')
+  expect(afterRevealFirst[0].getAttribute('aria-expanded')).toBe('true')
+  expect(afterRevealFirst[0].getAttribute('aria-label')).toBe('隐藏答案')
+  expect(afterRevealFirst[0].querySelector('[title]')?.getAttribute('title')).toBe('F = ma')
+  expect(host.textContent).toContain('F = ma')
+  expect(afterRevealFirst[1].getAttribute('data-revealed')).toBe('false')
+  expect(host.textContent).not.toContain('U = IR')
+
+  await act(async () => afterRevealFirst[0].click())
+  await settle()
+
+  const afterHideFirst = [...host.querySelectorAll<HTMLButtonElement>('button[data-revealed]')]
+  expect(afterHideFirst[0].getAttribute('data-revealed')).toBe('false')
+  expect(afterHideFirst[0].getAttribute('aria-expanded')).toBe('false')
+  expect(host.textContent).not.toContain('F = ma')
+  expect(host.innerHTML).not.toContain('F = ma')
+})
+
+it('reveals and hides all deck answers via toolbar toggle and lets individual rows toggle off while all-shown', async () => {
+  await db.ankiCards.bulkAdd([
+    due(1, { front: '问题一', back: '秘密答案一' }),
+    due(2, { front: '问题二', back: '秘密答案二' }),
+  ])
+  await render()
+
+  expect(host.textContent).not.toContain('秘密答案一')
+  expect(host.textContent).not.toContain('秘密答案二')
+
+  await click('显示答案')
+  const hideAllBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.trim() === '隐藏答案')
+  expect(hideAllBtn).toBeTruthy()
+  expect(hideAllBtn?.getAttribute('aria-pressed')).toBe('true')
+  expect(host.textContent).toContain('秘密答案一')
+  expect(host.textContent).toContain('秘密答案二')
+
+  const rowToggles = [...host.querySelectorAll<HTMLButtonElement>('button[data-revealed]')]
+  expect(rowToggles.every(b => b.getAttribute('data-revealed') === 'true')).toBe(true)
+
+  // Clicking a single card while all answers are shown hides only that card.
+  await act(async () => rowToggles[0].click())
+  await settle()
+
+  expect(host.textContent).not.toContain('秘密答案一')
+  expect(host.textContent).toContain('秘密答案二')
+  const showAllBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.trim() === '显示答案')
+  expect(showAllBtn?.getAttribute('aria-pressed')).toBe('false')
+
+  // Reveal all again, then hide all cleanly (including previously revealed rows).
+  await click('显示答案')
+  expect(host.textContent).toContain('秘密答案一')
+  expect(host.textContent).toContain('秘密答案二')
+
+  await click('隐藏答案')
+  expect(host.textContent).not.toContain('秘密答案一')
+  expect(host.textContent).not.toContain('秘密答案二')
+  expect([...host.querySelectorAll('button[data-revealed]')].every(b => b.getAttribute('data-revealed') === 'false')).toBe(true)
+  const resetToolbarBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.trim() === '显示答案')
+  expect(resetToolbarBtn?.getAttribute('aria-pressed')).toBe('false')
+})

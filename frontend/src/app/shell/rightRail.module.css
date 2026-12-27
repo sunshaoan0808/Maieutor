@@ -40,6 +40,11 @@
   box-shadow: inset 1px 0 0 rgba(255, 255, 255, 0.03);
 }
 
+/* Windows integrated frameless titlebar overlay occupies top-right 52px (3.25rem) for native — □ × controls. */
+:global([data-desktop-titlebar='overlay']) .rail {
+  padding-top: calc(3.25rem + 0.5rem);
+}
+
 .cluster {
   display: flex;
   flex-direction: column;
@@ -282,6 +287,10 @@
 }
 
 .popover[data-tool='context'] { width: 25rem; }
+:global([data-desktop-titlebar='overlay']) .popover {
+  top: calc(3.25rem + 0.5rem);
+  max-height: calc(100dvh - 3.25rem - 1.5rem);
+}
 .popover[data-closing='true'] {
   pointer-events: none;
   animation: popoverOut var(--mx-t-exit-base) var(--mx-ease-exit) both;

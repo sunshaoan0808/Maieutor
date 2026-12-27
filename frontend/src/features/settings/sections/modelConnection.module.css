@@ -30,6 +30,39 @@
   border-radius: var(--mx-r-card);
   background: var(--mx-surface);
 }
+.providerStatusBar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: .75rem;
+  padding-bottom: .65rem;
+  border-bottom: 0.5px solid var(--mx-hairline, var(--mx-border));
+}
+.providerStatusMeta {
+  display: inline-flex;
+  align-items: center;
+  gap: .45rem;
+  min-width: 0;
+}
+.providerStatusDot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  flex: none;
+  background: var(--mx-text-4);
+}
+.providerStatusDot[data-enabled='true'] {
+  background: var(--mx-success);
+}
+.providerStatusLabel {
+  font-size: var(--mx-type-meta);
+  font-weight: 560;
+  color: var(--mx-text);
+}
+.providerStatusHint {
+  font-size: var(--mx-type-caption);
+  color: var(--mx-text-3);
+}
 .searchKeyBar {
   display: flex;
   align-items: center;

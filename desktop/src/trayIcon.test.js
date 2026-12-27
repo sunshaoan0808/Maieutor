@@ -49,7 +49,21 @@ test('packaged Maieutor app icon PNG and multi-size Windows ICO exist', () => {
   const icoBuf = fs.readFileSync(icoPath)
   assert.equal(icoBuf.readUInt16LE(0), 0)
   assert.equal(icoBuf.readUInt16LE(2), 1)
-  assert.ok(icoBuf.readUInt16LE(4) >= 5, 'ICO should include multiple resolutions for Windows taskbar and installer')
+  const iconCount = icoBuf.readUInt16LE(4)
+  assert.ok(iconCount >= 7, 'ICO should include 16..256px resolutions for Windows taskbar, shortcut, and installer')
+  // Small sizes (< 256px) must use Windows 32-bit DIB/BMP (planes=1, header=0x28) so Shell/NSIS/resedit never fall back.
+  for (let i = 0; i < iconCount; i += 1) {
+    const entryOffset = 6 + i * 16
+    const width = icoBuf.readUInt8(entryOffset) || 256
+    const planes = icoBuf.readUInt16LE(entryOffset + 4)
+    const bpp = icoBuf.readUInt16LE(entryOffset + 6)
+    const dataOffset = icoBuf.readUInt32LE(entryOffset + 12)
+    assert.equal(planes, 1, `ICO layer ${width}px must set planes=1`)
+    assert.equal(bpp, 32, `ICO layer ${width}px must be 32-bit RGBA`)
+    if (width < 256) {
+      assert.equal(icoBuf.readUInt32LE(dataOffset), 40, `ICO layer ${width}px must use BITMAPINFOHEADER DIB`)
+    }
+  }
 
   const nativeImage = {
     createFromPath(filePath) {

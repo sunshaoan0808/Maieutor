@@ -50,6 +50,7 @@ function buildInitialUpdateState() {
     bytesPerSecond: 0,
     transferred: 0,
     total: 0,
+    autoInstallPending: false,
     message: '',
     error: null,
   }
@@ -130,13 +131,20 @@ function reduceUpdateState(state, event) {
         ...current,
         phase: 'downloaded',
         version: payload.version || current.version,
-        message: payload.message || '更新已下载，准备安装',
+        progressPercent: 100,
+        message: payload.message || '新版本已下载就绪，点击「更新并安装」即可开始安装',
         error: null,
+      }
+    case 'auto-install-pending':
+      return {
+        ...current,
+        autoInstallPending: Boolean(payload.autoInstallPending),
       }
     case 'error':
       return {
         ...current,
         phase: 'error',
+        autoInstallPending: false,
         message: payload.message || '更新失败',
         error: payload.error || payload.message || '更新失败',
       }
@@ -157,6 +165,8 @@ function createAutoUpdateManager({ app, onStateChange = () => {}, beforeInstall 
   let checkPromise = null
   let downloadPromise = null
   let installPromise = null
+  let installWhenReady = false
+  let pendingDownloadResolvers = []
   let state = {
     ...buildInitialUpdateState(),
     currentVersion: app.getVersion(),
@@ -166,6 +176,15 @@ function createAutoUpdateManager({ app, onStateChange = () => {}, beforeInstall 
     state = reduceUpdateState(state, { type, payload })
     onStateChange(state)
     return state
+  }
+
+  const settlePendingDownloads = () => {
+    if (pendingDownloadResolvers.length === 0) return
+    const resolvers = pendingDownloadResolvers
+    pendingDownloadResolvers = []
+    for (const resolve of resolvers) {
+      resolve()
+    }
   }
 
   function install() {
@@ -182,6 +201,7 @@ function createAutoUpdateManager({ app, onStateChange = () => {}, beforeInstall 
         const message = stopped
           ? '更新未能启动，本地服务已停止，请退出后重新打开应用'
           : '本地服务未能停止，已中止更新安装'
+        installWhenReady = false
         emit('error', { message, error: String(error) })
         if (stopped) {
           try { await onInstallError({ message, error }) } catch (promptError) {
@@ -194,7 +214,7 @@ function createAutoUpdateManager({ app, onStateChange = () => {}, beforeInstall 
     return installPromise
   }
 
-  autoUpdater.autoDownload = false
+  autoUpdater.autoDownload = true
   autoUpdater.autoInstallOnAppQuit = false
   autoUpdater.disableWebInstaller = false
 
@@ -217,12 +237,18 @@ function createAutoUpdateManager({ app, onStateChange = () => {}, beforeInstall 
   autoUpdater.on('update-downloaded', (info) => {
     emit('update-downloaded', {
       version: info?.version || null,
+      message: '新版本已下载就绪，点击「更新并安装」即可开始安装',
     })
-    void install()
+    if (installWhenReady) {
+      void install()
+    }
+    settlePendingDownloads()
   })
-  autoUpdater.on('error', (error) =>
-    emit('error', summarizeUpdateError(error)),
-  )
+  autoUpdater.on('error', (error) => {
+    installWhenReady = false
+    emit('error', summarizeUpdateError(error))
+    settlePendingDownloads()
+  })
 
   return {
     getState() {
@@ -240,7 +266,27 @@ function createAutoUpdateManager({ app, onStateChange = () => {}, beforeInstall 
       return checkPromise
     },
     downloadUpdate() {
+      installWhenReady = true
+      emit('auto-install-pending', { autoInstallPending: true })
+      if (state.phase === 'downloaded') {
+        return (async () => {
+          await install()
+          return state
+        })()
+      }
       if (downloadPromise) return downloadPromise
+      if (state.phase === 'downloading') {
+        downloadPromise = (async () => {
+          await new Promise((resolve) => {
+            pendingDownloadResolvers.push(resolve)
+          })
+          if (installPromise) await installPromise
+          return state
+        })().finally(() => {
+          downloadPromise = null
+        })
+        return downloadPromise
+      }
       downloadPromise = (async () => {
         await autoUpdater.downloadUpdate()
         if (installPromise) await installPromise
