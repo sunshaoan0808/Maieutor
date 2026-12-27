@@ -920,6 +920,61 @@ def _assign_page_ranges(raw_entries: list[tuple[str, int, int]], page_count: int
     return entries
 
 
+_NUMBERED_SECTION_RE = re.compile(
+    r"^\s*([1-9]\d?)[.)]\s+([A-Z][A-Za-z0-9&/\- ]{2,78})\s*$"
+)
+_REFERENCES_HEADING_RE = re.compile(r"^(?:References|Bibliography|参\s*考\s*文\s*献)$", re.I)
+_ACK_HEADING_RE = re.compile(r"^(?:Acknowledg(?:e)?ments?|致\s*谢)$", re.I)
+_ABSTRACT_HEADING_RE = re.compile(r"^Abstract$", re.I)
+
+
+def _pdf_section_heading_entries(page_texts: list[str]) -> list[tuple[str, int, int]]:
+    """Detect numbered paper headings (``1. Introduction``) as a chapter skeleton.
+
+    Textbook TOC lines carry page numbers; scientific papers instead put bare
+    numbered headings in the body.  Only accept a strictly consecutive 1..N
+    sequence (at least 3 headings), so reference-list numbering or a random
+    sentence starting with a number cannot turn into chapters.
+    """
+    entries: list[tuple[str, int, int]] = []
+    expected = 1
+    for page_idx, page_text in enumerate(page_texts):
+        if not page_text:
+            continue
+        page_no = page_idx + 1
+        for raw_line in page_text.splitlines():
+            line = " ".join(raw_line.strip().split())
+            if not line:
+                continue
+            match = _NUMBERED_SECTION_RE.match(line)
+            if match and int(match.group(1)) == expected:
+                title = f"{match.group(1)}. {match.group(2).strip()}"
+                entries.append((title[:180], 1, page_no))
+                expected += 1
+                break
+    if len(entries) < 3:
+        return []
+
+    if page_texts and any(_ABSTRACT_HEADING_RE.match(line.strip()) for line in (page_texts[0] or "").splitlines()):
+        entries.insert(0, ("Abstract", 1, 1))
+
+    last_section_page = entries[-1][2]
+    for page_idx, page_text in enumerate(page_texts):
+        if not page_text:
+            continue
+        page_no = page_idx + 1
+        if page_no < last_section_page:
+            continue
+        lines = [line.strip() for line in page_text.splitlines() if line.strip()]
+        for target_re, canonical in ((_ACK_HEADING_RE, "Acknowledgements"), (_REFERENCES_HEADING_RE, "References")):
+            if any(e[0] == canonical for e in entries):
+                continue
+            if any(target_re.match(line) for line in lines):
+                entries.append((canonical, 1, page_no))
+    entries.sort(key=lambda row: (row[2], 0 if row[0] == "Abstract" else 1))
+    return entries
+
+
 def extract_pdf_toc_fast(
     file_path: Path,
     max_toc_scan_pages: int = 15,
@@ -1011,6 +1066,24 @@ def extract_pdf_toc_fast(
         if len(monotonic) >= 3:
             entries = _assign_page_ranges(monotonic, page_count, max_chapters)
             source = "pdf_toc_scan"
+
+    # 3b. Bookmarkless paper with body headings such as "1. Introduction".
+    # Only scan bounded papers (<= 60 pages) to keep 500-page books fast.
+    section_raw: list[tuple[str, int, int]] = []
+    if not entries and not is_scanned and page_count <= 60:
+        section_texts: list[str] = []
+        for idx in range(page_count):
+            txt = probe_texts.get(idx)
+            if txt is None:
+                try:
+                    txt = (reader.pages[idx].extract_text() or "").strip()
+                except Exception:
+                    txt = ""
+            section_texts.append(txt)
+        section_raw = _pdf_section_heading_entries(section_texts)
+        if section_raw:
+            entries = _assign_page_ranges(section_raw, page_count, max_chapters)
+            source = "pdf_section_headings"
 
     # 4. Final fallback for bookmarkless / scanned large PDFs: clean ~25-page sections.
     if not entries and page_count >= 1:

@@ -105,6 +105,27 @@ describe('reflowPdfText', () => {
     expect(out).not.toContain('| --- | --- | --- | | 223');
   });
 
+  it('双倍行距导致每行都有空行时，视觉行仍拼回同一段', () => {
+    const fragments = [
+      '1. Introduction',
+      'Gold (Au), as a surface finish, is used extensively in',
+      'high reliability electronics due to excellent',
+      'solderability, wire bondability and cost competitiveness,',
+      'while brittle intermetallic compounds control the joint strength',
+      'and the diffusion of gold into the solder matrix continues',
+      'throughout reflow and solid-state aging, which makes the',
+      'interface evolution sensitive to the initial gold thickness',
+      'and the thermal history of the assembly process.',
+    ];
+    const raw = ['[第 2 页]', ...fragments].join('\n\n');
+    const blocks = reflowPdfText(raw).split('\n\n');
+    const intro = blocks.find((block) => block.startsWith('Gold (Au)'));
+    expect(intro).toContain('high reliability electronics due to excellent');
+    expect(intro).toContain('thermal history of the assembly process.');
+    expect(blocks.filter((block) => block.startsWith('Gold (Au)'))).toHaveLength(1);
+    expect(blocks).toContain('1. Introduction');
+  });
+
   it('期刊题名、作者、单位独立成块，不被拼成一行', () => {
     const raw = [
       '[第 2 页]',

@@ -17,7 +17,7 @@ const SENTENCE_END = /[。！？；：…‥”』」）)\]\】]$|[.!?]$/;
 /** 行首缩进（中文全角空格）通常意味着新段落 */
 const INDENT_START = /^[\u3000\u00a0]{1,}/;
 /** 章节/小节/图表标题：必须独立成段，否则会被拼进上一段 */
-const HEADING_LINE = /^(?:第\s*[0-9一二三四五六七八九十百]+\s*[章节篇]|\d+(?:\.\d+){1,3}(?:\s|$)|[图表]\s*\d+\s*[-–—]\s*\d+)/;
+const HEADING_LINE = /^(?:第\s*[0-9一二三四五六七八九十百]+\s*[章节篇]|\d+(?:\.\d+){1,3}\.?(?:\s|$)|\d{1,2}[.)]\s+[A-Z][A-Za-z0-9&/\- ]{2,78}$|[图表]\s*\d+\s*[-–—]\s*\d+)/;
 /**
  * 中文书里的手写序号标题：`1．再流焊接工艺流程`、`1）工艺特点`、`一、xxx`、`（3）xxx`。
  * 原文这些是独立标题行，抽取后如果不单列就会被 joinLines 拼成
@@ -189,6 +189,15 @@ export function reflowPdfText(raw: string): string {
     }
   }
 
+  // 旧版抽取器把双倍行距论文的每一视觉行都隔成空行；这种“每行都是段”
+  // 的文本不能把空行当段落边界，否则一段会被拆成十几块，AI 提示也跟着每行弹。
+  const nonEmptyCount = lines.filter((line) => line.trim().length > 0).length;
+  let blankAfterLine = 0;
+  for (let i = 0; i + 1 < lines.length; i += 1) {
+    if (lines[i].trim().length > 0 && lines[i + 1].trim().length === 0) blankAfterLine += 1;
+  }
+  const softBlankLines = nonEmptyCount >= 8 && blankAfterLine / nonEmptyCount > 0.45;
+
   const flush = () => {
     if (para.trim()) blocks.push(para.trim());
     para = '';
@@ -199,7 +208,7 @@ export function reflowPdfText(raw: string): string {
     const line = lines[index];
 
     if (!line) {
-      flush();
+      if (!softBlankLines) flush();
       continue;
     }
     if (PAGE_NUMBER_JUNK.test(line)) continue;

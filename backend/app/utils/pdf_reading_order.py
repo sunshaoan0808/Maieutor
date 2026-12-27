@@ -291,18 +291,29 @@ def _column_split(rects: list[TextRect], page_width: float) -> float | None:
 
 
 def _render_lines(lines: list[_Line]) -> list[str]:
-    """Render lines top-to-bottom; large vertical gaps become blank lines."""
+    """Render lines top-to-bottom; paragraph gaps become blank lines.
+
+    Compare each baseline pitch with the page/column median pitch instead of
+    comparing the glyph gap with glyph height.  Double-spaced manuscripts have
+    a larger gap than 1.5x glyph height on *every* line; measuring against the
+    median pitch keeps those lines in one paragraph while still detecting the
+    larger blank-line gap between real paragraphs.
+    """
     ordered = sorted(lines, key=lambda line: (-line.center_y, line.x0))
     if not ordered:
         return []
-    heights = [line.height for line in ordered if line.height > 0]
-    typical = statistics.median(heights) if heights else 0.0
+    pitches = [
+        previous.center_y - line.center_y
+        for previous, line in zip(ordered, ordered[1:])
+        if previous.center_y > line.center_y
+    ]
+    typical_pitch = statistics.median(pitches) if pitches else 0.0
     output: list[str] = []
     previous: _Line | None = None
     for line in ordered:
-        if previous is not None and typical > 0:
-            gap = previous.bottom - line.top
-            if gap > typical * 1.5:
+        if previous is not None and typical_pitch > 0:
+            pitch = previous.center_y - line.center_y
+            if pitch > typical_pitch * 1.6:
                 output.append("")
         text = line.render()
         if text:

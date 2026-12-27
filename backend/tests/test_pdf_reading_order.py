@@ -38,6 +38,33 @@ def test_single_column_sorts_by_y_then_x():
     assert order_rects(rects, PAGE_W, PAGE_H) == "A1 A2\nB"
 
 
+def test_double_spaced_manuscript_keeps_lines_without_blank_lines():
+    # A double-spaced manuscript has a glyph gap larger than 1.5x glyph height
+    # on every line.  Those are visual line breaks, not paragraph boundaries.
+    rects = [
+        _r("line one", 100, 700, 300, 710),
+        _r("line two", 100, 674, 300, 684),
+        _r("line three", 100, 648, 300, 658),
+        _r("line four", 100, 622, 300, 632),
+    ]
+    assert order_rects(rects, PAGE_W, PAGE_H) == (
+        "line one\nline two\nline three\nline four"
+    )
+
+
+def test_larger_than_pitch_gap_still_emits_blank_line():
+    rects = [
+        _r("first paragraph line one", 100, 700, 300, 710),
+        _r("first paragraph line two", 100, 674, 300, 684),
+        _r("first paragraph line three", 100, 648, 300, 658),
+        _r("next paragraph", 100, 596, 300, 606),
+    ]
+    assert order_rects(rects, PAGE_W, PAGE_H) == (
+        "first paragraph line one\nfirst paragraph line two\n"
+        "first paragraph line three\n\nnext paragraph"
+    )
+
+
 def test_dual_column_emits_left_column_then_right_column():
     rects = _right_column() + _left_column()
     assert order_rects(rects, PAGE_W, PAGE_H) == "L1\nL2\nL3\nR1\nR2\nR3"
