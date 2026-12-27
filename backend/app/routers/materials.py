@@ -755,6 +755,7 @@ async def _ingest_saved_material(
 class MaterialUrlImportBody(BaseModel):
     url: str = Field(min_length=8, max_length=2000)
     title: Optional[str] = Field(default=None, max_length=200)
+    folder_path: Optional[str] = Field(default=None, max_length=120)
     sync_to_rag: bool = True
 
 
@@ -764,36 +765,26 @@ async def import_material_from_url(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    """安全抓取公网网页文章并剪藏为 Markdown 学习资料（防 SSRF、禁内网）。"""
-    from ..services.safe_web_fetch import fetch_public_url_markdown
+    """安全抓取公网网页文章并离线本地化全部配图后剪藏为 Markdown 学习资料（防 SSRF、禁内网）。"""
+    from ..services.web_material_importer import import_url_as_material
 
     try:
-        clipped = await fetch_public_url_markdown(body.url)
+        result = await import_url_as_material(
+            db,
+            current_user,
+            url=body.url,
+            title=body.title,
+            folder_path=body.folder_path,
+            sync_to_rag=body.sync_to_rag,
+        )
+    except HTTPException:
+        raise
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except Exception as exc:
         raise HTTPException(status_code=502, detail=f"抓取网页失败: {redact_sensitive_text(exc)}") from exc
 
-    ensure_data_dirs()
-    upload_dir = get_uploads_dir()
-    raw_bytes = clipped["markdown"].encode("utf-8")
-    file_hash = hashlib.sha256(raw_bytes).hexdigest()
-    abs_file_path = upload_dir / f"{uuid.uuid4().hex}.md"
-    await asyncio.to_thread(abs_file_path.write_bytes, raw_bytes)
-
-    final_title = (body.title or "").strip() or clipped["title"]
-    if not final_title.lower().endswith(".md"):
-        final_title = f"{final_title[:195]}.md"
-
-    return await _ingest_saved_material(
-        db,
-        current_user,
-        abs_file_path=abs_file_path,
-        file_extension=".md",
-        file_hash=file_hash,
-        title=final_title,
-        sync_to_rag=body.sync_to_rag,
-    )
+    return result["response"]
 
 
 @router.post("/upload-archive", response_model=MaterialArchiveUploadResponse)
@@ -1042,6 +1033,53 @@ async def create_material(
     except Exception as e:
         logger.exception("创建文本资料失败 (title=%s)", material_data.title)
         raise HTTPException(status_code=500, detail=f"创建资料失败: {redact_sensitive_text(e)}")
+
+
+class MaterialAutoFileRequest(BaseModel):
+    material_ids: List[int] = Field(default_factory=list, max_length=30)
+    force: bool = False
+
+
+class MaterialAutoFileUndoRequest(BaseModel):
+    material_id: Optional[int] = Field(default=None, ge=1)
+
+
+@router.post("/auto-file")
+async def auto_file_materials_route(
+    body: MaterialAutoFileRequest,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Automatically file eligible newly imported root/unclassified materials with atomic undo."""
+    from app.services.material_auto_filing_service import auto_file_materials
+    result = await auto_file_materials(
+        db,
+        int(current_user.id),
+        body.material_ids,
+        force=body.force,
+        release_db_during_llm=True,
+    )
+    await db.commit()
+    return result
+
+
+@router.post("/auto-file/{batch_id}/undo")
+async def undo_auto_file_materials_route(
+    batch_id: str,
+    body: MaterialAutoFileUndoRequest | None = None,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Losslessly undo an entire auto-filing batch or a single item and lock its folder as manual."""
+    from app.services.material_auto_filing_service import undo_filing_batch
+    result = await undo_filing_batch(
+        db,
+        int(current_user.id),
+        batch_id,
+        material_id=body.material_id if body else None,
+    )
+    await db.commit()
+    return result
 
 
 @router.get("/", response_model=List[MaterialResponse])
@@ -1544,6 +1582,56 @@ async def get_material_file(
     )
 
 
+@router.get("/{material_id}/preview-pdf")
+async def get_material_preview_pdf(
+    material_id: int,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """返回资料的原版排版 PDF 预览（PDF 返回原件；Word/PPT 由无头 LibreOffice 转出并缓存）。"""
+    material = await get_owned_row(
+        db,
+        Material,
+        material_id,
+        int(current_user.id),
+        not_found_detail="资料不存在",
+    )
+    if not material.file_path:
+        raise HTTPException(status_code=404, detail="该资料没有原始附件文件")
+
+    uploads_root = get_uploads_dir().resolve()
+    resolved = from_repo_relative(material.file_path).resolve()
+    try:
+        resolved.relative_to(uploads_root)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail="原始文件不存在") from exc
+    if not resolved.is_file():
+        raise HTTPException(status_code=404, detail="原始文件不存在")
+
+    ext = resolved.suffix.lower()
+    headers = {
+        "Content-Disposition": "inline",
+        "X-Content-Type-Options": "nosniff",
+        "Cache-Control": "private, max-age=300",
+    }
+    if ext == ".pdf":
+        return FileResponse(path=resolved, media_type="application/pdf", headers=headers)
+    if ext not in (".docx", ".pptx"):
+        raise HTTPException(status_code=404, detail="当前文件类型无需 PDF 原版预览")
+
+    from app.services.material_service import material_assets_path
+    from app.utils.docx_rich_extract import ensure_office_preview_pdf
+
+    preview_pdf = await asyncio.to_thread(
+        ensure_office_preview_pdf,
+        resolved,
+        material_assets_path(int(material.id)),
+    )
+    if preview_pdf is None or not preview_pdf.is_file():
+        raise HTTPException(status_code=404, detail="原版排版预览暂不可用，请切换提取文本阅读")
+    return FileResponse(path=preview_pdf, media_type="application/pdf", headers=headers)
+
+
 @router.post("/{material_id}/assets")
 async def upload_material_asset(
     material_id: int,
@@ -1948,7 +2036,7 @@ async def get_material_distillation_overview(
         .where(
             MaterialDistillation.user_id == int(current_user.id),
             MaterialDistillation.material_id == int(material.id),
-            MaterialDistillation.status != "reverted",
+            MaterialDistillation.status.notin_(("reverted", "disabled")),
         )
         .order_by(MaterialDistillation.updated_at.desc(), MaterialDistillation.id.desc())
     )).all())
@@ -2050,6 +2138,7 @@ async def trigger_material_distillation(
             source_hash_val=s_hash,
             priority=0,
             force_retry=True,
+            force_worthy=True,
         ):
             queued_count += 1
         queued_count += await queue_book_background_chapters(
@@ -2081,6 +2170,7 @@ async def trigger_material_distillation(
             initial_delay_seconds=0,
             stagger_seconds=10,
             force_retry=True,
+            force_worthy=True,
         )
         await db.commit()
         trigger_idle_digest_wakeup("distill_book_trigger")
@@ -2089,6 +2179,59 @@ async def trigger_material_distillation(
     return {
         **overview,
         "queued_count": queued_count,
+    }
+
+
+@router.post("/{material_id}/distillation/cancel")
+async def cancel_material_distillation_endpoint(
+    material_id: int,
+    body: Optional[MaterialDistillationTriggerBody] = None,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Cancel pending or in-flight background distillation jobs for a material or chapter."""
+    from app.services.material_distillation_service import cancel_material_distillation
+
+    material = await get_owned_row(db, Material, material_id, int(current_user.id), not_found_detail="资料不存在")
+    target_chapter_id = body.chapter_id if body is not None else None
+    res = await cancel_material_distillation(
+        db,
+        int(current_user.id),
+        int(material.id),
+        chapter_id=target_chapter_id,
+    )
+    await db.commit()
+    overview = await get_material_distillation_overview(material_id, db=db, current_user=current_user)
+    return {
+        **overview,
+        "cancelled_count": int(res.get("cancelled_count") or 0),
+    }
+
+
+@router.post("/{material_id}/distillation/disable")
+async def disable_material_distillation_endpoint(
+    material_id: int,
+    body: Optional[MaterialDistillationTriggerBody] = None,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Disable/clear already-completed distillation results so Coach/quiz stop using them."""
+    from app.services.material_distillation_service import disable_material_distillation
+
+    material = await get_owned_row(db, Material, material_id, int(current_user.id), not_found_detail="资料不存在")
+    target_chapter_id = body.chapter_id if body is not None else None
+    res = await disable_material_distillation(
+        db,
+        int(current_user.id),
+        int(material.id),
+        chapter_id=target_chapter_id,
+    )
+    await db.commit()
+    overview = await get_material_distillation_overview(material_id, db=db, current_user=current_user)
+    return {
+        **overview,
+        "cancelled_count": int(res.get("cancelled_count") or 0),
+        "disabled_count": int(res.get("disabled_count") or 0),
     }
 
 

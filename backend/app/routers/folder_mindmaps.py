@@ -193,6 +193,29 @@ async def trigger_folder_distillation_endpoint(
     return {**overview, "queued_count": queued}
 
 
+@router.post("/folders/distillation/cancel")
+async def cancel_folder_distillation_endpoint(
+    body: Optional[FolderMindmapActionBody] = Body(default=None),
+    folder: Optional[str] = Query(default=None, max_length=300),
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Cancel pending or in-flight folder synthesis and member material distillation jobs."""
+    from app.services.folder_distillation_service import (
+        cancel_folder_distillation,
+        get_folder_distillation_overview,
+    )
+    resolved_folder = _resolve_folder_arg(
+        body.folder_path if body else None,
+        body.folder if body else None,
+        folder,
+    )
+    res = await cancel_folder_distillation(db, int(current_user.id), resolved_folder)
+    await db.commit()
+    overview = await get_folder_distillation_overview(db, int(current_user.id), resolved_folder)
+    return {**overview, "cancelled_count": int(res.get("cancelled_count") or 0)}
+
+
 @router.get("/folders/distillation/export-skill")
 async def export_folder_distillation_skill_endpoint(
     folder: str = Query(..., min_length=1, max_length=300),

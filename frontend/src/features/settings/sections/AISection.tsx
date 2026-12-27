@@ -14,6 +14,7 @@ import {
 } from '../../../ui'
 import {
   getAllProviders,
+  getDistillationSettings,
   getRagSettings,
   getRoutingSettings,
   getSearchSettings,
@@ -21,10 +22,12 @@ import {
   reindexAllRagMaterials,
   testRagEmbedding,
   testSearchSettings,
+  updateDistillationSettings,
   updateRagSettings,
   updateRoutingSetting,
   updateSearchSettings,
   type AIProvider,
+  type DistillationConcurrencySettings,
   type SearchKeyProvider,
   type SearchSettings,
   type WebSearchProvider,
@@ -316,11 +319,81 @@ export function AISection({ focusIssues = false }: { focusIssues?: boolean }) {
           </Rows>
         </Group>
         <CoachToolPrivacyGroup />
+        <DistillationConcurrencyGroup />
         <ToolRouterPanel />
         <WebSearchGroup />
         <RagGroup />
       </ModelConnection>
     </div>
+  )
+}
+
+function DistillationConcurrencyGroup() {
+  const qc = useQueryClient()
+  const q = useQuery<DistillationConcurrencySettings>({
+    queryKey: ['ai', 'distillation-settings'],
+    queryFn: () => getDistillationSettings(),
+    enabled: typeof getDistillationSettings === 'function',
+  })
+  const [saving, setSaving] = useState(false)
+
+  if (!q.data) return null
+  const d = q.data
+  const selectValue = d.concurrency == null ? 'auto' : String(d.concurrency)
+
+  const handleChange = async (next: string) => {
+    const parsed = next === 'auto' ? null : Number(next)
+    setSaving(true)
+    try {
+      const updated = await updateDistillationSettings(parsed)
+      qc.setQueryData(['ai', 'distillation-settings'], updated)
+      toast.success(
+        updated.concurrency == null
+          ? trf('已切回自动并发（当前生效：{0} 并发）', [updated.effective_concurrency])
+          : trf('后台蒸馏并发数已设为 {0}', [updated.effective_concurrency]),
+      )
+    } catch (e) {
+      toast.error(getApiErrorMessage(e, tr('保存蒸馏并发设置失败')))
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  return (
+    <Group
+      title={tr('后台知识蒸馏')}
+      desc={tr('控制同时蒸馏不同章节或文档的并发数。高配本地机器或局域网模型也可按需调高以加快批量蒸馏速度。')}
+    >
+      <Rows>
+        <Row
+          label={tr('并发蒸馏数')}
+          hint={
+            d.concurrency == null
+              ? trf('自动适配中：当前生效 {0} 并发（{1}）', [
+                  d.effective_concurrency,
+                  d.is_local_provider ? tr('本地模型默认串行防爆内存') : tr('云端模型默认多路加速'),
+                ])
+              : trf('已手动指定：同时运行最多 {0} 个蒸馏任务', [d.effective_concurrency])
+          }
+        >
+          <Select
+            aria-label={tr('后台知识蒸馏并发数')}
+            disabled={saving}
+            value={selectValue}
+            onValueChange={v => void handleChange(v)}
+            options={[
+              { value: 'auto', label: trf('自动（云端 {0} / 本地 {1}）', [d.default_cloud, d.default_local]) },
+              { value: '1', label: tr('1（串行最稳）') },
+              { value: '2', label: tr('2 并发') },
+              { value: '3', label: tr('3 并发（推荐）') },
+              { value: '4', label: tr('4 并发') },
+              { value: '6', label: tr('6 并发') },
+              { value: '8', label: tr('8 并发') },
+            ]}
+          />
+        </Row>
+      </Rows>
+    </Group>
   )
 }
 
@@ -385,14 +458,6 @@ function CoachToolPrivacyGroup() {
               {english ? 'Save' : '保存'}
             </Button>
           </div>
-        </Row>
-        <Row label={english ? 'Default context budget' : '上下文默认上限'}
-          hint={english ? 'Uses official model windows by default (GPT 500k, Gemini/DeepSeek V4 1M); unknown models fall back to 258k.' : '默认按模型配置生效（GPT 500K，Gemini / DeepSeek V4 1M），未知模型回退 258K；可在上方模型列表展开单独调整。'}>
-          <span>{english ? 'By model' : '按模型默认'}</span>
-        </Row>
-        <Row label={english ? 'Default output ceiling' : '输出默认上限'}
-          hint={english ? 'Uses official model output ceilings by default (GPT 128k, Gemini 64k, DeepSeek V4 384k); capped by remaining window.' : '默认按模型配置生效（GPT 128K，Gemini 64K，DeepSeek V4 384K），受剩余窗口与服务商限制约束。'}>
-          <span>{english ? 'By model' : '按模型默认'}</span>
         </Row>
       </Rows>
     </Group>

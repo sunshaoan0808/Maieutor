@@ -22,9 +22,10 @@ from app.ai.base import close_provider_safely
 from app.ai.structured import parse_structured_json
 from app.config import settings
 from app.models.agent import AgentJob
-from app.models.material import Material
+from app.models.material import Chapter, Material
 from app.models.material_distillation import MaterialDistillation
 from app.services.agent_budget_service import get_agent_kernel_daily_budget
+from app.services.distillation_worthiness import assess_distillation_worthiness
 from app.services.doc_role_service import effective_role
 from app.services.material_distillation_service import (
     BOOK_SYSTEM_PROMPT,
@@ -32,6 +33,7 @@ from app.services.material_distillation_service import (
     EXTRACTOR_VERSION,
     BookDistillationOutput,
     _sanitize_book_raw,
+    cancel_material_distillation,
     queue_book_background_chapters,
 )
 from app.services.folder_mindmap_service import parse_material_folder_parts
@@ -182,6 +184,16 @@ async def get_folder_distillation_overview(
             if j.status == "running" or jmid not in active_mat_status:
                 active_mat_status[jmid] = str(j.status)
 
+    chaptered_mat_ids = set(
+        (
+            await db.scalars(
+                select(Chapter.material_id)
+                .where(Chapter.material_id.in_(mat_ids))
+                .distinct()
+            )
+        ).all()
+    )
+
     member_summaries: list[dict[str, Any]] = []
     distillable_total = 0
     distilled_count = 0
@@ -192,12 +204,30 @@ async def get_folder_distillation_overview(
         mid = int(m.id)
         _, _leaf, disp = parse_material_folder_parts(m.title or "")
         info = mat_best.get(mid)
+        has_distilled = bool(info and (info["book"] is not None or info["document"] is not None or info["chapters"] > 0))
         is_scanned = str(m.content_status or "") == "scanned" and len(str(m.content or "").strip()) < 120
+        is_low_value = (
+            (mid not in chaptered_mat_ids)
+            and (not is_scanned)
+            and (not has_distilled)
+            and (active_mat_status.get(mid) not in ("running", "pending"))
+            and (
+                not assess_distillation_worthiness(
+                    m.title,
+                    m.content,
+                    scope="document",
+                    file_type=getattr(m, "file_type", None),
+                    filename=getattr(m, "file_path", None),
+                ).worthy
+            )
+        )
         if is_scanned:
             m_status = "scanned"
+        elif is_low_value:
+            m_status = "skipped_low_value"
         else:
             distillable_total += 1
-            if info and (info["book"] is not None or info["document"] is not None or info["chapters"] > 0):
+            if has_distilled:
                 m_status = "completed"
                 distilled_count += 1
             elif active_mat_status.get(mid) == "running":
@@ -390,6 +420,48 @@ async def queue_folder_distillation(
                 await db.flush()
                 queued += 1
     return queued
+
+
+async def cancel_folder_distillation(
+    db: AsyncSession,
+    user_id: int,
+    folder_path: str,
+    *,
+    now: datetime | None = None,
+) -> dict[str, Any]:
+    """Cancel folder synthesis job and all pending/running distillation jobs for its members."""
+    uid = int(user_id)
+    current = now or utc_now_db()
+    norm, mats = await list_folder_materials(db, uid, folder_path)
+    if not norm:
+        return {"cancelled_count": 0}
+
+    cancelled_total = 0
+    folder_jobs = list((await db.scalars(
+        select(AgentJob).where(
+            AgentJob.user_id == uid,
+            AgentJob.agent == CHAPTER_DISTILL_AGENT,
+            AgentJob.task == "distill_folder",
+            AgentJob.status.in_(("pending", "running")),
+        )
+    )).all())
+    for job in folder_jobs:
+        jp = job.payload or {}
+        if normalize_folder_path(str(jp.get("folder_path") or "")) == norm:
+            job.status = "cancelled"
+            job.finished_at = current
+            job.lease_owner = None
+            job.lease_expires_at = None
+            job.result = {"status": "cancelled", "reason": "user_cancelled"}
+            cancelled_total += 1
+
+    for m in mats:
+        res = await cancel_material_distillation(db, uid, int(m.id), now=current)
+        cancelled_total += int(res.get("cancelled_count") or 0)
+
+    if cancelled_total > 0:
+        await db.flush()
+    return {"cancelled_count": cancelled_total}
 
 
 async def run_folder_distillation(

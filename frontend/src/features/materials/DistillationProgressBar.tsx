@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import {
+  Ban,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
@@ -10,10 +11,14 @@ import {
   Play,
   RotateCw,
   Sparkles,
+  X,
 } from 'lucide-react'
 import { tr, trf } from '../../i18n'
 import { getApiErrorMessage } from '../../services/apiClient'
 import {
+  cancelFolderDistillation,
+  cancelMaterialDistillation,
+  disableMaterialDistillation,
   exportFolderDistillationSkill,
   getFolderDistillation,
   getMaterialDistillation,
@@ -81,6 +86,12 @@ function statusBadgeText(status: string): string {
     case 'scanned':
     case 'scanned_only':
       return tr('纯扫描页')
+    case 'skipped_low_value':
+      return tr('已自动跳过')
+    case 'cancelled':
+      return tr('已取消')
+    case 'disabled':
+      return tr('已停用')
     default:
       return tr('未开始')
   }
@@ -239,12 +250,82 @@ function SkeletonPreviewDrawer({
   )
 }
 
+export function DistillationTogglePill({
+  materialId,
+  expanded,
+  onToggle,
+}: {
+  materialId: number
+  expanded: boolean
+  onToggle: () => void
+}) {
+  const query = useMaterialDistillation(materialId)
+  const overview = query.data
+  const book = overview?.progress?.book
+  if (!book) return null
+  const docRole = overview?.progress?.doc_role ?? 'textbook'
+  if (
+    docRole !== 'exam'
+    && book.total_chapters === 0
+    && book.scanned_chapters === 0
+    && book.status === 'idle'
+    && !book.can_trigger
+    && !overview?.document
+    && !overview?.book
+  ) {
+    return null
+  }
+
+  const tone = statusTone(book.status)
+  const pct = Math.max(0, Math.min(100, Math.round(book.percent)))
+  const docConcepts = Array.isArray((overview?.document?.payload as { concepts?: unknown[] } | undefined)?.concepts)
+    ? ((overview?.document?.payload as { concepts?: unknown[] }).concepts?.length ?? 0)
+    : 0
+  const label =
+    book.status === 'completed'
+      ? (docConcepts > 0 ? trf('已蒸馏 · {0}卡', [docConcepts]) : tr('已蒸馏'))
+      : book.status === 'running'
+        ? `${tr('蒸馏中')} ${pct}%`
+        : book.status === 'queued'
+          ? `${tr('排队中')} ${pct}%`
+          : book.status === 'disabled'
+            ? tr('已停用蒸馏')
+            : book.status === 'cancelled'
+              ? tr('已取消蒸馏')
+              : book.status === 'skipped_low_value'
+                ? tr('无需蒸馏')
+                : book.status === 'failed'
+                  ? tr('蒸馏未完成')
+                  : tr('知识蒸馏')
+
+  return (
+    <button
+      type="button"
+      className={s.togglePill}
+      data-tone={tone}
+      data-expanded={expanded || undefined}
+      aria-expanded={expanded}
+      onClick={onToggle}
+      title={expanded ? tr('收起知识蒸馏面板') : tr('展开知识蒸馏状态与操作')}
+    >
+      <StatusIcon status={book.status} size={13} />
+      <span>{label}</span>
+      {expanded ? <ChevronUp size={12} aria-hidden /> : <ChevronDown size={12} aria-hidden />}
+    </button>
+  )
+}
+
 export function BookDistillationBar({
   materialId,
   data: externalData,
+  onCollapse,
+  collapsibleByDefault = false,
 }: {
   materialId: number
   data?: MaterialDistillationOverview | null
+  onCollapse?: () => void
+  /** When true (e.g. inside Overview tab), completed/idle bars tuck into a compact expandable chip by default. */
+  collapsibleByDefault?: boolean
 }) {
   const qc = useQueryClient()
   const query = useMaterialDistillation(externalData === undefined ? materialId : null)
@@ -252,7 +333,10 @@ export function BookDistillationBar({
   const book: BookDistillationProgress | undefined = overview?.progress?.book
   const docRole = overview?.progress?.doc_role ?? 'textbook'
   const [triggering, setTriggering] = useState(false)
+  const [cancelling, setCancelling] = useState(false)
+  const [disabling, setDisabling] = useState(false)
   const [drawerOpen, setDrawerOpen] = useState(false)
+  const [manualOpen, setManualOpen] = useState<boolean | null>(null)
 
   if (!book) return null
   if (
@@ -291,6 +375,35 @@ export function BookDistillationBar({
     }
   }
 
+  const handleCancelBook = async () => {
+    if (cancelling || typeof cancelMaterialDistillation !== 'function') return
+    setCancelling(true)
+    try {
+      const next = await cancelMaterialDistillation(materialId)
+      qc.setQueryData(['material', 'distillation', materialId], next)
+      toast.info(tr('已取消后台蒸馏'))
+    } catch (err) {
+      toast.error(getApiErrorMessage(err, tr('取消蒸馏失败，请稍后重试')))
+    } finally {
+      setCancelling(false)
+    }
+  }
+
+  const handleDisableBook = async () => {
+    if (disabling || typeof disableMaterialDistillation !== 'function') return
+    setDisabling(true)
+    try {
+      const next = await disableMaterialDistillation(materialId)
+      qc.setQueryData(['material', 'distillation', materialId], next)
+      setDrawerOpen(false)
+      toast.info(tr('已停用本篇蒸馏结果，教练与出题不再引用'))
+    } catch (err) {
+      toast.error(getApiErrorMessage(err, tr('停用蒸馏结果失败，请稍后重试')))
+    } finally {
+      setDisabling(false)
+    }
+  }
+
   const countText =
     docRole === 'exam' || isSingleDoc
       ? `${pct}%`
@@ -304,6 +417,29 @@ export function BookDistillationBar({
       : isSingleDoc
         ? tr('整篇知识蒸馏进度')
         : tr('整本书知识蒸馏进度')
+
+  const isOpen = collapsibleByDefault ? (manualOpen ?? isActive) : true
+  if (collapsibleByDefault && !isOpen) {
+    return (
+      <div className={s.collapsedRow}>
+        <button
+          type="button"
+          className={s.togglePill}
+          data-tone={tone}
+          aria-expanded={false}
+          onClick={() => setManualOpen(true)}
+        >
+          <StatusIcon status={book.status} size={13} />
+          <span>{book.label || barTitle}</span>
+          <ChevronDown size={12} aria-hidden />
+        </button>
+      </div>
+    )
+  }
+
+  const canDisableResult = Boolean(
+    !isActive && (book.status === 'completed' || overview?.document || overview?.book || overview?.exam),
+  )
 
   return (
     <div className={s.bookCard} role="region" aria-label={barTitle}>
@@ -327,6 +463,38 @@ export function BookDistillationBar({
               <span>{drawerOpen ? tr('收起认知骨架') : tr('查看认知骨架')}</span>
             </button>
           )}
+          {canDisableResult && (
+            <button
+              type="button"
+              className={`${s.triggerBtn} ${s.cancelBtn}`}
+              disabled={disabling}
+              onClick={() => void handleDisableBook()}
+              title={tr('停用并清除本篇蒸馏结果，让教练对话与出题不再引用')}
+            >
+              {disabling ? (
+                <Loader2 size={12} className={s.spin} aria-hidden />
+              ) : (
+                <Ban size={11} strokeWidth={1.7} aria-hidden />
+              )}
+              <span>{tr('不用此结果')}</span>
+            </button>
+          )}
+          {isActive && (
+            <button
+              type="button"
+              className={`${s.triggerBtn} ${s.cancelBtn}`}
+              disabled={cancelling}
+              onClick={() => void handleCancelBook()}
+              title={tr('停止当前排队或进行中的蒸馏任务')}
+            >
+              {cancelling ? (
+                <Loader2 size={12} className={s.spin} aria-hidden />
+              ) : (
+                <X size={12} strokeWidth={1.8} aria-hidden />
+              )}
+              <span>{tr('取消')}</span>
+            </button>
+          )}
           {book.can_trigger && (
             <button
               type="button"
@@ -336,7 +504,7 @@ export function BookDistillationBar({
             >
               {triggering ? (
                 <Loader2 size={12} className={s.spin} aria-hidden />
-              ) : book.status === 'failed' ? (
+              ) : book.status === 'failed' || book.status === 'cancelled' || book.status === 'disabled' ? (
                 <RotateCw size={12} strokeWidth={1.6} aria-hidden />
               ) : (
                 <Play size={11} strokeWidth={1.7} aria-hidden />
@@ -344,12 +512,30 @@ export function BookDistillationBar({
               <span>
                 {book.status === 'failed'
                   ? tr('重试蒸馏')
-                  : book.distilled_chapters > 0
-                    ? tr('补全其余章节')
-                    : isSingleDoc
-                      ? tr('开始整篇蒸馏')
-                      : tr('开始全书蒸馏')}
+                  : book.status === 'cancelled' || book.status === 'disabled'
+                    ? tr('重新蒸馏')
+                    : book.status === 'skipped_low_value'
+                      ? tr('仍要蒸馏')
+                      : book.distilled_chapters > 0
+                        ? tr('补全其余章节')
+                        : isSingleDoc
+                          ? tr('开始整篇蒸馏')
+                          : tr('开始全书蒸馏')}
               </span>
+            </button>
+          )}
+          {(onCollapse || collapsibleByDefault) && (
+            <button
+              type="button"
+              className={s.collapseBtn}
+              onClick={() => {
+                if (onCollapse) onCollapse()
+                else setManualOpen(false)
+              }}
+              title={tr('收起面板')}
+              aria-label={tr('收起面板')}
+            >
+              <ChevronUp size={13} aria-hidden />
             </button>
           )}
         </div>
@@ -396,6 +582,7 @@ export function FolderDistillationBar({
   const query = useFolderDistillation(folderPath)
   const overview = query.data
   const [triggering, setTriggering] = useState(false)
+  const [cancelling, setCancelling] = useState(false)
   const [exporting, setExporting] = useState(false)
   const [drawerOpen, setDrawerOpen] = useState(false)
 
@@ -422,6 +609,20 @@ export function FolderDistillationBar({
       toast.error(getApiErrorMessage(err, tr('触发文件夹蒸馏失败')))
     } finally {
       setTriggering(false)
+    }
+  }
+
+  const handleCancelFolder = async () => {
+    if (cancelling || typeof cancelFolderDistillation !== 'function') return
+    setCancelling(true)
+    try {
+      const next = await cancelFolderDistillation(folderPath)
+      qc.setQueryData(['material', 'folder-distillation', folderPath], next)
+      toast.info(tr('已取消文件夹后台蒸馏'))
+    } catch (err) {
+      toast.error(getApiErrorMessage(err, tr('取消文件夹蒸馏失败')))
+    } finally {
+      setCancelling(false)
     }
   }
 
@@ -461,6 +662,17 @@ export function FolderDistillationBar({
             >
               {drawerOpen ? <ChevronUp size={12} aria-hidden /> : <ChevronDown size={12} aria-hidden />}
               <span>{drawerOpen ? tr('收起跨篇骨架') : tr('查看跨篇心智模型')}</span>
+            </button>
+          )}
+          {isActive && (
+            <button
+              type="button"
+              className={`${s.triggerBtn} ${s.cancelBtn}`}
+              disabled={cancelling}
+              onClick={() => void handleCancelFolder()}
+            >
+              {cancelling ? <Loader2 size={12} className={s.spin} aria-hidden /> : <X size={12} strokeWidth={1.8} aria-hidden />}
+              <span>{tr('取消')}</span>
             </button>
           )}
           {prog.can_trigger && (
@@ -549,6 +761,7 @@ export function ChapterDistillationBar({
   const chapter: ChapterDistillationProgress | undefined = overview?.progress?.chapters_by_id?.[String(chapterId)]
   const book: BookDistillationProgress | undefined = overview?.progress?.book
   const [triggering, setTriggering] = useState(false)
+  const [cancelling, setCancelling] = useState(false)
 
   if (!chapter) return null
 
@@ -567,6 +780,20 @@ export function ChapterDistillationBar({
       toast.error(getApiErrorMessage(err, tr('触发本章蒸馏失败，请稍后重试')))
     } finally {
       setTriggering(false)
+    }
+  }
+
+  const handleCancelChapter = async () => {
+    if (cancelling || typeof cancelMaterialDistillation !== 'function') return
+    setCancelling(true)
+    try {
+      const next = await cancelMaterialDistillation(materialId, chapterId)
+      qc.setQueryData(['material', 'distillation', materialId], next)
+      toast.info(tr('已取消本章蒸馏'))
+    } catch (err) {
+      toast.error(getApiErrorMessage(err, tr('取消本章蒸馏失败，请稍后重试')))
+    } finally {
+      setCancelling(false)
     }
   }
 
@@ -623,6 +850,17 @@ export function ChapterDistillationBar({
           </div>
           <div className={s.metaRight}>
             <span className={`${s.pctText} mx-num`}>{pct}%</span>
+            {isActive && (
+              <button
+                type="button"
+                className={`${s.triggerBtn} ${s.cancelBtn}`}
+                disabled={cancelling}
+                onClick={() => void handleCancelChapter()}
+              >
+                {cancelling ? <Loader2 size={11} className={s.spin} aria-hidden /> : <X size={11} strokeWidth={1.8} aria-hidden />}
+                <span>{tr('取消')}</span>
+              </button>
+            )}
             {chapter.can_trigger && (
               <button
                 type="button"
@@ -698,6 +936,17 @@ export function ChapterDistillationBar({
       </div>
       <span className="mx-num">{pct}%</span>
       <span>{chapter.label}</span>
+      {isActive && (
+        <button
+          type="button"
+          className={`${s.triggerBtn} ${s.cancelBtn}`}
+          disabled={cancelling}
+          onClick={() => void handleCancelChapter()}
+        >
+          {cancelling ? <Loader2 size={11} className={s.spin} aria-hidden /> : <X size={11} strokeWidth={1.8} aria-hidden />}
+          <span>{tr('取消')}</span>
+        </button>
+      )}
       {chapter.can_trigger && (
         <button
           type="button"

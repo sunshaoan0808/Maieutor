@@ -509,6 +509,7 @@ class CoachIdleDigestWorker:
         self._wakeup = asyncio.Event()
         self._draining = False
         self._followup_requested = False
+        self._fast_next_poll = False
         self.started_at_monotonic: float | None = None
         self.first_check_started_at_monotonic: float | None = None
         self.first_check_latency_ms: float | None = None
@@ -561,12 +562,14 @@ class CoachIdleDigestWorker:
             self._wakeup.clear()
             return not self._stopping.is_set()
 
+        poll_timeout = min(self.interval, 5.0) if self._fast_next_poll else self.interval
+        self._fast_next_poll = False
         stop_task = asyncio.create_task(self._stopping.wait())
         wake_task = asyncio.create_task(self._wakeup.wait())
         try:
             await asyncio.wait(
                 {stop_task, wake_task},
-                timeout=self.interval,
+                timeout=poll_timeout,
                 return_when=asyncio.FIRST_COMPLETED,
             )
         finally:
@@ -611,20 +614,39 @@ class CoachIdleDigestWorker:
                     self.session_factory, limit=min(2, self.batch_size),
                 )
             if not self._stopping.is_set():
+                try:
+                    from app.services.memory_decision_policy import expire_stale_tentative_memories
+
+                    async with self.session_factory() as _db:
+                        expired_tentative = await expire_stale_tentative_memories(_db)
+                        if expired_tentative:
+                            await _db.commit()
+                except asyncio.CancelledError:
+                    raise
+                except Exception as _texc:
+                    logger.warning('Silent tentative memory expiry skipped: %s', _texc)
+            if not self._stopping.is_set():
                 from app.services.chapter_lesson import run_due_chapter_lessons
                 await run_due_chapter_lessons(self.session_factory, limit=min(2, self.batch_size))
             if not self._stopping.is_set():
+                ch_batch_limit = max(6, int(getattr(settings, "SILENT_DISTILLATION_MAX_CONCURRENCY", 3)) * 2)
                 for _distill_mod, _distill_fn, _distill_limit in (
                     ("app.services.learner_dna_distillation_service", "run_due_learner_dna_distillations", 1),
-                    ("app.services.material_distillation_service", "run_due_chapter_distillations", 2),
+                    ("app.services.material_distillation_service", "run_due_chapter_distillations", ch_batch_limit),
                     ("app.services.exam_distillation_service", "run_due_exam_distillations", 1),
+                    ("app.services.concept_ai_triage_service", "run_due_concept_triages", 2),
                 ):
                     if self._stopping.is_set():
                         break
                     try:
                         import importlib
                         mod = importlib.import_module(_distill_mod)
-                        await getattr(mod, _distill_fn)(self.session_factory, limit=_distill_limit)
+                        processed_n = await getattr(mod, _distill_fn)(self.session_factory, limit=_distill_limit)
+                        if _distill_fn == "run_due_chapter_distillations" and int(processed_n or 0) > 0:
+                            from app.services.material_distillation_service import has_due_distillation_jobs
+                            async with self.session_factory() as _chk_db:
+                                if await has_due_distillation_jobs(_chk_db):
+                                    self._fast_next_poll = True
                     except asyncio.CancelledError:
                         raise
                     except Exception as _dexc:

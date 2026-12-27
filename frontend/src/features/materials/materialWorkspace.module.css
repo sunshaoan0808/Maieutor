@@ -285,7 +285,11 @@
 
 @media (prefers-reduced-motion: reduce) {
   .preparingRow,
-  .spin {
+  .spin,
+  .prepOrbitRing,
+  .prepFill::after,
+  .prepGhostNode,
+  .prepGhostRoot {
     animation: none;
   }
   .routeStep {
@@ -293,5 +297,248 @@
   }
   .routeStep:hover {
     transform: none;
+  }
+}
+
+.prepCard {
+  margin: 0.75rem auto 1.25rem;
+  max-width: 540px;
+  padding: 1.5rem 1.45rem 1.35rem;
+  border-radius: 16px;
+  background: color-mix(in srgb, var(--mx-surface) 84%, transparent);
+  backdrop-filter: blur(22px) saturate(140%);
+  -webkit-backdrop-filter: blur(22px) saturate(140%);
+  border: 0.5px solid var(--mx-border);
+  box-shadow:
+    inset 0 1px 0 0 rgba(255, 255, 255, 0.45),
+    0 1px 2px rgba(0, 0, 0, 0.04),
+    0 14px 32px -12px rgba(0, 0, 0, 0.12);
+  display: flex;
+  flex-direction: column;
+  gap: 1.05rem;
+}
+
+.prepHero {
+  display: flex;
+  align-items: center;
+  gap: 0.95rem;
+}
+
+.prepLogoOrb {
+  position: relative;
+  width: 56px;
+  height: 56px;
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--mx-text);
+}
+
+.prepOrbitRing {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  animation: mx-prep-orbit 2.4s linear infinite;
+}
+
+.prepLogoTile {
+  width: 40px;
+  height: 40px;
+  border-radius: 11px;
+  background: var(--mx-surface);
+  border: 0.5px solid var(--mx-border);
+  box-shadow:
+    inset 0 1px 0 0 rgba(255, 255, 255, 0.5),
+    0 4px 12px -4px rgba(0, 0, 0, 0.14);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.prepHeadText {
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+  min-width: 0;
+}
+
+.prepTitle {
+  font-size: 14.5px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  color: var(--mx-text);
+}
+
+.prepSub {
+  font-size: 12.5px;
+  color: var(--mx-text-3);
+  font-variant-numeric: tabular-nums;
+}
+
+.prepTrack {
+  position: relative;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--mx-sunken);
+  overflow: hidden;
+  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.06);
+}
+
+.prepFill {
+  position: relative;
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, var(--mx-accent, #c25e3e), color-mix(in srgb, var(--mx-accent, #c25e3e) 76%, #f0a875));
+  transition: width 650ms cubic-bezier(0.22, 1, 0.36, 1);
+  overflow: hidden;
+}
+
+.prepFill::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(255, 255, 255, 0.45) 50%,
+    transparent 100%
+  );
+  transform: translateX(-100%);
+  animation: mx-prep-shimmer 1.6s ease-in-out infinite;
+}
+
+.prepSteps {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.5rem;
+}
+
+.prepStep {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  padding: 0.42rem 0.55rem;
+  border-radius: 9px;
+  background: color-mix(in srgb, var(--mx-sunken) 70%, transparent);
+  border: 0.5px solid transparent;
+  font-size: 12px;
+  color: var(--mx-text-3);
+  transition: background-color 220ms ease, border-color 220ms ease, color 220ms ease;
+}
+
+.prepStep[data-state='active'] {
+  background: color-mix(in srgb, var(--mx-accent, #c25e3e) 8%, var(--mx-surface));
+  border-color: color-mix(in srgb, var(--mx-accent, #c25e3e) 26%, var(--mx-border));
+  color: var(--mx-text);
+  font-weight: 500;
+}
+
+.prepStep[data-state='done'] {
+  color: var(--mx-success, #237a57);
+  background: color-mix(in srgb, var(--mx-success, #237a57) 7%, var(--mx-surface));
+}
+
+.prepStepDot {
+  width: 18px;
+  height: 18px;
+  border-radius: 999px;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 10.5px;
+  font-weight: 600;
+  background: color-mix(in srgb, var(--mx-text) 7%, transparent);
+}
+
+.prepStep[data-state='active'] .prepStepDot {
+  background: var(--mx-accent, #c25e3e);
+  color: #fff;
+}
+
+.prepStep[data-state='done'] .prepStepDot {
+  background: transparent;
+  color: var(--mx-success, #237a57);
+}
+
+.prepStepLabel {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.prepGhostMap {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.65rem;
+  padding-top: 0.45rem;
+  border-top: 0.5px solid var(--mx-hairline);
+}
+
+.prepGhostRoot {
+  width: 74px;
+  height: 22px;
+  border-radius: 7px;
+  background: color-mix(in srgb, var(--mx-text) 9%, transparent);
+  animation: mx-prep-breathe 1.8s ease-in-out infinite;
+}
+
+.prepGhostStem {
+  width: 24px;
+  height: 1.5px;
+  background: var(--mx-border);
+}
+
+.prepGhostBranches {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.prepGhostNode {
+  width: 112px;
+  height: 12px;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--mx-text) 6%, transparent);
+  animation: mx-prep-breathe 1.8s ease-in-out infinite;
+}
+
+.prepGhostNode:nth-child(2) {
+  width: 144px;
+  animation-delay: 0.25s;
+}
+
+.prepGhostNode:nth-child(3) {
+  width: 96px;
+  animation-delay: 0.5s;
+}
+
+@keyframes mx-prep-orbit {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes mx-prep-shimmer {
+  to {
+    transform: translateX(100%);
+  }
+}
+
+@keyframes mx-prep-breathe {
+  0%, 100% {
+    opacity: 0.45;
+  }
+  50% {
+    opacity: 0.95;
+  }
+}
+
+@media (max-width: 540px) {
+  .prepSteps {
+    grid-template-columns: 1fr;
   }
 }

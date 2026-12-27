@@ -516,6 +516,30 @@ export async function retryRetrievalProjection(materialId: number): Promise<Retr
 }
 
 
+export interface DistillationConcurrencySettings {
+  concurrency: number | null
+  effective_concurrency: number
+  is_local_provider: boolean
+  default_cloud: number
+  default_local: number
+  min: number
+  max: number
+}
+
+export async function getDistillationSettings(): Promise<DistillationConcurrencySettings> {
+  return await apiFetch<DistillationConcurrencySettings>(`${API_BASE}/distillation`)
+}
+
+export async function updateDistillationSettings(
+  concurrency: number | null,
+): Promise<DistillationConcurrencySettings> {
+  return await apiFetch<DistillationConcurrencySettings>(`${API_BASE}/distillation`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ concurrency }),
+  })
+}
+
 export interface QuickConnectResult {
   provider_name: string
   display_name: string

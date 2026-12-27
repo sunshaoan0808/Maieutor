@@ -881,6 +881,48 @@ def _tool_router_out(row: Optional[AIToolRouterSetting]) -> ToolRouterOut:
     )
 
 
+class DistillationConcurrencyOut(BaseModel):
+    concurrency: Optional[int] = None
+    effective_concurrency: int
+    is_local_provider: bool
+    default_cloud: int
+    default_local: int
+    min: int = 1
+    max: int = 8
+
+
+class DistillationConcurrencyUpdate(BaseModel):
+    concurrency: Optional[int] = Field(default=None, ge=1, le=8)
+
+
+# Registered before `/{provider_name}` so `/distillation` & `/tool-router` are never shadowed.
+@router.get('/distillation', response_model=DistillationConcurrencyOut)
+async def get_distillation_settings(
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    from app.services.silent_ai_policy import get_distillation_concurrency_state
+
+    return await get_distillation_concurrency_state(db, int(current_user.id))
+
+
+@router.put('/distillation', response_model=DistillationConcurrencyOut)
+async def update_distillation_settings(
+    body: DistillationConcurrencyUpdate,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    from app.services.silent_ai_policy import (
+        get_distillation_concurrency_state,
+        set_user_distillation_concurrency_setting,
+    )
+
+    ensure_not_locked_demo_account(current_user, "修改后台蒸馏并发设置")
+    await set_user_distillation_concurrency_setting(db, int(current_user.id), body.concurrency)
+    await db.commit()
+    return await get_distillation_concurrency_state(db, int(current_user.id))
+
+
 # Registered before `/{provider_name}` so `PUT /tool-router` is never shadowed.
 @router.get('/tool-router', response_model=ToolRouterOut)
 async def get_tool_router(

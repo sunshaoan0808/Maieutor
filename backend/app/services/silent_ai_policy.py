@@ -26,6 +26,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.ai.request_params import is_thinking_model
 from app.ai.structured import IncompleteResponse, InvalidCandidate, structured_text_call
 from app.config import settings
+from app.models.account import SystemSetting
 from app.models.agent import AgentJob
 from app.models.ai_settings import AIProviderSetting
 from app.utils.utc import to_db_utc
@@ -214,6 +215,107 @@ async def get_effective_silent_daily_limits(
         int(settings.AGENT_KERNEL_DAILY_MODEL_CALLS_PER_USER),
         int(settings.AGENT_KERNEL_DAILY_ESTIMATED_TOKENS_PER_USER),
     )
+
+
+def _user_distill_concurrency_key(user_id: int) -> str:
+    return f"u:{int(user_id)}:distill_conc"
+
+
+async def get_user_distillation_concurrency_setting(
+    db: AsyncSession,
+    user_id: int,
+) -> int | None:
+    """Return explicit user override (1..8), or None for adaptive auto mode."""
+    row = await db.get(SystemSetting, _user_distill_concurrency_key(user_id))
+    if row is None:
+        return None
+    raw = str(row.value or "").strip().lower()
+    if not raw or raw == "auto":
+        return None
+    try:
+        val = int(raw)
+    except ValueError:
+        return None
+    if 1 <= val <= 8:
+        return val
+    return None
+
+
+async def set_user_distillation_concurrency_setting(
+    db: AsyncSession,
+    user_id: int,
+    concurrency: int | None,
+) -> int | None:
+    """Persist per-user distillation concurrency override (None = auto adaptive)."""
+    key = _user_distill_concurrency_key(user_id)
+    existing = await db.get(SystemSetting, key)
+    if concurrency is None:
+        if existing is not None:
+            await db.delete(existing)
+            await db.flush()
+        return None
+    clamped = max(1, min(8, int(concurrency)))
+    if existing is None:
+        db.add(SystemSetting(key=key, value=str(clamped), updated_by_user_id=int(user_id)))
+    else:
+        existing.value = str(clamped)
+        existing.updated_by_user_id = int(user_id)
+    await db.flush()
+    return clamped
+
+
+async def get_distillation_concurrency_state(
+    db: AsyncSession,
+    user_id: int,
+) -> dict[str, Any]:
+    """Return full settings + effective concurrency snapshot for Settings UI & worker."""
+    row = await db.scalar(
+        select(AIProviderSetting)
+        .where(
+            AIProviderSetting.user_id == int(user_id),
+            AIProviderSetting.enabled.is_(True),
+            AIProviderSetting.is_active.is_(True),
+        )
+        .order_by(AIProviderSetting.updated_at.desc(), AIProviderSetting.id.desc())
+        .limit(1)
+    )
+    is_local = bool(row is not None and is_local_ai_endpoint(row.base_url, row.provider_name))
+    default_cloud = max(1, int(getattr(settings, "SILENT_DISTILLATION_MAX_CONCURRENCY", 3)))
+    default_local = max(1, int(getattr(settings, "SILENT_LOCAL_DISTILLATION_MAX_CONCURRENCY", 1)))
+    custom = await get_user_distillation_concurrency_setting(db, user_id)
+
+    if custom is not None:
+        effective = custom
+    elif is_local:
+        effective = default_local
+    else:
+        db_url = str(getattr(settings, "DATABASE_URL", "") or "").lower()
+        effective = min(2, default_cloud) if db_url.startswith("sqlite") else default_cloud
+
+    return {
+        "concurrency": custom,
+        "effective_concurrency": effective,
+        "is_local_provider": is_local,
+        "default_cloud": default_cloud,
+        "default_local": default_local,
+        "min": 1,
+        "max": 8,
+    }
+
+
+async def get_effective_distillation_concurrency(
+    db: AsyncSession,
+    user_id: int,
+) -> int:
+    """Return safe concurrent distillation workers for this user.
+
+    Respects explicit per-user Settings override (1..8) for both cloud and high-spec
+    local/LAN inference setups. When set to Auto, cloud APIs default to
+    ``SILENT_DISTILLATION_MAX_CONCURRENCY`` (3) and local Ollama / loopback drops to
+    ``SILENT_LOCAL_DISTILLATION_MAX_CONCURRENCY`` (1).
+    """
+    state = await get_distillation_concurrency_state(db, user_id)
+    return int(state["effective_concurrency"])
 
 
 async def call_silent_structured_text(

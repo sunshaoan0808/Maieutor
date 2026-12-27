@@ -11,6 +11,7 @@ Design principles:
 """
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import logging
@@ -35,10 +36,12 @@ from app.services.agent_job_recovery_service import (
     distillation_lease_seconds,
     recover_stale_distillation_jobs,
 )
+from app.services.distillation_worthiness import assess_distillation_worthiness
 from app.services.silent_ai_policy import (
     call_silent_chat,
     classify_silent_ai_failure,
     get_active_ai_config_state,
+    get_effective_distillation_concurrency,
     get_effective_silent_daily_limits,
     is_silent_agent_in_backoff,
     resolve_silent_timeout,
@@ -1033,6 +1036,7 @@ async def queue_chapter_distillation(
     priority: int = 0,
     delay_seconds: int = 0,
     force_retry: bool = False,
+    force_worthy: bool = False,
     now: datetime | None = None,
 ) -> bool:
     """Idempotently enqueue a silent distillation job for a chapter.
@@ -1124,6 +1128,7 @@ async def queue_chapter_distillation(
             "chapter_id": int(chapter_id),
             "source_hash": source_hash_val,
             "priority": int(priority),
+            **({"force_worthy": True} if force_worthy else {}),
         }
         await db.flush()
         return True
@@ -1141,6 +1146,7 @@ async def queue_chapter_distillation(
             "chapter_id": int(chapter_id),
             "source_hash": source_hash_val,
             "priority": int(priority),
+            **({"force_worthy": True} if force_worthy else {}),
         },
         scheduled_for=scheduled_at,
         created_at=current,
@@ -1158,6 +1164,7 @@ async def queue_document_distillation(
     priority: int = 1,
     delay_seconds: int = 30,
     force_retry: bool = False,
+    force_worthy: bool = False,
     now: datetime | None = None,
 ) -> bool:
     """Idempotently enqueue whole-document distillation for single-file / zero-chapter materials."""
@@ -1227,7 +1234,12 @@ async def queue_document_distillation(
         same_key_job.lease_expires_at = None
         same_key_job.result = None
         same_key_job.attempt_count = int(same_key_job.attempt_count or 0) + 1
-        same_key_job.payload = {"material_id": int(material_id), "source_hash": source_hash_val, "priority": int(priority)}
+        same_key_job.payload = {
+            "material_id": int(material_id),
+            "source_hash": source_hash_val,
+            "priority": int(priority),
+            **({"force_worthy": True} if force_worthy else {}),
+        }
         await db.flush()
         return True
 
@@ -1239,7 +1251,12 @@ async def queue_document_distillation(
         scenario=CHAPTER_DISTILL_SCENARIO,
         status="pending",
         run_key=run_key,
-        payload={"material_id": int(material_id), "source_hash": source_hash_val, "priority": int(priority)},
+        payload={
+            "material_id": int(material_id),
+            "source_hash": source_hash_val,
+            "priority": int(priority),
+            **({"force_worthy": True} if force_worthy else {}),
+        },
         scheduled_for=scheduled_at,
         created_at=current,
     ))
@@ -1258,10 +1275,12 @@ async def queue_book_background_chapters(
     initial_delay_seconds: int = 60,
     stagger_seconds: int = 15,
     force_retry: bool = False,
+    force_worthy: bool = False,
 ) -> int:
     """Queue remaining top-level book chapters at low background priority (priority=1).
 
-    Falls back to whole-document distillation for zero-chapter materials with >= 120 chars of text.
+    Falls back to whole-document distillation for zero-chapter materials that pass the
+    worthiness gate (or explicit ``force_worthy=True``).
     """
     current = now or utc_now_db()
     excluded = {int(cid) for cid in exclude_chapter_ids}
@@ -1287,7 +1306,14 @@ async def queue_book_background_chapters(
         )
         if mat is not None and str(mat.content_status or "") != "scanned":
             doc_text = str(mat.content or "").strip()
-            if len(doc_text) >= 120:
+            worthiness = assess_distillation_worthiness(
+                mat.title,
+                doc_text,
+                scope="document",
+                file_type=getattr(mat, "file_type", None),
+                filename=getattr(mat, "file_path", None),
+            )
+            if worthiness.worthy or (force_worthy and worthiness.allow_manual_override):
                 added = await queue_document_distillation(
                     db,
                     int(user_id),
@@ -1296,6 +1322,7 @@ async def queue_book_background_chapters(
                     priority=0 if initial_delay_seconds == 0 else 1,
                     delay_seconds=max(0, int(initial_delay_seconds)),
                     force_retry=force_retry,
+                    force_worthy=force_worthy,
                     now=current,
                 )
                 return 1 if added else 0
@@ -1311,6 +1338,13 @@ async def queue_book_background_chapters(
         # Allow ready chapters OR lazy text-layer PDF chapters that have a known page range.
         has_page_range = ch.page_start is not None and ch.page_end is not None
         if len(ch_text) < 40 and not has_page_range:
+            continue
+        ch_worth = assess_distillation_worthiness(
+            ch.title,
+            ch_text if len(ch_text) >= 40 else ("占位正文内容。" * 25),
+            scope="chapter",
+        )
+        if not ch_worth.worthy:
             continue
         s_hash = content_hash(ch_text) if len(ch_text) >= 40 else ""
         added = await queue_chapter_distillation(
@@ -1419,10 +1453,16 @@ async def get_material_distillation_progress(
         cid = int(ch.id)
         drow = chapter_distill_map.get(cid)
         cjob = chapter_job_map.get(cid)
-        ch_text_len = len(str(ch.content or "").strip())
+        ch_text = str(ch.content or "").strip()
+        ch_text_len = len(ch_text)
         has_page_range = ch.page_start is not None and ch.page_end is not None
         is_scanned = ch.content_status == "scanned" and ch_text_len < 40
-        is_distillable = (not is_scanned) and (ch_text_len >= 40 or has_page_range)
+        ch_worth = assess_distillation_worthiness(
+            ch.title,
+            ch_text if ch_text_len >= 40 else ("占位正文内容。" * 25),
+            scope="chapter",
+        )
+        is_distillable = (not is_scanned) and (ch_text_len >= 40 or has_page_range) and ch_worth.worthy
 
         concepts_count = len(((drow.payload_json or {}).get("concepts") or [])) if drow is not None else 0
         job_priority = int(((cjob.payload or {}).get("priority") if cjob is not None else 1) or 0)
@@ -1466,6 +1506,21 @@ async def get_material_distillation_progress(
             ch_pct = 0
             ch_label = "蒸馏暂未完成，可重试"
             can_trigger = is_distillable
+        elif drow is not None and drow.status == "disabled":
+            ch_status = "disabled"
+            ch_pct = 0
+            ch_label = "已停用蒸馏结果"
+            can_trigger = is_distillable
+        elif cjob is not None and cjob.status == "cancelled":
+            ch_status = "cancelled"
+            ch_pct = 0
+            ch_label = "已取消蒸馏"
+            can_trigger = is_distillable
+        elif not ch_worth.worthy and (ch_text_len >= 40 or has_page_range):
+            ch_status = "skipped_low_value"
+            ch_pct = 0
+            ch_label = ch_worth.label
+            can_trigger = ch_worth.allow_manual_override
         else:
             ch_status = "idle"
             ch_pct = 0
@@ -1492,7 +1547,7 @@ async def get_material_distillation_progress(
     scanned_count = sum(1 for e in top_entries if e["status"] == "scanned")
     distillable_entries = [
         e for e in top_entries
-        if e["status"] != "scanned" and e["label"] != "正文过短，暂不蒸馏"
+        if e["status"] not in ("scanned", "skipped_low_value") and e["label"] != "正文过短，暂不蒸馏"
     ]
     distillable_total = len(distillable_entries)
     distilled_count = sum(1 for e in distillable_entries if e["status"] == "completed")
@@ -1540,6 +1595,18 @@ async def get_material_distillation_progress(
             book_label = "试卷蒸馏暂未成功"
             book_detail = "可点击重新开始后台蒸馏"
             can_trigger_book = bool((mat.content or "").strip()) if mat is not None else False
+        elif exam_row is not None and exam_row.status == "disabled":
+            book_status = "disabled"
+            book_pct = 0
+            book_label = "已停用试卷蒸馏结果"
+            book_detail = "教练对话、出题与备课不再引用此结果；需要时可随时重新蒸馏"
+            can_trigger_book = bool((mat.content or "").strip()) if mat is not None else False
+        elif exam_job is not None and exam_job.status == "cancelled":
+            book_status = "cancelled"
+            book_pct = 0
+            book_label = "已取消试卷蒸馏"
+            book_detail = "已停止后台蒸馏；需要时可随时重新开始"
+            can_trigger_book = bool((mat.content or "").strip()) if mat is not None else False
         else:
             book_status = "idle"
             book_pct = 0
@@ -1582,24 +1649,44 @@ async def get_material_distillation_progress(
                 book_label = "整篇蒸馏暂未成功"
                 book_detail = "可点击重新开始后台蒸馏"
                 can_trigger_book = True
-            elif book_row is not None:
+            elif doc_row is not None and doc_row.status == "disabled":
+                book_status = "disabled"
+                book_pct = 0
+                book_label = "已停用本篇蒸馏结果"
+                book_detail = "教练对话、出题与备课不再引用本篇蒸馏结果；需要时可随时重新蒸馏"
+                can_trigger_book = doc_text_len >= 40
+            elif doc_job is not None and doc_job.status == "cancelled":
+                book_status = "cancelled"
+                book_pct = 0
+                book_label = "已取消整篇蒸馏"
+                book_detail = "已停止后台蒸馏；需要时可随时重新开始"
+                can_trigger_book = doc_text_len >= 40
+            elif book_row is not None and book_row.status in ("auto_verified", "human_confirmed"):
                 book_status = "completed"
                 book_pct = 100
                 book_label = "全书知识蒸馏已完成"
                 book_detail = "已提炼核心认知骨架"
                 can_trigger_book = False
-            elif doc_text_len >= 120:
-                book_status = "idle"
-                book_pct = 0
-                book_label = "尚未开始整篇知识蒸馏"
-                book_detail = "点击即可在后台提炼核心概念边界、反例与可导出 Skill"
-                can_trigger_book = True
             else:
-                book_status = "idle"
-                book_pct = 0
-                book_label = "正文过短，暂不蒸馏"
-                book_detail = "当前资料正文不足 120 字"
-                can_trigger_book = False
+                doc_worth = assess_distillation_worthiness(
+                    mat.title if mat is not None else "",
+                    mat.content if mat is not None else "",
+                    scope="document",
+                    file_type=getattr(mat, "file_type", None) if mat is not None else None,
+                    filename=getattr(mat, "file_path", None) if mat is not None else None,
+                )
+                if doc_worth.worthy:
+                    book_status = "idle"
+                    book_pct = 0
+                    book_label = "尚未开始整篇知识蒸馏"
+                    book_detail = "点击即可在后台提炼核心概念边界、反例与可导出 Skill"
+                    can_trigger_book = True
+                else:
+                    book_status = "skipped_low_value"
+                    book_pct = 0
+                    book_label = doc_worth.label
+                    book_detail = doc_worth.detail
+                    can_trigger_book = doc_worth.allow_manual_override
             is_active = book_status in ("running", "queued")
         else:
             if distillable_total >= BOOK_MIN_CHAPTERS:
@@ -1692,6 +1779,7 @@ async def run_chapter_distillation(
     now: datetime | None = None,
     provider_override=None,
     force: bool = False,
+    force_worthy: bool = False,
 ) -> dict[str, Any]:
     """Run one zero-lock silent chapter distillation pass and trigger book aggregation when >= 3 chapters."""
     current = now or utc_now_db()
@@ -1745,6 +1833,10 @@ async def run_chapter_distillation(
                 text = ""
         if len(text) < 40:
             return {"status": "skipped", "reason": "too_short"}
+        if not force and not force_worthy:
+            ch_worth = assess_distillation_worthiness(chapter.title, text, scope="chapter")
+            if not ch_worth.worthy:
+                return {"status": "skipped", "reason": f"not_worthy:{ch_worth.code}"}
         s_hash = content_hash(text)
         scope_key = f"ch:{int(chapter_id)}"
         already = await db.scalar(
@@ -1754,6 +1846,7 @@ async def run_chapter_distillation(
                 MaterialDistillation.scope_key == scope_key,
                 MaterialDistillation.source_hash == s_hash,
                 MaterialDistillation.extractor_version == EXTRACTOR_VERSION,
+                MaterialDistillation.status.in_(("auto_verified", "human_confirmed")),
             )
         )
         if already is not None and not force:
@@ -2095,6 +2188,7 @@ async def run_document_distillation(
     now: datetime | None = None,
     provider_override=None,
     force: bool = False,
+    force_worthy: bool = False,
 ) -> dict[str, Any]:
     """Zero-lock silent distillation for single-file / zero-chapter materials."""
     current = now or utc_now_db()
@@ -2123,8 +2217,18 @@ async def run_document_distillation(
         if mat is None:
             return {"status": "skipped", "reason": "not_found"}
         text = str(mat.content or "").strip()
-        if len(text) < 120 or (str(mat.content_status or "") == "scanned" and len(text) < 120):
+        if len(text) < 40 or (str(mat.content_status or "") == "scanned" and len(text) < 120):
             return {"status": "skipped", "reason": "insufficient_text"}
+        if not force and not force_worthy:
+            doc_worth = assess_distillation_worthiness(
+                mat.title,
+                text,
+                scope="document",
+                file_type=getattr(mat, "file_type", None),
+                filename=getattr(mat, "file_path", None),
+            )
+            if not doc_worth.worthy:
+                return {"status": "skipped", "reason": f"not_worthy:{doc_worth.code}"}
         s_hash = content_hash(text)
         existing = await db.scalar(
             select(MaterialDistillation.id).where(
@@ -2241,8 +2345,175 @@ async def run_document_distillation(
         }
 
 
-async def run_due_chapter_distillations(sessions, *, limit: int = 2) -> int:
-    """Process due chapter, document & book distillation jobs in the idle background worker."""
+async def cancel_material_distillation(
+    db: AsyncSession,
+    user_id: int,
+    material_id: int,
+    *,
+    chapter_id: int | None = None,
+    now: datetime | None = None,
+) -> dict[str, Any]:
+    """Cancel all pending or running distillation jobs for a material (or a single chapter).
+
+    Safe against in-flight workers: ``run_due_chapter_distillations`` checks for
+    ``status == 'cancelled'`` before finalizing and discards any late-returning LLM output.
+    Cancelled jobs are never auto-retried unless the learner explicitly triggers them again.
+    """
+    uid = int(user_id)
+    mid = int(material_id)
+    target_cid = int(chapter_id) if chapter_id is not None else None
+    current = now or utc_now_db()
+
+    rows = list((await db.scalars(
+        select(AgentJob).where(
+            AgentJob.user_id == uid,
+            AgentJob.agent.in_((CHAPTER_DISTILL_AGENT, "exam_distill")),
+            AgentJob.status.in_(("pending", "running")),
+        )
+    )).all())
+
+    cancelled_ids: list[str] = []
+    for job in rows:
+        payload = job.payload or {}
+        try:
+            job_mid = int(payload.get("material_id") or 0)
+        except (TypeError, ValueError):
+            continue
+        if job_mid != mid:
+            continue
+        if target_cid is not None:
+            try:
+                job_cid = int(payload.get("chapter_id") or 0)
+            except (TypeError, ValueError):
+                job_cid = 0
+            if job.task != "distill_chapter" or job_cid != target_cid:
+                continue
+        job.status = "cancelled"
+        job.finished_at = current
+        job.lease_owner = None
+        job.lease_expires_at = None
+        job.result = {"status": "cancelled", "reason": "user_cancelled"}
+        cancelled_ids.append(str(job.id))
+
+    if cancelled_ids:
+        await db.flush()
+    return {"cancelled_count": len(cancelled_ids), "job_ids": cancelled_ids}
+
+
+async def disable_material_distillation(
+    db: AsyncSession,
+    user_id: int,
+    material_id: int,
+    *,
+    chapter_id: int | None = None,
+    now: datetime | None = None,
+) -> dict[str, Any]:
+    """Disable already-completed distillation results for a material (or chapter) & prevent auto re-distill.
+
+    1. Cancels any pending/running distillation jobs.
+    2. Marks existing ``MaterialDistillation`` rows as ``status='disabled'`` so Coach chat,
+       lesson prep, chapter quiz, note diagnosis, Anki boundaries, folder synthesis, and SKILL
+       export immediately stop referencing them.
+    3. Records a ``cancelled`` sentinel ``AgentJob`` for the material's current ``source_hash``
+       so background sweeps never auto-re-distill it unless the learner explicitly clicks
+       "重新蒸馏".
+    """
+    uid = int(user_id)
+    mid = int(material_id)
+    target_cid = int(chapter_id) if chapter_id is not None else None
+    current = now or utc_now_db()
+
+    cancel_res = await cancel_material_distillation(db, uid, mid, chapter_id=target_cid, now=current)
+
+    q = select(MaterialDistillation).where(
+        MaterialDistillation.user_id == uid,
+        MaterialDistillation.material_id == mid,
+        MaterialDistillation.status.notin_(("reverted", "disabled")),
+    )
+    if target_cid is not None:
+        q = q.where(MaterialDistillation.chapter_id == target_cid)
+
+    rows = list((await db.scalars(q)).all())
+    disabled_ids: list[int] = []
+    for row in rows:
+        row.status = "disabled"
+        row.updated_at = current
+        disabled_ids.append(int(row.id))
+
+    # Write/update sentinel cancelled job so background sweep won't auto-re-queue this hash
+    if target_cid is None:
+        mat = await db.scalar(select(Material).where(Material.id == mid, Material.user_id == uid))
+        if mat is not None and (mat.content or "").strip():
+            s_hash = content_hash(mat.content)
+            run_key = f"docdistill:{uid}:{mid}:{s_hash[:16]}:{EXTRACTOR_VERSION}"
+            existing_sentinel = await db.scalar(
+                select(AgentJob).where(AgentJob.user_id == uid, AgentJob.run_key == run_key).limit(1)
+            )
+            if existing_sentinel is not None:
+                existing_sentinel.status = "cancelled"
+                existing_sentinel.finished_at = current
+                existing_sentinel.lease_owner = None
+                existing_sentinel.lease_expires_at = None
+                existing_sentinel.result = {"status": "disabled", "reason": "user_disabled"}
+            else:
+                db.add(AgentJob(
+                    id=uuid4().hex,
+                    user_id=uid,
+                    agent=CHAPTER_DISTILL_AGENT,
+                    task="distill_document",
+                    scenario=CHAPTER_DISTILL_SCENARIO,
+                    status="cancelled",
+                    run_key=run_key,
+                    payload={"material_id": mid, "source_hash": s_hash, "priority": 1},
+                    scheduled_for=current,
+                    finished_at=current,
+                    created_at=current,
+                    result={"status": "disabled", "reason": "user_disabled"},
+                ))
+
+    await db.flush()
+    return {
+        "cancelled_count": int(cancel_res.get("cancelled_count") or 0),
+        "disabled_count": len(disabled_ids),
+        "disabled_ids": disabled_ids,
+    }
+
+
+async def has_due_distillation_jobs(
+    db: AsyncSession,
+    *,
+    now: datetime | None = None,
+) -> bool:
+    """Return True if at least one due pending chapter/doc/book/folder distillation job exists."""
+    current = now or utc_now_db()
+    row_id = await db.scalar(
+        select(AgentJob.id)
+        .where(
+            AgentJob.agent == CHAPTER_DISTILL_AGENT,
+            AgentJob.task.in_(("distill_chapter", "distill_book", "distill_document", "distill_folder")),
+            AgentJob.status == "pending",
+            AgentJob.scheduled_for <= current,
+        )
+        .limit(1)
+    )
+    return row_id is not None
+
+
+async def run_due_chapter_distillations(
+    sessions,
+    *,
+    limit: int = 2,
+    max_concurrency: int | None = None,
+) -> int:
+    """Process due chapter, document, book & folder distillation jobs with adaptive concurrency.
+
+    - Cloud APIs run multiple chapters/documents concurrently (default 3 per user) for 3x-5x
+      faster batch & full-book distillation.
+    - Local Ollama / loopback providers automatically drop to 1 (serial) to prevent VRAM OOM
+      and timeout cascades.
+    - Respects user cancellations race-safely: if a job was cancelled mid-flight, late LLM
+      output is discarded and never overwrites ``status='cancelled'``.
+    """
     target_limit = max(1, int(limit))
     scan_limit = max(target_limit * 20, 40)
     now = utc_now_db()
@@ -2260,62 +2531,165 @@ async def run_due_chapter_distillations(sessions, *, limit: int = 2) -> int:
             .order_by(AgentJob.scheduled_for.asc(), AgentJob.created_at.asc())
             .limit(scan_limit)
         )).all())
+        if not due_jobs:
+            return 0
+        distinct_uids = sorted({int(j.user_id) for j in due_jobs})
+        user_conc_map: dict[int, int] = {}
+        for uid in distinct_uids:
+            if max_concurrency is not None:
+                user_conc_map[uid] = max(1, int(max_concurrency))
+            else:
+                conc = await get_effective_distillation_concurrency(db, uid)
+                if conc > 1:
+                    cfg_fp, cfg_updated = await get_active_ai_config_state(db, uid)
+                    if await is_silent_agent_in_backoff(
+                        db,
+                        uid,
+                        agent=CHAPTER_DISTILL_AGENT,
+                        now=now,
+                        config_fingerprint=cfg_fp,
+                        config_updated_at=cfg_updated,
+                    ):
+                        conc = 1
+                user_conc_map[uid] = conc
+
+    global_cap = max(
+        1,
+        int(max_concurrency)
+        if max_concurrency is not None
+        else max(int(getattr(settings, "SILENT_DISTILLATION_MAX_CONCURRENCY", 3)) * 2, 2),
+    )
+
     effective_processed = 0
     deferred_users: set[int] = set()
-    for job in due_jobs:
-        if effective_processed >= target_limit:
-            break
-        uid = int(job.user_id)
-        if uid in deferred_users:
-            continue
-        payload = job.payload or {}
-        async with sessions.begin() as db:
-            locked = await db.get(AgentJob, job.id, with_for_update=True)
-            if locked is None or locked.status != "pending":
-                continue
-            claim_now = utc_now_db()
-            locked.status = "running"
-            locked.started_at = claim_now
-            locked.lease_expires_at = claim_now + timedelta(seconds=distillation_lease_seconds())
-            locked.attempt_count = int(locked.attempt_count or 0) + 1
-        if job.task == "distill_book":
+    attempted_job_ids: set[str] = set()
+
+    async def _execute_claimed(job_id: str, uid: int, task: str, payload: dict[str, Any]) -> tuple[int, str, str, bool]:
+        if task == "distill_book":
             outcome = await run_book_distillation(sessions, uid, int(payload.get("material_id") or 0), now=now)
-        elif job.task == "distill_document":
-            outcome = await run_document_distillation(sessions, uid, int(payload.get("material_id") or 0), now=now)
-        elif job.task == "distill_folder":
+        elif task == "distill_document":
+            doc_kw = {"force_worthy": True} if payload.get("force_worthy") else {}
+            outcome = await run_document_distillation(
+                sessions,
+                uid,
+                int(payload.get("material_id") or 0),
+                now=now,
+                **doc_kw,
+            )
+        elif task == "distill_folder":
             from app.services.folder_distillation_service import run_folder_distillation
             outcome = await run_folder_distillation(sessions, uid, str(payload.get("folder_path") or ""), now=now)
         else:
+            ch_kw = {"force_worthy": True} if payload.get("force_worthy") else {}
             outcome = await run_chapter_distillation(
                 sessions,
                 uid,
                 int(payload.get("material_id") or 0),
                 int(payload.get("chapter_id") or 0),
                 now=now,
+                **ch_kw,
             )
-        status = outcome.get("status")
+
+        status = str(outcome.get("status") or "")
         reason = str(outcome.get("reason") or "")
+        err_code = str(outcome.get("error") or "")
         is_transient_skip = status == "skipped" and reason in TRANSIENT_SKIP_REASONS
+        was_cancelled = False
+
         async with sessions.begin() as db:
-            locked = await db.get(AgentJob, job.id, with_for_update=True)
+            locked = await db.get(AgentJob, job_id, with_for_update=True)
             if locked is not None:
-                locked.lease_owner = None
-                locked.lease_expires_at = None
-                if is_transient_skip:
-                    defer_minutes = 60 if reason == "budget_exhausted" else 15
-                    locked.status = "pending"
-                    locked.started_at = None
-                    locked.finished_at = None
-                    locked.scheduled_for = utc_now_db() + timedelta(minutes=defer_minutes)
-                    locked.result = outcome
+                if locked.status == "cancelled":
+                    was_cancelled = True
+                    # Discard any distillation row newly persisted while cancellation raced mid-flight
+                    created_did = outcome.get("distillation_id")
+                    if created_did:
+                        drow = await db.get(MaterialDistillation, int(created_did))
+                        if drow is not None and int(drow.user_id) == uid:
+                            await db.delete(drow)
                 else:
-                    locked.status = "completed" if status in ("completed", "skipped") else "failed"
-                    locked.finished_at = utc_now_db()
-                    locked.result = outcome
-        if is_transient_skip:
-            deferred_users.add(uid)
+                    locked.lease_owner = None
+                    locked.lease_expires_at = None
+                    if is_transient_skip:
+                        defer_minutes = 60 if reason == "budget_exhausted" else 15
+                        locked.status = "pending"
+                        locked.started_at = None
+                        locked.finished_at = None
+                        locked.scheduled_for = utc_now_db() + timedelta(minutes=defer_minutes)
+                        locked.result = outcome
+                    else:
+                        locked.status = "completed" if status in ("completed", "skipped") else "failed"
+                        locked.finished_at = utc_now_db()
+                        locked.result = outcome
+        should_defer = is_transient_skip or ("RateLimit" in err_code)
+        if was_cancelled:
+            return (uid, "cancelled", "user_cancelled", False)
+        return (uid, status, reason, should_defer)
+
+    # Wave scheduler: runs parallel jobs per user up to user_conc_map[uid], keeping
+    # book/folder synthesis serialized and stopping cleanly when target_limit is reached.
+    while effective_processed < target_limit:
+        rem = target_limit - effective_processed
+        wave_cap = min(rem, global_cap)
+        candidates: list[AgentJob] = []
+        per_user_in_wave: dict[int, int] = {}
+        users_with_synth: set[int] = set()
+
+        for job in due_jobs:
+            if len(candidates) >= wave_cap:
+                break
+            jid = str(job.id)
+            if jid in attempted_job_ids:
+                continue
+            uid = int(job.user_id)
+            if uid in deferred_users or uid in users_with_synth:
+                continue
+            is_synth = job.task in ("distill_book", "distill_folder")
+            if is_synth:
+                if per_user_in_wave.get(uid, 0) > 0:
+                    continue
+                users_with_synth.add(uid)
+            else:
+                if per_user_in_wave.get(uid, 0) >= user_conc_map.get(uid, 1):
+                    continue
+            candidates.append(job)
+            per_user_in_wave[uid] = per_user_in_wave.get(uid, 0) + 1
+            attempted_job_ids.add(jid)
+
+        if not candidates:
+            break
+
+        # Claim entire wave in one short transaction before releasing DB connections for LLM I/O
+        claimed: list[tuple[str, int, str, dict[str, Any]]] = []
+        async with sessions.begin() as db:
+            claim_now = utc_now_db()
+            lease_ttl = timedelta(seconds=distillation_lease_seconds())
+            for job in candidates:
+                locked = await db.get(AgentJob, job.id, with_for_update=True)
+                if locked is None or locked.status != "pending":
+                    continue
+                locked.status = "running"
+                locked.started_at = claim_now
+                locked.lease_expires_at = claim_now + lease_ttl
+                locked.attempt_count = int(locked.attempt_count or 0) + 1
+                claimed.append((str(locked.id), int(locked.user_id), str(locked.task), dict(locked.payload or {})))
+
+        if not claimed:
             continue
-        if status == "skipped" and reason == "not_found":
-            continue
-        effective_processed += 1
+
+        if len(claimed) == 1:
+            results = [await _execute_claimed(*claimed[0])]
+        else:
+            results = list(await asyncio.gather(*(_execute_claimed(*c) for c in claimed)))
+
+        for uid, status, reason, should_defer in results:
+            if should_defer:
+                deferred_users.add(uid)
+                continue
+            if status == "skipped" and reason == "not_found":
+                continue
+            if status == "cancelled":
+                continue
+            effective_processed += 1
+
     return effective_processed

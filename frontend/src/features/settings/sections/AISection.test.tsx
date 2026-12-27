@@ -27,6 +27,7 @@ const api = vi.hoisted(() => ({
   probeProviderModels: vi.fn(),
   probeProviderConnection: vi.fn(),
   createProvider: vi.fn(),
+  deleteProvider: vi.fn(),
   getModelLimits: vi.fn(),
   updateModelLimits: vi.fn(),
 }))
@@ -284,10 +285,21 @@ it('lets a first connection use a manual ID without a catalog or a separate acti
   }))
 })
 
-it('requires the new service key before querying a different origin and keeps advanced values off the main screen', async () => {
+it('requires the new service key before querying a different origin and removes redundant connection-management card while keeping direct enable toggle', async () => {
   const current = { ...provider(), api_key_masked: '••••1234', max_context_tokens: 32000 }
+  api.updateProvider.mockResolvedValue({ ...current, enabled: false })
   await render(current)
+  expect(host.textContent).not.toContain('连接管理')
   expect(host.textContent).not.toContain('允许使用此连接（所有模型）')
+  const enableToggle = host.querySelector<HTMLButtonElement>('[role="switch"][aria-label="启用此供应商"]')!
+  expect(enableToggle).toBeTruthy()
+  expect(enableToggle.getAttribute('aria-checked')).toBe('true')
+  await act(async () => {
+    enableToggle.click()
+    await Promise.resolve()
+    await Promise.resolve()
+  })
+  expect(api.updateProvider).toHaveBeenCalledWith('deepseek', { enabled: false })
   await setInput('ai-base-url', 'https://alternate.example/v1')
   await clickButton('获取模型')
   await clickButton('测试并保存')
@@ -297,7 +309,9 @@ it('requires the new service key before querying a different origin and keeps ad
   expect(host.querySelector('#model-context-limit')).toBeNull()
   expect(host.textContent).not.toContain('模型独立限制')
   expect(host.textContent).not.toContain('输入价格（美元')
-  expect(host.textContent).toContain('允许使用此连接（所有模型）')
+  expect(host.textContent).not.toContain('连接管理')
+  expect(host.textContent).not.toContain('清除 Key')
+  expect(host.querySelector('#ai-advanced')).toBeTruthy()
 })
 
 
@@ -1131,4 +1145,60 @@ it('allows renaming display_name on an existing provider while keeping provider_
     expect.objectContaining({ display_name: '我的主力中转站' }),
   )
   expect(onSaved).toHaveBeenCalledWith(updated)
+})
+
+it('hides redundant default context/output description rows in CoachPrivacyGroup and supports one-click clear', async () => {
+  const existing: AIProvider = {
+    ...provider(),
+    provider_name: 'custom-clear',
+    display_name: '待清空连接',
+    api_key_masked: 'sk-***9999',
+    base_url: 'https://clear.example.com/v1',
+    model: 'gpt-5',
+    available_models: ['gpt-5'],
+    is_active: true,
+    enabled: true,
+  }
+  api.deleteProvider.mockResolvedValue({ ok: true })
+  await render(existing)
+
+  // Redundant read-only coach default limit descriptions are removed.
+  expect(host.textContent).not.toContain('上下文默认上限')
+  expect(host.textContent).not.toContain('输出默认上限')
+
+  // Clicking 一键清空 on a saved connection opens confirmation and deletes/clears it.
+  await clickButton('一键清空')
+  const confirmBtn = Array.from(document.body.querySelectorAll('button')).find(
+    b => b.textContent?.trim() === '一键清空' && !host.contains(b),
+  )!
+  expect(confirmBtn).toBeTruthy()
+  await act(async () => {
+    confirmBtn.click()
+    await Promise.resolve()
+    await Promise.resolve()
+  })
+  expect(api.deleteProvider).toHaveBeenCalledWith('custom-clear')
+})
+
+it('immediately clears unsaved form fields when clicking one-click clear on a new connection', async () => {
+  await act(async () => root.render(
+    <TooltipProvider>
+      <ModelConnection
+        provider={undefined}
+        primary={undefined}
+        locked={false}
+        onLock={vi.fn()}
+        onDeleted={vi.fn()}
+        onSaved={vi.fn()}
+      />
+    </TooltipProvider>,
+  ))
+  await setInput('ai-base-url', 'https://temp.example.com/v1')
+  await setInput('ai-api-key', 'sk-temp-key')
+  expect(host.querySelector<HTMLInputElement>('#ai-base-url')?.value).toBe('https://temp.example.com/v1')
+  expect(host.querySelector<HTMLInputElement>('#ai-api-key')?.value).toBe('sk-temp-key')
+
+  await clickButton('一键清空')
+  expect(host.querySelector<HTMLInputElement>('#ai-base-url')?.value).toBe('')
+  expect(host.querySelector<HTMLInputElement>('#ai-api-key')?.value).toBe('')
 })

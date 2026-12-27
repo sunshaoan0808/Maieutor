@@ -33,7 +33,7 @@ import { QUESTION_TYPES } from '../wrong/wrongModel'
 import { getNote } from '../../services/noteApi'
 import { adoptServerNote } from '../../sync/adoptServerNote'
 import { syncEngine } from '../../sync/SyncEngine'
-import { Button, Notice, Segmented, Skeleton, toast } from '../../ui'
+import { BrandMark, Button, Notice, Segmented, toast } from '../../ui'
 import { RichVisualBlock } from '../../ui/RichVisualBlock'
 import {
   BookDistillationBar,
@@ -88,6 +88,110 @@ function ChapterHighlights({ chapters }: { chapters: MaterialChapter[] }) {
       })}
       <small>{tr('AI 整理，请以原文为准。')}</small>
     </details>
+  )
+}
+
+function WorkspacePreparingCard({ mode }: { mode: 'loading' | 'preparing' }) {
+  const [elapsed, setElapsed] = useState(0)
+  useEffect(() => {
+    setElapsed(0)
+    const id = window.setInterval(() => {
+      setElapsed(v => v + 1)
+    }, 1000)
+    return () => window.clearInterval(id)
+  }, [mode])
+
+  const activeStep = mode === 'loading' ? 0 : elapsed < 3 ? 0 : elapsed < 8 ? 1 : 2
+  const progressPct =
+    mode === 'loading'
+      ? Math.min(48, 22 + elapsed * 8)
+      : Math.min(93, Math.round(18 + 75 * (1 - Math.exp(-elapsed / 9))))
+
+  const steps = [
+    { label: tr('梳理文档结构'), hint: tr('读取标题与核心段落') },
+    { label: tr('提炼知识脉络'), hint: tr('识别重点与前后逻辑') },
+    { label: tr('绘制导图与导读'), hint: tr('生成思维导图与学习顺序') },
+  ]
+
+  return (
+    <div className={s.prepCard} role="status" aria-live="polite" aria-label={tr('正在提取章节…')}>
+      <div className={s.prepHero}>
+        <div className={s.prepLogoOrb} aria-hidden>
+          <svg className={s.prepOrbitRing} viewBox="0 0 76 76" fill="none">
+            <circle cx="38" cy="38" r="34" stroke="currentColor" strokeOpacity="0.1" strokeWidth="2" />
+            <path
+              d="M38 4 A34 34 0 0 1 72 38"
+              stroke="url(#mx-prep-grad)"
+              strokeWidth="2.5"
+              strokeLinecap="round"
+            />
+            <path
+              d="M38 72 A34 34 0 0 1 4 38"
+              stroke="url(#mx-prep-grad-2)"
+              strokeWidth="2"
+              strokeLinecap="round"
+              strokeOpacity="0.55"
+            />
+            <defs>
+              <linearGradient id="mx-prep-grad" x1="38" y1="4" x2="72" y2="38" gradientUnits="userSpaceOnUse">
+                <stop stopColor="var(--mx-accent, #c25e3e)" />
+                <stop offset="1" stopColor="var(--mx-accent, #c25e3e)" stopOpacity="0.15" />
+              </linearGradient>
+              <linearGradient id="mx-prep-grad-2" x1="38" y1="72" x2="4" y2="38" gradientUnits="userSpaceOnUse">
+                <stop stopColor="var(--mx-accent, #c25e3e)" />
+                <stop offset="1" stopColor="var(--mx-accent, #c25e3e)" stopOpacity="0" />
+              </linearGradient>
+            </defs>
+          </svg>
+          <div className={s.prepLogoTile}>
+            <BrandMark size={26} live spark sparkTone="live" />
+          </div>
+        </div>
+        <div className={s.prepHeadText}>
+          <strong className={s.prepTitle}>
+            {mode === 'loading' ? tr('正在载入导图与导读…') : tr('正在提取章节与构建导图…')}
+          </strong>
+          <span className={s.prepSub}>
+            {steps[activeStep].hint}
+            {elapsed > 0 ? ` · ${trf('已用 {0}s', [elapsed])}` : ''}
+          </span>
+        </div>
+      </div>
+
+      <div
+        className={s.prepTrack}
+        role="progressbar"
+        aria-valuemin={0}
+        aria-valuemax={100}
+        aria-valuenow={progressPct}
+      >
+        <div className={s.prepFill} style={{ width: `${progressPct}%` }} />
+      </div>
+
+      <div className={s.prepSteps}>
+        {steps.map((step, idx) => {
+          const state = idx < activeStep ? 'done' : idx === activeStep ? 'active' : 'pending'
+          return (
+            <div key={step.label} className={s.prepStep} data-state={state}>
+              <span className={s.prepStepDot} aria-hidden>
+                {state === 'done' ? <CheckCircle2 size={13} strokeWidth={2} /> : idx + 1}
+              </span>
+              <span className={s.prepStepLabel}>{step.label}</span>
+            </div>
+          )
+        })}
+      </div>
+
+      <div className={s.prepGhostMap} aria-hidden>
+        <span className={s.prepGhostRoot} />
+        <span className={s.prepGhostStem} />
+        <div className={s.prepGhostBranches}>
+          <span className={s.prepGhostNode} />
+          <span className={s.prepGhostNode} />
+          <span className={s.prepGhostNode} />
+        </div>
+      </div>
+    </div>
   )
 }
 
@@ -264,8 +368,7 @@ export function MaterialWorkspacePanel({
   if (workspaceQuery.isLoading) {
     return (
       <div className={s.wrap}>
-        <Skeleton height={24} width="40%" />
-        <Skeleton height={220} radius={10} />
+        <WorkspacePreparingCard mode="loading" />
       </div>
     )
   }
@@ -361,7 +464,7 @@ export function MaterialWorkspacePanel({
         </Notice>
       )}
 
-      <BookDistillationBar materialId={materialId} data={distillationQuery.data} />
+      <BookDistillationBar materialId={materialId} data={distillationQuery.data} collapsibleByDefault />
 
       <section className={s.section} aria-label={tr('全书知识导图')}>
         {showMap ? (
@@ -370,7 +473,7 @@ export function MaterialWorkspacePanel({
             <pre>{activeMindmapSource}</pre>
           </RichVisualBlock>
         ) : preparing ? (
-          <p role="status">{tr('正在提取章节…')}</p>
+          <WorkspacePreparingCard mode="preparing" />
         ) : (
           <Notice tone="warning" title={tr('暂无可用的导图分支')}>
             <p>{tr('请检查资料正文或重新提取章节。')}</p>

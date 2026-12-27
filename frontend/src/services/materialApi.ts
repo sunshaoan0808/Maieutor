@@ -152,6 +152,10 @@ export function materialFileUrl(materialId: number): string {
   return `/api/materials/${materialId}/file`
 }
 
+export function materialPreviewPdfUrl(materialId: number): string {
+  return `/api/materials/${materialId}/preview-pdf`
+}
+
 export function materialAssetUrl(materialId: number, rawSrc: string): string {
   const trimmed = (rawSrc || '').trim()
   if (!trimmed) return ''
@@ -582,7 +586,7 @@ export interface ChapterDistillationProgress {
   chapter_id: number
   title: string
   parent_id: number | null
-  status: 'completed' | 'needs_review' | 'running' | 'queued_priority' | 'queued' | 'failed' | 'scanned' | 'idle'
+  status: 'completed' | 'needs_review' | 'running' | 'queued_priority' | 'queued' | 'failed' | 'scanned' | 'skipped_low_value' | 'cancelled' | 'disabled' | 'idle'
   percent: number
   concepts_count: number
   label: string
@@ -592,7 +596,7 @@ export interface ChapterDistillationProgress {
 }
 
 export interface BookDistillationProgress {
-  status: 'completed' | 'running' | 'queued' | 'partial' | 'failed' | 'scanned_only' | 'idle'
+  status: 'completed' | 'running' | 'queued' | 'partial' | 'failed' | 'scanned_only' | 'skipped_low_value' | 'cancelled' | 'disabled' | 'idle'
   percent: number
   distilled_chapters: number
   total_chapters: number
@@ -681,6 +685,32 @@ export async function triggerMaterialDistillation(
   )
 }
 
+export async function cancelMaterialDistillation(
+  materialId: number,
+  chapterId?: number,
+): Promise<MaterialDistillationOverview & { cancelled_count: number }> {
+  return apiFetch<MaterialDistillationOverview & { cancelled_count: number }>(
+    `/api/materials/${materialId}/distillation/cancel`,
+    {
+      method: 'POST',
+      body: JSON.stringify(chapterId != null ? { chapter_id: chapterId } : {}),
+    },
+  )
+}
+
+export async function disableMaterialDistillation(
+  materialId: number,
+  chapterId?: number,
+): Promise<MaterialDistillationOverview & { cancelled_count: number; disabled_count: number }> {
+  return apiFetch<MaterialDistillationOverview & { cancelled_count: number; disabled_count: number }>(
+    `/api/materials/${materialId}/distillation/disable`,
+    {
+      method: 'POST',
+      body: JSON.stringify(chapterId != null ? { chapter_id: chapterId } : {}),
+    },
+  )
+}
+
 export async function exportMaterialDistillationSkill(
   materialId: number,
   fallbackFilename?: string,
@@ -704,6 +734,18 @@ export async function triggerFolderDistillation(
 ): Promise<FolderDistillationOverview & { queued_count: number }> {
   return apiFetch<FolderDistillationOverview & { queued_count: number }>(
     '/api/materials/folders/distillation/trigger',
+    {
+      method: 'POST',
+      body: JSON.stringify({ folder_path: folderPath }),
+    },
+  )
+}
+
+export async function cancelFolderDistillation(
+  folderPath: string,
+): Promise<FolderDistillationOverview & { cancelled_count: number }> {
+  return apiFetch<FolderDistillationOverview & { cancelled_count: number }>(
+    '/api/materials/folders/distillation/cancel',
     {
       method: 'POST',
       body: JSON.stringify({ folder_path: folderPath }),
@@ -761,5 +803,58 @@ export async function remapMaterialSortPreferences(
       old_path: oldPath,
       new_path: newPath,
     }),
+  })
+}
+
+export interface AutoFileMovedItem {
+  material_id: number
+  leaf_title: string
+  file_type: string
+  old_title: string
+  new_title: string
+  target_folder: string
+  old_role: string
+  new_role: string
+  confidence: number
+  reason: string
+  reverted?: boolean
+}
+
+export interface AutoFileBatchResponse {
+  batch_id: string | null
+  status: 'applied' | 'skipped' | 'disabled' | 'no_changes' | 'reverted'
+  moved: AutoFileMovedItem[]
+  skipped_count: number
+  created_at?: string | null
+}
+
+export interface AutoFileUndoResponse {
+  ok: boolean
+  batch_id: string
+  status: string
+  restored_ids: number[]
+  skipped_ids: number[]
+}
+
+export async function autoFileMaterials(
+  materialIds: number[],
+  options?: { force?: boolean },
+): Promise<AutoFileBatchResponse> {
+  return apiFetch<AutoFileBatchResponse>('/api/materials/auto-file', {
+    method: 'POST',
+    body: JSON.stringify({
+      material_ids: materialIds,
+      force: Boolean(options?.force),
+    }),
+  })
+}
+
+export async function undoAutoFileMaterials(
+  batchId: string,
+  materialId?: number,
+): Promise<AutoFileUndoResponse> {
+  return apiFetch<AutoFileUndoResponse>(`/api/materials/auto-file/${encodeURIComponent(batchId)}/undo`, {
+    method: 'POST',
+    body: JSON.stringify(materialId != null ? { material_id: materialId } : {}),
   })
 }

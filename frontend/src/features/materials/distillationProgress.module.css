@@ -368,6 +368,84 @@
   background: color-mix(in srgb, var(--mx-success) 8%, var(--mx-surface));
 }
 
+.cancelBtn:hover:not(:disabled) {
+  color: var(--mx-danger, #d9483b);
+  border-color: color-mix(in srgb, var(--mx-danger, #d9483b) 35%, transparent);
+  background: color-mix(in srgb, var(--mx-danger, #d9483b) 8%, var(--mx-surface));
+}
+
+.togglePill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.34rem;
+  height: 2.125rem;
+  padding: 0 0.72rem;
+  border-radius: 999px;
+  border: 0.5px solid var(--mx-border);
+  background: color-mix(in srgb, var(--mx-surface) 88%, transparent);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  box-shadow: inset 0 1px 0 0 rgba(255, 255, 255, 0.35);
+  color: var(--mx-text-2);
+  font-size: 12.5px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 160ms ease, border-color 160ms ease, color 160ms ease, transform 120ms ease;
+}
+
+.togglePill:hover {
+  background: var(--mx-surface);
+  color: var(--mx-text);
+  border-color: color-mix(in srgb, var(--mx-text) 22%, var(--mx-border));
+}
+
+.togglePill:active {
+  transform: scale(0.97);
+}
+
+.togglePill[data-tone='done'] {
+  color: var(--mx-success, #237a57);
+  border-color: color-mix(in srgb, var(--mx-success, #237a57) 28%, var(--mx-border));
+  background: color-mix(in srgb, var(--mx-success, #237a57) 7%, var(--mx-surface));
+}
+
+.togglePill[data-tone='active'] {
+  color: var(--mx-accent);
+  border-color: color-mix(in srgb, var(--mx-accent) 32%, var(--mx-border));
+  background: color-mix(in srgb, var(--mx-accent) 8%, var(--mx-surface));
+}
+
+.togglePill[data-expanded='true'] {
+  background: var(--mx-surface);
+  border-color: color-mix(in srgb, var(--mx-accent) 36%, var(--mx-border));
+}
+
+.collapsedRow {
+  display: flex;
+  align-items: center;
+  margin-bottom: 0.5rem;
+}
+
+.collapseBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 1.5rem;
+  height: 1.5rem;
+  border-radius: 6px;
+  border: 0.5px solid transparent;
+  background: transparent;
+  color: var(--mx-text-3);
+  cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease;
+}
+
+.collapseBtn:hover {
+  background: var(--mx-sunken);
+  color: var(--mx-text);
+}
+
 @keyframes mx-distill-spin {
   to {
     transform: rotate(360deg);
