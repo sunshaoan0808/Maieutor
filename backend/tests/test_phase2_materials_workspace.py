@@ -174,6 +174,13 @@ def test_scanned_pdf_detection_and_long_chapter_subsplit(tmp_path):
     assert sections[0]["title"].startswith("3.1")
     assert sections[2]["title"].startswith("3.3")
 
+    journal_md = (
+        "3.1. Feature definition\n" + ("definition detail " * 200) + "\n\n"
+        "3.2. Diagonalization condition\n" + ("diagonalization detail " * 200)
+    )
+    dot_sections = split_long_chapter_sections(journal_md, threshold=2000)
+    assert [s["title"].split()[0] for s in dot_sections] == ["3.1.", "3.2."]
+
 
 @pytest.mark.asyncio
 async def test_workspace_auto_prepare_dynamic_order_focus_and_mindmap_merge(tmp_path):
