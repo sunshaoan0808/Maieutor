@@ -112,13 +112,46 @@ def _goal_item(
     }
 
 
+def _task_chapter_id(t: Task) -> Optional[int]:
+    if t.chapter_id:
+        return t.chapter_id
+    source_ref = t.source_ref if isinstance(t.source_ref, dict) else {}
+    chapter_id = source_ref.get("chapter_id")
+    if chapter_id in (None, ""):
+        return None
+    try:
+        return int(chapter_id)
+    except (TypeError, ValueError):
+        return None
+
+
+def _normalize_task_title(value: Optional[str]) -> str:
+    return "".join(str(value or "").split()).casefold()
+
+
+async def _load_chapter_title_map(
+    db: AsyncSession,
+    user_id: int,
+    chapter_ids: set[Optional[int]],
+) -> dict[int, str]:
+    ids = {int(cid) for cid in chapter_ids if cid}
+    if not ids:
+        return {}
+    ch_result = await db.execute(
+        select(Chapter.id, Chapter.title)
+        .join(Material, Chapter.material_id == Material.id)
+        .where(Chapter.id.in_(ids), Material.user_id == user_id)
+    )
+    return {int(cid): title for cid, title in ch_result.all()}
+
+
 def _task_item(t: Task, chapter_title: Optional[str] = None, *, pilot_gate: bool = False) -> dict:
     return {
         "pilot_gate": bool(pilot_gate or (t.roadmap_node_key or "").startswith(PILOT_NODE_PREFIX)),
         "id": t.id,
         "goal_id": t.goal_id,
         "parent_task_id": t.parent_task_id,
-        "chapter_id": t.chapter_id,
+        "chapter_id": _task_chapter_id(t),
         "chapter_title": chapter_title,
         "title": t.title,
         "description": t.description,
@@ -262,8 +295,10 @@ async def get_task(task_id: int, db: AsyncSession = Depends(get_db),
     from app.services.output_submission import output_policy
     task, goal = await owned_task(db, int(current_user.id), task_id)
     pilot_ids = await pilot_goal_ids(db, int(current_user.id), [int(task.goal_id)])
+    chapter_id = _task_chapter_id(task)
+    chapter_map = await _load_chapter_title_map(db, int(current_user.id), {chapter_id})
     return {
-        **_task_item(task, pilot_gate=int(task.goal_id) in pilot_ids),
+        **_task_item(task, chapter_map.get(chapter_id), pilot_gate=int(task.goal_id) in pilot_ids),
         "output_policy": await output_policy(db, task, goal),
     }
 
@@ -364,7 +399,9 @@ async def update_task(
         # Flush first: async refresh must not discard those pending mutations.
         await flush_sync_mutation(db)
         await db.refresh(task)
-        item = _task_item(task, pilot_gate=pilot_gate)
+        chapter_id = _task_chapter_id(task)
+        chapter_map = await _load_chapter_title_map(db, int(current_user.id), {chapter_id})
+        item = _task_item(task, chapter_map.get(chapter_id), pilot_gate=pilot_gate)
         item["day_progress"] = {
             "done": completion.day_done, "total": completion.day_total,
             "all_done_now": completion.day_all_done_now,
@@ -385,7 +422,9 @@ async def update_task(
             goal_id=int(task.goal_id), task_id=int(task.id),
             dedupe_key=f"task.updated:{task.id}:{utc_now_db().strftime('%Y%m%d%H%M%S')}",
         )
-        item = _task_item(task, pilot_gate=pilot_gate)
+        chapter_id = _task_chapter_id(task)
+        chapter_map = await _load_chapter_title_map(db, int(current_user.id), {chapter_id})
+        item = _task_item(task, chapter_map.get(chapter_id), pilot_gate=pilot_gate)
     await complete_idempotent_operation(db, operation, item)
     return item
 
@@ -614,7 +653,7 @@ async def list_daily_tasks(
     )
 
     # Batch load owner-scoped chapters with material IDs (no N+1).
-    chapter_ids = {task.chapter_id for task, _ in tasks_and_materials if task.chapter_id}
+    chapter_ids = {_task_chapter_id(task) for task, _ in tasks_and_materials if _task_chapter_id(task)}
     chapter_map = {}
     if chapter_ids:
         ch_result = await db.execute(
@@ -630,7 +669,8 @@ async def list_daily_tasks(
         {int(task.goal_id) for task, _ in tasks_and_materials},
     )
     for task, goal_material_id in tasks_and_materials:
-        chapter = chapter_map.get(task.chapter_id) if task.chapter_id else None
+        chapter_id = _task_chapter_id(task)
+        chapter = chapter_map.get(chapter_id) if chapter_id else None
         out.append({
             **_task_item(task, chapter.title if chapter else None,
                          pilot_gate=int(task.goal_id) in pilot_ids),
@@ -796,20 +836,14 @@ async def list_goal_tasks(
     tasks = result.scalars().all()
 
     # Batch load chapter titles to avoid N+1
-    chapter_ids = {t.chapter_id for t in tasks if t.chapter_id}
-    chapter_map = {}
-    if chapter_ids:
-        ch_result = await db.execute(
-            select(Chapter)
-            .join(Material, Chapter.material_id == Material.id)
-            .where(Chapter.id.in_(chapter_ids), Material.user_id == current_user.id)
-        )
-        chapter_map = {c.id: c.title for c in ch_result.scalars().all()}
+    chapter_ids = {_task_chapter_id(t) for t in tasks if _task_chapter_id(t)}
+    chapter_map = await _load_chapter_title_map(db, int(current_user.id), chapter_ids)
 
     out = []
     pilot_ids = await pilot_goal_ids(db, int(current_user.id), [int(goal_id)])
     for t in tasks:
-        chapter_title = chapter_map.get(t.chapter_id) if t.chapter_id else None
+        chapter_id = _task_chapter_id(t)
+        chapter_title = chapter_map.get(chapter_id) if chapter_id else None
         out.append(_task_item(t, chapter_title, pilot_gate=int(goal_id) in pilot_ids))
     return out
 
@@ -844,6 +878,29 @@ async def create_goal_task(
             raise HTTPException(status_code=404, detail="父任务不存在")
 
     from app.services.output_submission import SUMMARY_ORIGIN
+
+    # 确认写入幂等：同一目标下已有未完成且标题归一化相同的任务时，直接返回现有任务
+    existing_result = await db.execute(
+        select(Task)
+        .where(Task.goal_id == goal_id, Task.status.in_(("pending", "in_progress")))
+        .order_by(Task.id)
+    )
+    normalized_title = _normalize_task_title(body.title)
+    existing_task = next(
+        (t for t in existing_result.scalars().all()
+         if _normalize_task_title(t.title) == normalized_title),
+        None,
+    )
+    if existing_task is not None:
+        chapter_id = _task_chapter_id(existing_task)
+        chapter_map = await _load_chapter_title_map(db, int(current_user.id), {chapter_id})
+        pilot_ids = await pilot_goal_ids(db, int(current_user.id), [int(goal_id)])
+        item = _task_item(
+            existing_task, chapter_map.get(chapter_id),
+            pilot_gate=int(goal_id) in pilot_ids,
+        )
+        await complete_idempotent_operation(db, operation, item)
+        return item
 
     # 规范化 source_ref
     normalized_source_ref = normalize_source_ref(body.source_ref) if body.source_ref is not None else None
@@ -894,7 +951,9 @@ async def create_goal_task(
         dedupe_key=f"task.created:{task.id}",
     )
     pilot_ids = await pilot_goal_ids(db, int(current_user.id), [int(goal_id)])
-    item = _task_item(task, pilot_gate=int(goal_id) in pilot_ids)
+    chapter_id = _task_chapter_id(task)
+    chapter_map = await _load_chapter_title_map(db, int(current_user.id), {chapter_id})
+    item = _task_item(task, chapter_map.get(chapter_id), pilot_gate=int(goal_id) in pilot_ids)
     await complete_idempotent_operation(db, operation, item)
     return item
 

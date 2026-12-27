@@ -51,7 +51,7 @@ SOURCE_PRIORITY = {
 }
 
 PRESET_QUOTES = [
-    {"content": "不要因为走得太慢而停下脚步。", "author": "孔子"},
+    {"content": "不要因为走得太慢而停下脚步。", "author": "佚名"},
     {"content": "今天的努力，是明天的底气。", "author": "佚名"},
     {"content": "你比想象中更接近答案。", "author": "佚名"},
     {"content": "慢一点没关系，停下才会错过。", "author": "佚名"},

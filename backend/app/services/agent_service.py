@@ -116,6 +116,90 @@ def _normalize_match_text(value: Any) -> str:
     return re.sub(r"\s+", "", str(value or "").strip().lower())
 
 
+WEAKNESS_KNOWLEDGE_POINT_BLACKLIST = {
+    "max", "min", "null", "none", "unknown", "todo", "test", "n/a", "其他", "未知",
+}
+_WHOLE_CHAPTER_POINT_RE = re.compile(r"^第\s*\d+\s*章")
+UNFINISHED_TASK_STATUSES = ("pending", "in_progress")
+
+
+def normalize_weakness_knowledge_point(value: Any) -> str | None:
+    text = re.sub(r"\s+", " ", str(value or "").strip())
+    if not text or len(text) < 4:
+        return None
+    if _WHOLE_CHAPTER_POINT_RE.match(text):
+        return None
+    if text.casefold() in WEAKNESS_KNOWLEDGE_POINT_BLACKLIST:
+        return None
+    return text
+
+
+def _normalize_task_title(value: Any) -> str:
+    return _normalize_match_text(value)
+
+
+def _weakness_topic_for_action(action: dict[str, Any]) -> str | None:
+    if action.get("id") != "weakness_drill":
+        return None
+    target = action.get("target") if isinstance(action.get("target"), dict) else {}
+    return normalize_weakness_knowledge_point(target.get("name") or target.get("knowledge_point"))
+
+
+def _duplicate_title_keys(
+    title: Any,
+    *,
+    action_title: Any = None,
+    weak_topic: Any = None,
+) -> set[str]:
+    keys = {_normalize_task_title(title)}
+    if action_title:
+        keys.add(_normalize_task_title(action_title))
+    if weak_topic:
+        topic = normalize_weakness_knowledge_point(weak_topic)
+        if topic:
+            for candidate in (
+                topic,
+                f"专项练习：{topic}",
+                f"专项练习: {topic}",
+                f"专项练习:{topic}",
+                f"针对薄弱点专项练习：{topic}",
+                f"针对薄弱点专项练习: {topic}",
+                f"针对薄弱点专项练习:{topic}",
+            ):
+                keys.add(_normalize_task_title(candidate))
+    keys.discard("")
+    return keys
+
+
+async def _find_duplicate_task(
+    db: AsyncSession,
+    goal_id: Any,
+    title: Any,
+    *,
+    action_title: Any = None,
+    weak_topic: Any = None,
+    planned_date: date | None = None,
+) -> Task | None:
+    try:
+        gid = int(goal_id)
+    except (TypeError, ValueError):
+        return None
+    keys = _duplicate_title_keys(title, action_title=action_title, weak_topic=weak_topic)
+    if not keys:
+        return None
+    tasks = (
+        await db.scalars(select(Task).where(Task.goal_id == gid).order_by(Task.id))
+    ).all()
+    for task in tasks:
+        if task.status in UNFINISHED_TASK_STATUSES and _normalize_task_title(task.title) in keys:
+            return task
+    if planned_date is not None:
+        for task in tasks:
+            if task.planned_date == planned_date and _normalize_task_title(task.title) in keys:
+                return task
+    return None
+
+
 def _similar_text(a: Any, b: Any) -> bool:
     """Small dependency-free fuzzy match for duplicate detection."""
     left = _normalize_match_text(a)
@@ -478,15 +562,24 @@ async def _collect_weakness_state(db: AsyncSession, user_id: int) -> dict[str, A
         .where(WrongQuestion.user_id == user_id, WrongQuestion.knowledge_point.is_not(None))
         .group_by(WrongQuestion.knowledge_point)
         .order_by(desc("cnt"))
-        .limit(6)
     )
-    return {
-        "weak_points_ranked": [
-            {"name": str(name), "count": int(cnt), "route": "/wrong-questions"}
-            for name, cnt in result.all()
-            if name
-        ]
-    }
+    merged: dict[str, dict[str, Any]] = {}
+    for name, cnt in result.all():
+        cleaned = normalize_weakness_knowledge_point(name)
+        if not cleaned:
+            continue
+        key = cleaned.casefold()
+        item = merged.get(key)
+        if item is None:
+            merged[key] = {
+                "name": cleaned,
+                "count": int(cnt or 0),
+                "route": "/wrong-questions",
+            }
+        else:
+            item["count"] += int(cnt or 0)
+    ranked = sorted(merged.values(), key=lambda item: (-item["count"], item["name"]))
+    return {"weak_points_ranked": ranked[:6]}
 
 
 async def _collect_memory_state(db: AsyncSession, user_id: int) -> dict[str, Any]:
@@ -1168,19 +1261,26 @@ def _build_actions(context: dict[str, Any]) -> list[dict[str, Any]]:
         )
 
     if weaknesses:
-        wp = weaknesses[0]
-        actions.append(
-            {
-                "id": "weakness_drill",
-                "title": f"针对薄弱点专项练习：{wp['name']}",
-                "reason": f"错题记录显示该知识点出现 {wp['count']} 次，是当前最值得优先修补的短板。",
-                "action_type": "practice",
-                "priority": "medium",
-                "estimated_minutes": 20,
-                "route": "/wrong-questions",
-                "target": wp,
-            }
-        )
+        wp = None
+        weak_name = None
+        for candidate in weaknesses:
+            weak_name = normalize_weakness_knowledge_point(candidate.get("name"))
+            if weak_name:
+                wp = candidate
+                break
+        if wp is not None and weak_name:
+            actions.append(
+                {
+                    "id": "weakness_drill",
+                    "title": f"针对薄弱点专项练习：{weak_name}",
+                    "reason": f"错题记录显示该知识点出现 {wp['count']} 次，是当前最值得优先修补的短板。",
+                    "action_type": "practice",
+                    "priority": "medium",
+                    "estimated_minutes": 20,
+                    "route": "/wrong-questions",
+                    "target": {**wp, "name": weak_name},
+                }
+            )
 
     if learning["recent_distracted_rate"] >= 0.25:
         actions.append(
@@ -1475,6 +1575,30 @@ def _english_agent_summary(context: dict[str, Any], readiness: float,
     return result
 
 
+async def _drop_actions_with_existing_unfinished_tasks(
+    db: AsyncSession,
+    date_iso: str,
+    context: dict[str, Any],
+    actions: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    brief = {"date": date_iso, "context": context}
+    kept: list[dict[str, Any]] = []
+    for action in actions:
+        draft = _action_draft(brief, action)
+        if draft.get("operation") == "create_task" and draft.get("goal_id"):
+            existing = await _find_duplicate_task(
+                db,
+                draft.get("goal_id"),
+                draft.get("title"),
+                action_title=action.get("title"),
+                weak_topic=_weakness_topic_for_action(action),
+            )
+            if existing is not None:
+                continue
+        kept.append(action)
+    return kept
+
+
 async def build_agent_brief(db: AsyncSession, user_id: int, use_llm: bool = False) -> dict[str, Any]:
     now = utc_now_db()
     today = await user_today(db, user_id)
@@ -1496,6 +1620,7 @@ async def build_agent_brief(db: AsyncSession, user_id: int, use_llm: bool = Fals
         planner_source = str(planner_meta.get("source") or "rules")
         planner_error = planner_meta.get("error")
         actions = planned_actions
+    actions = await _drop_actions_with_existing_unfinished_tasks(db, today.isoformat(), context, actions)
     readiness, risk, autonomy = _compute_scores(context)
     preferred_locale = await user_locale(db, user_id)
     if preferred_locale == "en-US":
@@ -1573,7 +1698,18 @@ def _task_draft_from_action(brief: dict[str, Any], action: dict[str, Any]) -> di
         title = f"完成《{goal_title}》的今日最小行动"
         description = "Agent 发现当前目标今天没有明确任务，建议先完成一个 25 分钟以内的最小学习切片。"
     elif action.get("id") == "weakness_drill":
-        point = target.get("name") or "薄弱点"
+        point = _weakness_topic_for_action(action)
+        if point is None:
+            return {
+                "operation": "navigate",
+                "goal_id": None,
+                "title": "查看错题本并整理薄弱知识点",
+                "description": "当前薄弱点信息不足，先去错题本确认具体知识点。",
+                "task_type": "practice",
+                "planned_date": today.isoformat(),
+                "estimated_minutes": action.get("estimated_minutes") or 15,
+                "route": action.get("route") or "/wrong-questions",
+            }
         title = f"专项练习：{point}"
         task_type = "practice"
         description = f"围绕高频错题知识点「{point}」做 2-3 道同类题，并写一句错因总结。"
@@ -1652,14 +1788,13 @@ async def build_agent_action_draft(
     auto_apply_recommended = False
     if draft.get("operation") == "create_task":
         planned_date = date.fromisoformat(draft["planned_date"])
-        existing = await db.scalar(
-            select(Task.id)
-            .where(
-                Task.goal_id == draft["goal_id"],
-                Task.title == draft["title"],
-                Task.planned_date == planned_date,
-            )
-            .limit(1)
+        existing = await _find_duplicate_task(
+            db,
+            draft["goal_id"],
+            draft["title"],
+            action_title=(row.action_snapshot or {}).get("title"),
+            weak_topic=_weakness_topic_for_action(row.action_snapshot or {}),
+            planned_date=planned_date,
         )
         if existing is not None:
             already_applied = True
@@ -1718,11 +1853,25 @@ async def execute_agent_action(
     }
     if draft["operation"] == "create_task":
         planned_date = date.fromisoformat(draft["planned_date"])
-        existing = await db.scalar(select(Task.id).where(
-            Task.goal_id == draft["goal_id"], Task.title == draft["title"], Task.planned_date == planned_date,
-        ).limit(1))
+        existing = await _find_duplicate_task(
+            db,
+            draft["goal_id"],
+            draft["title"],
+            action_title=action.get("title"),
+            weak_topic=_weakness_topic_for_action(action),
+            planned_date=planned_date,
+        )
         if existing is not None:
-            result.update(status="skipped_duplicate", route="/goals")
+            existing_task = None
+            if existing.status in UNFINISHED_TASK_STATUSES:
+                existing_task = {
+                    "id": existing.id, "goal_id": existing.goal_id, "title": existing.title,
+                    "description": existing.description, "task_type": existing.task_type,
+                    "planned_date": existing.planned_date.isoformat() if existing.planned_date else None,
+                    "estimated_minutes": existing.estimated_minutes, "status": existing.status,
+                    "route": "/goals",
+                }
+            result.update(status="skipped_duplicate", route="/goals", created_task=existing_task)
         else:
             task = Task(
                 goal_id=draft["goal_id"], title=draft["title"], description=draft["description"],
@@ -2388,9 +2537,15 @@ async def execute_agent_write_draft(db: AsyncSession, user_id: int, intent: str,
         await db.refresh(goal)
 
     task_result = await db.execute(select(Task).where(Task.goal_id == goal.id))
+    goal_tasks = list(task_result.scalars().all())
     existing_keys = {
         (_normalize_match_text(t.title), t.planned_date.isoformat() if t.planned_date else "")
-        for t in task_result.scalars().all()
+        for t in goal_tasks
+    }
+    unfinished_titles = {
+        _normalize_match_text(t.title)
+        for t in goal_tasks
+        if t.status in UNFINISHED_TASK_STATUSES
     }
     created_tasks: list[dict[str, Any]] = []
     skipped_tasks: list[dict[str, Any]] = []
@@ -2403,7 +2558,7 @@ async def execute_agent_write_draft(db: AsyncSession, user_id: int, intent: str,
             continue
         planned = _parse_agent_date(item.get("planned_date"), today)
         key = (_normalize_match_text(title), planned.isoformat())
-        if key in existing_keys or bool(item.get("duplicate")):
+        if key in existing_keys or _normalize_match_text(title) in unfinished_titles or bool(item.get("duplicate")):
             skipped_tasks.append({"title": title, "planned_date": planned.isoformat(), "reason": "duplicate"})
             continue
         task_type = str(item.get("task_type") or "learn")
@@ -2421,6 +2576,7 @@ async def execute_agent_write_draft(db: AsyncSession, user_id: int, intent: str,
         await db.flush()
         await db.refresh(task)
         existing_keys.add(key)
+        unfinished_titles.add(_normalize_match_text(title))
         created_tasks.append({
             "id": task.id,
             "title": task.title,
