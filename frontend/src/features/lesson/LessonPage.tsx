@@ -393,6 +393,13 @@ function LessonView({ goalId, chapterId }: { goalId: number; chapterId: number }
   const currentChapterId = chapter?.id ?? null
   const hasAnchor = chapterBase != null && chapterText.length > 0
   const translationEligible = materialId != null && isEnglishDominantText(chapterText)
+  const translationPageRange = useMemo<[number, number] | null>(
+    () =>
+      chapter?.page_start != null && chapter?.page_end != null
+        ? [chapter.page_start, chapter.page_end]
+        : null,
+    [chapter?.page_start, chapter?.page_end],
+  )
   const marksKey = useCallback(
     (kind: 'highlights' | 'annotations' | 'bookmarks') =>
       ['lesson-marks', kind, materialId] as const,
@@ -1048,7 +1055,7 @@ function LessonView({ goalId, chapterId }: { goalId: number; chapterId: number }
                       onClick={() => setTranslationOpen(open => !open)}
                     >
                       <Languages size={14} aria-hidden />
-                      {tr('中文翻译')}
+                      {tr('中英对照')}
                     </button>
                   )}
                   {hasAnchor && (
@@ -1079,6 +1086,8 @@ function LessonView({ goalId, chapterId }: { goalId: number; chapterId: number }
             {translationEligible && translationOpen && (
               <MaterialTranslationPanel
                 materialId={materialId as number}
+                source={chapterText}
+                pageRange={translationPageRange}
                 onClose={() => setTranslationOpen(false)}
               />
             )}

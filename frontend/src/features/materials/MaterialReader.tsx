@@ -1564,7 +1564,7 @@ export const MaterialReader = memo(function MaterialReader({
       )}
 
       {translationOpen && !editing && (
-        <MaterialTranslationPanel materialId={material.id} onClose={() => setTranslationOpen(false)} />
+        <MaterialTranslationPanel materialId={material.id} source={raw} onClose={() => setTranslationOpen(false)} />
       )}
 
       {searchOpen && !editing && (

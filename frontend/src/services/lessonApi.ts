@@ -42,6 +42,8 @@ export interface LessonChapter {
   order_index?: number | null
   content: string
   page_count?: number | null
+  page_start?: number | null
+  page_end?: number | null
 }
 
 export interface LessonNeighbors {

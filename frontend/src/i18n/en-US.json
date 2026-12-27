@@ -6976,5 +6976,12 @@
   "翻译失败，请稍后重试": "Translation failed. Please try again later.",
   "读取翻译缓存失败，请稍后重试": "Could not load the cached translation. Please try again later.",
   "正在继续翻译…": "Continuing translation…",
-  "中文翻译 · 第 {0}/{1} 段": "Chinese translation · Part {0}/{1}"
+  "中文翻译 · 第 {0}/{1} 段": "Chinese translation · Part {0}/{1}",
+  "中英对照": "English · 中文",
+  "中文译文": "Chinese translation",
+  "英文原文": "English original",
+  "本页暂无中文译文": "No Chinese translation for this page yet.",
+  "翻译显示方式": "Translation layout",
+  "中英对照 · 第 {0}/{1} 段": "English · 中文 · Part {0}/{1}",
+  "第 {0}–{1} 页": "Pages {0}–{1}"
 }

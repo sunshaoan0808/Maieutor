@@ -48,6 +48,8 @@ class LessonChapter(BaseModel):
     # 与阅读器共用的一套 locator（高亮 / 批注 / 书签）。
     source_start: Optional[int] = None
     material_length: Optional[int] = None
+    page_start: Optional[int] = None
+    page_end: Optional[int] = None
 
 
 class LessonNeighbors(BaseModel):

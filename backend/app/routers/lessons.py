@@ -206,6 +206,8 @@ async def _lesson_detail(
             order_index=chapter.order_index,
             content=text,
             page_count=_page_count(text),
+            page_start=chapter.page_start,
+            page_end=chapter.page_end,
             source_start=source_start,
             # 材料全文长度：前端用它把「章内偏移」换算成和阅读器一致的百分比，
             # 两个视图共用同一行 material_reading_progress 时不至于互相跳数字。

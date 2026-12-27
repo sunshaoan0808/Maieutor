@@ -572,7 +572,7 @@ describe('LessonPage', () => {
     await renderPage()
     await settle()
 
-    const toggle = buttonWithText('中文翻译')
+    const toggle = buttonWithText('中英对照')
     expect(toggle.getAttribute('aria-expanded')).toBe('false')
     await act(async () => toggle.click())
     await settle()
