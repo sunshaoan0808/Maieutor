@@ -1073,7 +1073,7 @@ async def generate_jit_counterfactual_variant(
                 "Chapter Knowledge Card",
                 str(chapter_knowledge).strip(),
                 source="chapter_knowledge",
-                max_chars=3000,
+                max_chars=8000,
             )
         )
     if str(learner_wrong_answer or "").strip():

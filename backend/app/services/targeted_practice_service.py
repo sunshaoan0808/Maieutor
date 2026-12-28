@@ -519,7 +519,7 @@ async def semantic_select_from_tier1(
         "tier1_catalog": catalog,
     }
     if str(chapter_knowledge or "").strip():
-        prompt_payload["chapter_knowledge_summary"] = str(chapter_knowledge).strip()[:1600]
+        prompt_payload["chapter_knowledge_summary"] = str(chapter_knowledge).strip()[:6000]
 
     system_prompt = (
         "你是高区分度学习选题规划器。下面提供已完成 Tier 1 轻扫的紧凑题库目录（含每题考点、结构签名与关键条件）。\n"
@@ -587,7 +587,7 @@ async def match_anchor_for_misconception(
     src_by_id = {int(s.id): s for s in sources}
     payload = {
         "learner_misconception": str(learner_wrong_answer).strip()[:1200],
-        "chapter_knowledge_summary": str(chapter_knowledge or "").strip()[:1600],
+        "chapter_knowledge_summary": str(chapter_knowledge or "").strip()[:6000],
         "tier1_catalog": catalog,
     }
     system_prompt = (

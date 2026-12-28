@@ -442,7 +442,6 @@ class MaterialService:
                     material_id,
                     initial_delay_seconds=30,
                     stagger_seconds=15,
-                    max_chapters=6,
                 )
                 await self.db.commit()
                 if queued_bg > 0:

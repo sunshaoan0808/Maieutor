@@ -513,3 +513,108 @@ async def test_targeted_practice_forwards_format_hint_and_spiral_stage(tmp_path:
         assert call_kwargs["spiral_stage"] == "core_connect"
     finally:
         await engine.dispose()
+
+
+def test_adaptive_card_count_and_no_rigid_5_card_or_2400_char_truncation():
+    """Dense chapters with 9 distinct mechanisms must NOT be truncated at 5 cards or 2,400 chars."""
+    from app.services.folder_distillation_service import FOLDER_SYSTEM_PROMPT
+    from app.services.material_distillation_service import (
+        BOOK_SYSTEM_PROMPT,
+        BookDistillationOutput,
+        CHAPTER_SYSTEM_PROMPT,
+        ChapterDistillationOutput,
+        _sanitize_book_raw,
+        _sanitize_chapter_raw,
+        _synthesis_json_char_budget,
+        serialize_bounded_json_items,
+    )
+
+    # 1. Prompts use adaptive density guidance rather than rigid 2~5 / 4~8 ceilings.
+    assert "2~5 条" not in CHAPTER_SYSTEM_PROMPT
+    assert "4~8 个" not in BOOK_SYSTEM_PROMPT
+    assert "4~8 个" not in FOLDER_SYSTEM_PROMPT
+    assert "不设死板条数" in CHAPTER_SYSTEM_PROMPT
+    assert "既不为凑数硬拆" in CHAPTER_SYSTEM_PROMPT
+
+    # 2. 9 dense concept cards survive _sanitize_chapter_raw -> schema -> format_chapter_distillation_for_prompt.
+    raw_concepts = [
+        {
+            "title": f"核心机制#{i}：高速缓存一致性与局部性控制",
+            "quote": f"第{i}条原文逐字引用：当满足条件{i}时，系统在吞吐与延迟之间达到最优平衡点。",
+            "problem_motivation": f"背景动机{i}：解决多核访存场景下第{i}类带宽与一致性冲突，避免总线上出现无效广播风暴。",
+            "core_intuition": f"一句话直觉{i}：把第{i}类高频访问数据留在离计算单元最近的层级并标记独占状态。",
+            "requires": [f"前置条件A{i}", f"前置条件B{i}"],
+            "supports": f"在满足上述前提时，可以稳定获得第{i}项性能或正确性保证。",
+            "does_not_establish": [f"不可误推：条件{i}不满足时仍能自动保证强一致性"],
+            "counterexample": {
+                "text": f"反例{i}：当两个核心反复写入同一缓存行的不同字节时，第{i}项优化会触发伪共享抖动。",
+                "origin": "model_derived",
+            },
+            "probe": f"探测题{i}：如果撤掉前置条件A{i}，系统行为会发生什么具体退化？",
+            "rubric": f"判定要点{i}：能准确指出前置条件A{i}失效后引发的因果链条与后果。",
+        }
+        for i in range(1, 10)
+    ]
+    sanitized = _sanitize_chapter_raw({"summary_index": "本章覆盖9个独立核心机制。", "concepts": raw_concepts})
+    validated = ChapterDistillationOutput.model_validate(sanitized)
+    assert len(validated.concepts) == 9
+
+    formatted_full = format_chapter_distillation_for_prompt(validated.model_dump())
+    assert len(formatted_full) > 2400
+    for i in range(1, 10):
+        assert f"核心机制#{i}：" in formatted_full
+    assert "判定要点9" not in formatted_full  # non-independent mode omits rubric
+    assert "反例9：" in formatted_full  # card #9 rendered completely without mid-card cut
+
+    # 3. Explicit max_chars trims strictly on whole-card boundaries and indexes omitted titles.
+    formatted_bounded = format_chapter_distillation_for_prompt(validated.model_dump(), max_chars=1400)
+    assert len(formatted_bounded) <= 1400
+    assert "其余已核验核心卡片（可按需读取完整版）：" in formatted_bounded
+    assert "核心机制#9：" in formatted_bounded
+    # Every rendered card line must end cleanly (never cut mid-field)
+    for ln in formatted_bounded.splitlines():
+        if ln and ln[0].isdigit() and ". 核心机制#" in ln:
+            assert "| 辨析追问: 探测题" in ln and ln.endswith("具体退化？")
+
+    # 4. Book distillation schema/sanitizer supports 10+ mental models and 15+ concept_chain links.
+    raw_book = {
+        "summary_index": "全书覆盖10个跨章心智模型。",
+        "mental_models": [
+            {
+                "name": f"全书模型#{i}",
+                "mechanism": f"解释第{i}条跨章因果机制。",
+                "applies_when": f"适用场景{i}",
+                "pitfalls": [f"陷阱{i}"],
+                "chapters": [f"第{i}章"],
+            }
+            for i in range(1, 11)
+        ],
+        "concept_chain": [f"第{i}章 -> 第{i + 1}章" for i in range(1, 16)],
+        "honest_limits": [f"边界{i}" for i in range(1, 8)],
+    }
+    validated_book = BookDistillationOutput.model_validate(_sanitize_book_raw(raw_book))
+    assert len(validated_book.mental_models) == 10
+    assert len(validated_book.concept_chain) == 15
+    assert len(validated_book.honest_limits) == 7
+
+    # 5. serialize_bounded_json_items ALWAYS outputs valid JSON on item boundaries (zero broken [:10000] cuts).
+    many_chapters = [
+        {"chapter_id": i, "title": f"第{i}讲", "summary": "核心摘要" * 60, "concepts": [f"概念{i}-{j}" for j in range(6)]}
+        for i in range(1, 36)
+    ]
+    bounded_json = serialize_bounded_json_items({"book_title": "高等数学30讲"}, "chapters", many_chapters, max_chars=6000)
+    parsed_json = json.loads(bounded_json)
+    assert len(bounded_json) <= 6000
+    assert parsed_json["book_title"] == "高等数学30讲"
+    assert parsed_json["omitted_items"] > 0
+    assert len(parsed_json["chapters"]) + parsed_json["omitted_items"] == 35
+
+    large_json = serialize_bounded_json_items({"book_title": "高等数学30讲"}, "chapters", many_chapters, max_chars=80000)
+    parsed_large = json.loads(large_json)
+    assert "omitted_items" not in parsed_large
+    assert len(parsed_large["chapters"]) == 35
+
+    # 6. Dynamic budget scales with provider context_window (never stuck at hardcoded 10k).
+    small_budget = _synthesis_json_char_budget(SimpleNamespace(context_window=8192, max_output_tokens=2048))
+    large_budget = _synthesis_json_char_budget(SimpleNamespace(context_window=128000, max_output_tokens=8192))
+    assert 8000 <= small_budget < large_budget <= 120000

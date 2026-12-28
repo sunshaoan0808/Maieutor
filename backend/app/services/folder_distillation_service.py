@@ -33,8 +33,10 @@ from app.services.material_distillation_service import (
     EXTRACTOR_VERSION,
     BookDistillationOutput,
     _sanitize_book_raw,
+    _synthesis_json_char_budget,
     cancel_material_distillation,
     queue_book_background_chapters,
+    serialize_bounded_json_items,
 )
 from app.services.folder_mindmap_service import parse_material_folder_parts
 from app.services.project_folder_service import normalize_folder_path
@@ -56,9 +58,9 @@ FOLDER_MIN_DISTILLED_MATERIALS = 2
 
 FOLDER_SYSTEM_PROMPT = (
     "你是文件夹跨篇知识骨架汇聚器。输入是同一学习文件夹内多份资料（分章文档、电子书或讲义）已提炼的知识卡片与骨架。\n"
-    "任务：打通同一文件夹下多篇文档之间的跨篇因果主线，归并出 4~8 个全局核心心智模型、跨篇概念演化链与诚实边界，避免按文件名机械复述。\n"
+    "任务：打通同一文件夹下多篇文档之间的跨篇因果主线，按合集实际内容密度自适应归并全局核心心智模型、跨篇概念演化链与诚实边界（精炼合集 3~6 个，大型合集可自然延展到 8~12 个，避免按文件名机械复述）。\n"
     "仅输出合法 JSON 对象，不加 Markdown 代码块：\n"
-    '{"summary_index":"不超过300字的文件夹跨篇思维骨架常驻索引","mental_models":['
+    '{"summary_index":"不超过360字的文件夹跨篇思维骨架常驻索引","mental_models":['
     '{"name":"...","mechanism":"...","when_to_use":"...","pitfalls":["..."]}],'
     '"concept_chain":["..."],"honest_limits":["..."]}'
 )
@@ -359,7 +361,7 @@ async def queue_folder_distillation(
     if not norm or not mats:
         return 0
     queued = 0
-    for idx, m in enumerate(mats[:16]):
+    for idx, m in enumerate(mats[:64]):
         if str(m.content_status or "") == "scanned" and len(str(m.content or "").strip()) < 120:
             continue
         added = await queue_book_background_chapters(
@@ -519,20 +521,20 @@ async def run_folder_distillation(
             payload = r.payload_json if isinstance(r.payload_json, dict) else {}
             if r.scope == "book" and not slot["summary"]:
                 slot["summary"] = str(r.summary_index or "")[:360]
-                for mm in (payload.get("mental_models") or [])[:4]:
+                for mm in (payload.get("mental_models") or [])[:12]:
                     if isinstance(mm, dict) and mm.get("name"):
-                        slot["points"].append(f"心智模型「{mm['name']}」：{str(mm.get('mechanism') or '')[:120]}")
+                        slot["points"].append(f"心智模型「{mm['name']}」：{str(mm.get('mechanism') or '')[:140]}")
             elif r.scope == "document" and not slot["summary"]:
                 slot["summary"] = str(r.summary_index or "")[:360]
-                for c in (payload.get("concepts") or [])[:4]:
+                for c in (payload.get("concepts") or [])[:12]:
                     if isinstance(c, dict) and c.get("title"):
-                        slot["points"].append(f"{c['title']}：{str(c.get('supports') or '')[:110]}")
+                        slot["points"].append(f"{c['title']}：{str(c.get('supports') or '')[:120]}")
             elif r.scope == "chapter":
                 if not slot["summary"]:
                     slot["summary"] = str(r.summary_index or "")[:240]
-                for c in (payload.get("concepts") or [])[:2]:
-                    if isinstance(c, dict) and c.get("title") and len(slot["points"]) < 5:
-                        slot["points"].append(f"{c['title']}：{str(c.get('supports') or '')[:100]}")
+                for c in (payload.get("concepts") or [])[:8]:
+                    if isinstance(c, dict) and c.get("title") and len(slot["points"]) < 16:
+                        slot["points"].append(f"{c['title']}：{str(c.get('supports') or '')[:110]}")
 
         if len(per_mat) < FOLDER_MIN_DISTILLED_MATERIALS and not force:
             return {"status": "skipped", "reason": "insufficient_materials", "distilled_materials": len(per_mat)}
@@ -575,12 +577,17 @@ async def run_folder_distillation(
                 "material_id": mid,
                 "title": per_mat[mid]["title"],
                 "summary": per_mat[mid]["summary"],
-                "key_points": per_mat[mid]["points"][:5],
+                "key_points": per_mat[mid]["points"][:16],
             }
             for mid in source_ids
         ]
 
-    prompt_body = json.dumps({"folder_path": norm, "materials": prompt_items}, ensure_ascii=False)[:10000]
+    prompt_body = serialize_bounded_json_items(
+        {"folder_path": norm},
+        "materials",
+        prompt_items,
+        max_chars=_synthesis_json_char_budget(provider, system_prompt=FOLDER_SYSTEM_PROMPT),
+    )
     model_name = str(getattr(provider, "model", type(provider).__name__))[:120]
     timeout = resolve_silent_timeout(
         provider,
@@ -594,7 +601,7 @@ async def run_folder_distillation(
             [{"role": "user", "content": prompt_body}],
             system_prompt=FOLDER_SYSTEM_PROMPT,
             temperature=0.2,
-            base_max_tokens=1600,
+            base_max_tokens=3200,
             reasoning_max_tokens=reasoning_budget,
             timeout=timeout,
         )

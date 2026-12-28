@@ -86,7 +86,7 @@ async def generate_quiz(provider, source: dict, language: str) -> list[dict]:
             "Verified chapter knowledge boundaries and probes (shared with lesson prep)",
             distilled_text,
             source=f"chapter:{source['chapter_id']}:distill",
-            max_chars=2400,
+            max_chars=8000,
         )
         distilled_section = (
             "\nPrefer testing the verified prerequisite boundaries, common overreaches (不可推出), "
