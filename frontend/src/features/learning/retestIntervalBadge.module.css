@@ -1,0 +1,69 @@
+/* P1-04: Honest retest interval badge + optional 2-line post-retest comparison */
+
+.wrap {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.4rem;
+  max-width: 100%;
+}
+
+.badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.28rem;
+  padding: 0.14rem 0.52rem;
+  border-radius: var(--mx-r-full);
+  border: 0.5px solid var(--mx-hairline);
+  background: var(--mx-sunken);
+  box-shadow: inset 0 1px 0 var(--mx-bezel-top);
+  color: var(--mx-text-3);
+  font-size: var(--mx-type-xs);
+  font-weight: 540;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.badge[data-tone='ready'] {
+  border-color: var(--mx-success-line);
+  background: var(--mx-success-soft);
+  color: var(--mx-success);
+}
+
+.comparison {
+  display: flex;
+  flex-direction: column;
+  gap: 0.22rem;
+  width: 100%;
+  padding: 0.45rem 0.65rem;
+  border-radius: var(--mx-r-sm);
+  border: 0.5px solid var(--mx-hairline);
+  background: var(--mx-sunken);
+  box-shadow: inset 0 1px 0 var(--mx-bezel-top);
+  font-size: var(--mx-type-caption);
+  line-height: var(--mx-leading-ui);
+}
+
+.compLine {
+  display: flex;
+  align-items: baseline;
+  gap: 0.45rem;
+  margin: 0;
+}
+
+.compLabel {
+  flex-shrink: 0;
+  font-size: var(--mx-type-xs);
+  font-weight: 600;
+  color: var(--mx-text-3);
+}
+
+.compText {
+  color: var(--mx-text-2);
+  overflow-wrap: anywhere;
+}
+
+.compTextNow {
+  color: var(--mx-text);
+  overflow-wrap: anywhere;
+}

@@ -4,8 +4,26 @@ import { ArrowRight, BookOpenCheck, Check, ChevronDown, Clock, Compass, History,
 import { Badge, Button, Skeleton } from '../../ui'
 import { tr, trf } from '../../i18n'
 import type { TodayPrimaryActionParams, TodayPrimaryActionResponse } from '../../services/todayApi'
+import type { P1RetestStatus } from '../../services/questionDistillationApi'
+import { RetestIntervalBadge } from '../learning/RetestIntervalBadge'
 import { apiFetch } from '../../services/apiClient'
 import s from './today.module.css'
+
+function extractRetestStatus(raw: unknown): P1RetestStatus | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
+  const candidate = raw as Partial<P1RetestStatus>
+  if (candidate.status !== 'ready_48h' && candidate.status !== 'too_early' && candidate.status !== 'unknown') {
+    return null
+  }
+  return {
+    status: candidate.status,
+    meets_48h_no_help: Boolean(candidate.meets_48h_no_help),
+    elapsed_utc_hours: typeof candidate.elapsed_utc_hours === 'number' ? candidate.elapsed_utc_hours : null,
+    badge_label: typeof candidate.badge_label === 'string' ? candidate.badge_label : '',
+    then_summary: typeof candidate.then_summary === 'string' ? candidate.then_summary : null,
+    now_summary: typeof candidate.now_summary === 'string' ? candidate.now_summary : null,
+  }
+}
 
 export interface TodayPrimaryActionCardProps {
   data?: TodayPrimaryActionResponse
@@ -16,6 +34,7 @@ export interface TodayPrimaryActionCardProps {
   onResetAdjustment?: () => void
   onEditNextFocus?: () => void
   onViewBasis?: () => void
+  retestStatus?: P1RetestStatus | null
 }
 
 export function TodayPrimaryActionCard({
@@ -27,6 +46,7 @@ export function TodayPrimaryActionCard({
   onResetAdjustment,
   onEditNextFocus,
   onViewBasis,
+  retestStatus,
 }: TodayPrimaryActionCardProps) {
   const navigate = useNavigate()
   const [adjustOpen, setAdjustOpen] = useState(false)
@@ -50,6 +70,14 @@ export function TodayPrimaryActionCard({
 
   const counts = data?.counts
   const actionId = typeof action.meta?.action_id === 'string' ? action.meta.action_id : null
+  const resolvedRetestStatus =
+    action.retest_status
+    ?? extractRetestStatus(action.meta?.retest_status)
+    ?? retestStatus
+    ?? null
+  const hasRetestComparison = Boolean(
+    resolvedRetestStatus?.then_summary?.trim() && resolvedRetestStatus?.now_summary?.trim(),
+  )
   const applied = data?.adjustment_applied
   const isAdjusted = Boolean(
     applied?.adjusted ||
@@ -157,10 +185,16 @@ export function TodayPrimaryActionCard({
             {trf('当前到期 {0} 项', [counts.total_due])}
           </span>
         )}
+        {resolvedRetestStatus && !hasRetestComparison && (
+          <RetestIntervalBadge status={resolvedRetestStatus} compact />
+        )}
       </div>
 
       <h2 className={s.primaryHeroTitle} aria-live="polite">{action.title}</h2>
       <p className={s.primaryHeroHandoff}>{action.handoff}</p>
+      {resolvedRetestStatus && hasRetestComparison && (
+        <RetestIntervalBadge status={resolvedRetestStatus} />
+      )}
 
       <div className={s.primaryHeroActions}>
         <Button

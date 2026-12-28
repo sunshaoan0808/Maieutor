@@ -1,0 +1,32 @@
+/* P1-04: Calm 3-signal numeric strip — zero paragraphs, zero empty placeholders */
+
+.grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(11rem, 1fr));
+  gap: 0.6rem;
+}
+
+.tile {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  padding: 0.72rem 0.88rem;
+  border-radius: var(--mx-r-md);
+  border: 0.5px solid var(--mx-border);
+  background: var(--mx-raised);
+  box-shadow: inset 0 1px 0 var(--mx-bezel-top), var(--mx-shadow-xs);
+}
+
+.label {
+  font-size: var(--mx-type-caption);
+  color: var(--mx-text-3);
+  line-height: var(--mx-leading-tight);
+}
+
+.value {
+  font-size: var(--mx-type-title);
+  font-weight: 650;
+  color: var(--mx-text);
+  font-variant-numeric: tabular-nums;
+  line-height: 1.25;
+}

@@ -707,3 +707,28 @@ def export_folder_distillation_skill_md(overview: dict[str, Any]) -> str:
         lines.append("")
 
     return "\n".join(lines).strip() + "\n"
+
+
+async def get_folder_exam_pattern_map(
+    db: AsyncSession,
+    user_id: int,
+    folder_path: str,
+    *,
+    subject: str | None = None,
+    years: list[int] | tuple[int, ...] | None = None,
+    capability_tag: str | None = None,
+    max_representatives: int = 5,
+) -> dict[str, Any]:
+    """Build cross-exam pattern map scoped to a virtual folder (including exam & textbook files)."""
+    from app.services.exam_pattern_map_service import build_exam_pattern_map
+
+    norm = normalize_folder_path(folder_path)
+    return await build_exam_pattern_map(
+        db,
+        int(user_id),
+        folder_path=norm or str(folder_path or "").strip(),
+        subject=subject,
+        years=years,
+        capability_tag=capability_tag,
+        max_representatives=max_representatives,
+    )

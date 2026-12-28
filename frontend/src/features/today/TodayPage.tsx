@@ -34,6 +34,10 @@ import {
   getTodayPrimaryAction,
   type TodayPrimaryActionParams,
 } from '../../services/todayApi'
+import {
+  getP1BehaviorSummary,
+  type P1BehaviorSummaryResponse,
+} from '../../services/questionDistillationApi'
 import { studyTaskRoute } from '../../services/studyEntry'
 import { usePageChrome } from '../../app/shell/shellStore'
 import { qk, invalidateToday } from '../../app/queryClient'
@@ -238,9 +242,24 @@ export function TodayPage() {
     staleTime: 20_000,
     refetchOnWindowFocus: true,
   })
+  const p1Behavior = useQuery<P1BehaviorSummaryResponse | null>({
+    queryKey: qk.p1BehaviorSummary(),
+    enabled: secondaryEnabled && typeof getP1BehaviorSummary === 'function',
+    staleTime: 30_000,
+    retry: false,
+    queryFn: async () => {
+      if (typeof getP1BehaviorSummary !== 'function') return null
+      try {
+        return await getP1BehaviorSummary({ quiet: true })
+      } catch {
+        return null
+      }
+    },
+  })
   const hasCoachSuggestion = Boolean(
     todayCoachInsight(insights.data?.items ?? null)
-    || todayCoachSuggestion(nudges.data ?? null),
+    || todayCoachSuggestion(nudges.data ?? null)
+    || p1Behavior.data?.proactive_suggestion?.eligible,
   )
 
   const activeDaysCount = useMemo(
@@ -313,6 +332,11 @@ export function TodayPage() {
         onAdjust={updateAdjustment}
         onResetAdjustment={resetAdjustment}
         onEditNextFocus={handleEditNextFocus}
+        retestStatus={
+          primaryAction.data?.primary_action.kind === 'due_retest'
+            ? (p1Behavior.data?.retest_status ?? null)
+            : null
+        }
       />
 
       <div className={s.tasksShell}>
@@ -356,7 +380,7 @@ export function TodayPage() {
             <div className={s.bentoGrid} data-reveal>
               <div className={s.colMain}>
                 <div id="drafts" className={s.proposals}>
-                  <CoachSuggestion />
+                  <CoachSuggestion p1Suggestion={p1Behavior.data?.proactive_suggestion ?? null} />
                   {data.draftCards.length > 0 && (
                     <Drafts data={data} compact={hasCoachSuggestion} />
                   )}

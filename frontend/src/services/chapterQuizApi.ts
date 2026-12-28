@@ -1,5 +1,6 @@
 import { apiFetch, ApiRequestError } from './apiClient'
 import type { ChapterProgressSnapshot, FeedbackComparison } from './learningApi'
+import type { P1ScaffoldHint } from './questionDistillationApi'
 
 export interface ChapterQuizQuestion {
   index: number
@@ -14,6 +15,7 @@ export interface ChapterQuizQuestion {
   grading_mode?: string | null
   dispute_state?: string | null
   dispute_note?: string | null
+  scaffold_hint?: P1ScaffoldHint | null
 }
 
 export interface ChapterQuizItem {

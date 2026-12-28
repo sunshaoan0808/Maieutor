@@ -1,14 +1,16 @@
 import { useContext, useEffect, useMemo, useState } from 'react'
 import * as RPopover from '@radix-ui/react-popover'
 import { QueryClientContext, useQuery } from '@tanstack/react-query'
-import { CheckCircle2, Layers, Loader2, RefreshCw, Sparkles } from 'lucide-react'
+import { CheckCircle2, ChevronDown, Layers, Loader2, RefreshCw, Sparkles } from 'lucide-react'
 import { tr, trf } from '../../i18n'
 import { getApiErrorMessage } from '../../services/apiClient'
 import {
   computeProgressFromSources,
+  getExamPatternMap,
   listQuestionSources,
   runTier1QuestionScan,
   syncQuestionSources,
+  type ExamPatternGroup,
   type QuestionDistillationProgress,
   type QuestionSourceItem,
   type QuestionSourcesResponse,
@@ -46,6 +48,7 @@ export interface QuestionDistillationPillProps {
   materialId: number
   chapterId?: number | null
   prefetched?: QuestionSourcesResponse | null
+  patterns?: ExamPatternGroup[]
   compact?: boolean
   showWhenEmpty?: boolean
   className?: string
@@ -74,6 +77,7 @@ function QuestionDistillationPillBody({
   materialId,
   chapterId = null,
   prefetched,
+  patterns: injectedPatterns,
   data,
   compact = false,
   showWhenEmpty = false,
@@ -81,6 +85,8 @@ function QuestionDistillationPillBody({
 }: QuestionDistillationPillProps & { data: QuestionSourcesResponse | null }) {
   const qc = useContext(QueryClientContext)
   const [open, setOpen] = useState(false)
+  const [patternsOpen, setPatternsOpen] = useState(false)
+  const [fetchedPatterns, setFetchedPatterns] = useState<ExamPatternGroup[]>([])
   const [scanning, setScanning] = useState(false)
   const [syncing, setSyncing] = useState(false)
   const [overrideProgress, setOverrideProgress] = useState<QuestionDistillationProgress | null>(null)
@@ -88,6 +94,27 @@ function QuestionDistillationPillBody({
   useEffect(() => {
     setOverrideProgress(null)
   }, [data])
+
+  useEffect(() => {
+    if (!open || injectedPatterns !== undefined || materialId <= 0 || typeof getExamPatternMap !== 'function') {
+      return
+    }
+    let cancelled = false
+    void getExamPatternMap({ materialId, quiet: true })
+      .then(res => {
+        if (!cancelled && Array.isArray(res?.patterns)) {
+          setFetchedPatterns(res.patterns)
+        }
+      })
+      .catch(() => {
+        // Silently ignore if pattern map is unavailable
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [open, injectedPatterns, materialId])
+
+  const topPatterns = (injectedPatterns ?? fetchedPatterns).slice(0, 3)
 
   const { progress, sources } = useMemo(() => {
     if (!data) {
@@ -279,6 +306,41 @@ function QuestionDistillationPillBody({
                     />
                   </div>
                 ))}
+              </div>
+            )}
+
+            {topPatterns.length > 0 && (
+              <div className={s.patternSection}>
+                <button
+                  type="button"
+                  className={s.patternToggle}
+                  aria-expanded={patternsOpen}
+                  onClick={() => setPatternsOpen(prev => !prev)}
+                >
+                  <span>{tr('高频考法')}</span>
+                  <span className={s.patternToggleRight}>
+                    <span>{topPatterns.length}</span>
+                    <ChevronDown
+                      size={11}
+                      strokeWidth={1.6}
+                      className={s.patternChevron}
+                      data-open={patternsOpen || undefined}
+                      aria-hidden
+                    />
+                  </span>
+                </button>
+                {patternsOpen && (
+                  <ul className={s.patternMiniList}>
+                    {topPatterns.map(pat => (
+                      <li key={pat.pattern_key} className={s.patternMiniRow}>
+                        <span className={s.patternMiniTag}>{pat.capability_tag}</span>
+                        {pat.year_coverage_label && (
+                          <span className={s.patternMiniYear}>{pat.year_coverage_label}</span>
+                        )}
+                      </li>
+                    ))}
+                  </ul>
+                )}
               </div>
             )}
           </RPopover.Content>

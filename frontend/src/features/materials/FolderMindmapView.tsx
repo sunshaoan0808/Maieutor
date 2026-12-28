@@ -32,9 +32,15 @@ import {
   type FolderMindmapResponse,
   type MaterialDocRole,
 } from '../../services/materialApi'
-import { Button, Confirm, IconButton, Menu, Notice, Popover, Skeleton, toast } from '../../ui'
+import { Button, Confirm, IconButton, Menu, Notice, Popover, Segmented, Skeleton, toast } from '../../ui'
 import { parseMermaidMindmap } from '../../ui/MindmapCanvas'
 import { RichVisualBlock } from '../../ui/RichVisualBlock'
+import {
+  getExamPatternMap,
+  type ExamPatternGroup,
+  type ExamPatternMapResponse,
+} from '../../services/questionDistillationApi'
+import { ExamPatternMapPanel } from './ExamPatternMapPanel'
 import { FOLDER_SEP } from './folderDrop'
 import { FolderDistillationBar } from './DistillationProgressBar'
 import { DOC_ROLE_OPTIONS, docRoleLabel, normalizeDocRole } from './materialModel'
@@ -87,6 +93,7 @@ export function FolderMindmapView({
   const [roleUpdatingId, setRoleUpdatingId] = useState<number | null>(null)
   const [aiNotice, setAiNotice] = useState<string | null>(null)
   const [pendingMerge, setPendingMerge] = useState<{ base: FolderMindmapResponse; file?: FolderMindmapFileItem } | null>(null)
+  const [viewMode, setViewMode] = useState<'mindmap' | 'patterns'>('mindmap')
   const activeFolder = useRef(folderPath)
 
   const queryKey = folderMindmapQueryKey(folderPath)
@@ -95,8 +102,27 @@ export function FolderMindmapView({
     queryFn: () => getFolderMindmap(folderPath),
     staleTime: 15_000,
   })
+  const patternMapQuery = useQuery<ExamPatternMapResponse | null>({
+    queryKey: qk.examPatternMap({ folderPath }),
+    enabled: Boolean(folderPath) && typeof getExamPatternMap === 'function',
+    retry: false,
+    staleTime: 30_000,
+    queryFn: async () => {
+      if (typeof getExamPatternMap !== 'function') return null
+      try {
+        return await getExamPatternMap({ folderPath, quiet: true })
+      } catch {
+        return null
+      }
+    },
+  })
 
   const data = query.data
+  const patternMap = patternMapQuery.data ?? null
+  const showPatternTab = Boolean(
+    patternMap && (patternMap.total_exam_materials >= 2 || patternMap.patterns.length > 0),
+  )
+  const activeView: 'mindmap' | 'patterns' = showPatternTab ? viewMode : 'mindmap'
   const custom = !!data?.is_custom_edited || data?.source_kind === 'custom'
   const savedAI = !custom && (data?.source_kind === 'ai' || (!data?.source_kind && data?.reorganized_by_ai === true))
   const locked = busy !== null || roleUpdatingId != null
@@ -110,7 +136,20 @@ export function FolderMindmapView({
     setAiNotice(null)
     setScopeOpen(false)
     setPendingMerge(null)
+    setViewMode('mindmap')
   }, [folderPath])
+
+  const handlePracticePattern = (
+    pattern: ExamPatternGroup,
+    options?: { originalsOnly?: boolean; interleave?: boolean },
+  ) => {
+    const prompt = options?.originalsOnly
+      ? trf('围绕「{0}」只出 1 道原题练习', [pattern.capability_tag])
+      : options?.interleave
+        ? trf('围绕「{0}」混排 2 道易混对比题', [pattern.capability_tag])
+        : trf('围绕「{0}」出 1 道针对性练习题', [pattern.capability_tag])
+    navigate(`/?ask=${encodeURIComponent(prompt)}`)
+  }
 
   const folderLeaf = folderPath.split(FOLDER_SEP).filter(Boolean).pop() || folderPath
   const folderTitle = data?.folder_name || folderLeaf
@@ -388,8 +427,26 @@ export function FolderMindmapView({
               </div>
             )}
 
-            {data && (
+            {(data || showPatternTab) && (
               <div className={s.folderMindmapToolbar}>
+                {showPatternTab && (
+                  <Segmented
+                    size="sm"
+                    ariaLabel={tr('视图切换')}
+                    value={activeView}
+                    onChange={next => {
+                      if (next === 'patterns' && editing) setEditBase(null)
+                      setViewMode(next)
+                    }}
+                    options={[
+                      { value: 'mindmap', label: tr('导图') },
+                      { value: 'patterns', label: tr('考法') },
+                    ]}
+                  />
+                )}
+
+                {data && activeView === 'mindmap' && (
+                  <>
                 <Popover
                   open={scopeOpen}
                   onOpenChange={setScopeOpen}
@@ -533,11 +590,21 @@ export function FolderMindmapView({
                 >
                   {tr('导出到笔记')}
                 </Button>
+                  </>
+                )}
               </div>
             )}
           </header>
 
-          {query.isLoading ? (
+          {activeView === 'patterns' && patternMap ? (
+            <div className={s.folderMindmapBody}>
+              <ExamPatternMapPanel
+                data={patternMap}
+                onOpenMaterial={onOpenMaterial}
+                onPracticePattern={handlePracticePattern}
+              />
+            </div>
+          ) : query.isLoading ? (
             <div className={s.folderMindmapBody}>
               <Skeleton height={22} width="38%" />
               <Skeleton height={280} radius={12} />

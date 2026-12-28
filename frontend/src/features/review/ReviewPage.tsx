@@ -38,6 +38,7 @@ import { parseServerTime, shortDate } from '../../lib/dates'
 import { Page, PageHeader } from '../../ui'
 import { AnswerReveal, RecallGrades, gradeForKey, recallStyles, useRecallAnswer, useRecallCardSwipe } from './Recall'
 import { ConceptLineageBar, honestMetaOf } from './ConceptLineageBar'
+import { RetestIntervalBadge } from '../learning/RetestIntervalBadge'
 import { STATUS_META, type MasteryStatus } from '../wrong/wrongModel'
 import s from './review.module.css'
 import { nextReviewLabel, reviewSummary } from './reviewFeedback'
@@ -296,6 +297,7 @@ export function ReviewPage() {
                     <span>{t.item_type === 'chapter' ? '章节复习' : '错题复习'}</span>
                     {t.chapter_title && t.chapter_title !== t.content && <span>{t.chapter_title}</span>}
                     <Badge tone={honest.tone}>{honest.label}</Badge>
+                    {t.retest_status && <RetestIntervalBadge status={t.retest_status} compact />}
                     {t.wrong_count > 0 && <span>错过 {t.wrong_count} 次</span>}
                     <span data-overdue={overdue || undefined}>{relative(next)}</span>
                   </span>

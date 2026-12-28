@@ -1,12 +1,23 @@
 import { useState } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
-import { CircleCheck, CircleDot, CircleX, Undo2 } from 'lucide-react'
+import { CircleCheck, CircleDot, CircleX, GitCompareArrows, Undo2 } from 'lucide-react'
 import { apiFetch } from '../../services/apiClient'
 import type { ChapterProgressSnapshot } from '../../services/learningApi'
+import { planTargetedPractice } from '../../services/questionDistillationApi'
 import { tr, trf, useLocaleStore } from '../../i18n'
 import { ConceptDotsMini } from '../../ui/ConceptProgress'
-import { Button } from '../../ui'
+import { Button, toast } from '../../ui'
 import s from './practiceFeedback.module.css'
+
+export interface PracticeCounterfactualOffer {
+  eligible?: boolean
+  material_id?: number | null
+  chapter_id?: number | null
+  question_source_id?: number | null
+  target_goal?: string | null
+  learner_wrong_answer?: string | null
+  label?: string | null
+}
 
 export interface CoachPracticeFeedback {
   recorded: boolean
@@ -24,6 +35,7 @@ export interface CoachPracticeFeedback {
   progress_before?: ChapterProgressSnapshot | null
   progress_after?: ChapterProgressSnapshot | null
   assessment_source?: string
+  counterfactual_offer?: PracticeCounterfactualOffer | null
 }
 
 const VERDICT = {
@@ -33,12 +45,49 @@ const VERDICT = {
 } as const
 
 /** The verdict comes first. Undo remains visible and durable after refresh. */
-export function PracticeFeedback({ records }: { records: CoachPracticeFeedback[] }) {
+export function PracticeFeedback({
+  records,
+  counterfactualOffer,
+  onStartCounterfactual,
+}: {
+  records: CoachPracticeFeedback[]
+  counterfactualOffer?: PracticeCounterfactualOffer | null
+  onStartCounterfactual?: (record: CoachPracticeFeedback, offer: PracticeCounterfactualOffer) => void
+}) {
   const en = useLocaleStore(state => state.locale) === 'en-US'
   const client = useQueryClient()
   const [undone, setUndone] = useState<Record<number, CoachPracticeFeedback>>({})
   const [busy, setBusy] = useState<number | null>(null)
+  const [cfBusy, setCfBusy] = useState<number | null>(null)
   const [error, setError] = useState<number | null>(null)
+
+  const startCounterfactual = async (
+    record: CoachPracticeFeedback,
+    offer: PracticeCounterfactualOffer,
+  ) => {
+    if (onStartCounterfactual) {
+      onStartCounterfactual(record, offer)
+      return
+    }
+    if (cfBusy !== null) return
+    setCfBusy(record.event_id)
+    try {
+      await planTargetedPractice({
+        material_id: offer.material_id ?? null,
+        chapter_id: offer.chapter_id ?? record.chapter_id ?? null,
+        target_goal: offer.target_goal ?? record.concept_name ?? undefined,
+        count: 1,
+        mode: 'practice',
+        generate_counterfactual: true,
+        learner_wrong_answer: offer.learner_wrong_answer ?? undefined,
+      })
+      toast.info(tr('已准备好 1 道对比题，可前往练习'))
+    } catch {
+      toast.error(tr('暂时无法生成对比题，请稍后重试'))
+    } finally {
+      setCfBusy(null)
+    }
+  }
   const undo = async (record: CoachPracticeFeedback) => {
     setBusy(record.event_id)
     setError(null)
@@ -100,6 +149,26 @@ export function PracticeFeedback({ records }: { records: CoachPracticeFeedback[]
             {error === record.event_id && <p role="alert" className={s.error}>
               {tr('暂时无法撤销这次记录，请重试。')}
             </p>}
+            {(() => {
+              const offer = record.counterfactual_offer ?? counterfactualOffer
+              if (revoked || record.verdict === 'correct' || !offer || offer.eligible === false) {
+                return null
+              }
+              return (
+                <div className={s.counterfactualRow}>
+                  <Button
+                    size="sm"
+                    variant="primary"
+                    icon={<GitCompareArrows />}
+                    loading={cfBusy === record.event_id}
+                    disabled={cfBusy !== null}
+                    onClick={() => void startCounterfactual(record, offer)}
+                  >
+                    {offer.label?.trim() || tr('做 1 道只改 1 个条件的对比题')}
+                  </Button>
+                </div>
+              )
+            })()}
           </div>
         )
       })}

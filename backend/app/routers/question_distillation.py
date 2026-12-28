@@ -624,3 +624,274 @@ async def resolve_question_source_dispute(
         corrected_answer=body.corrected_answer,
         note=body.note,
     )
+
+
+# ---------------------------------------------------------------------------
+# P1: Cross-Exam Pattern Map, Interleaving, Behavior Coach & Exact UTC Retest
+# ---------------------------------------------------------------------------
+
+
+class P1PatternInterleavingRequest(BaseModel):
+    folder_path: str | None = Field(default=None, max_length=500)
+    material_ids: list[int] | None = None
+    subject: str | None = Field(default=None, max_length=120)
+    pattern_keys: list[str] | None = None
+    max_items_per_pattern: int = Field(default=2, ge=1, le=6)
+    max_total_items: int = Field(default=6, ge=1, le=20)
+    user_requested: bool = True
+
+
+class P1BehaviorFeedbackRequest(BaseModel):
+    action: Literal[
+        "dismiss",
+        "exclude_evidence",
+        "narrow_scope",
+        "counter_evidence",
+        "opt_out_hint",
+        "request_hint",
+    ]
+    skill_key: str = Field(default="check_key_condition", min_length=1, max_length=120)
+    discipline_scope: str = Field(default="general", max_length=80)
+    evidence_root_id: str | None = Field(default=None, max_length=160)
+    allowed_chapter_ids: list[int] | None = None
+    note: str = Field(default="", max_length=1000)
+
+
+def _project_p1_behavior_summary_for_ui(raw: dict[str, Any]) -> dict[str, Any]:
+    """Project P1 behavior/scaffold/retest summary into a calm, zero-jargon UI contract."""
+    raw_sug = raw.get("proactive_suggestion") or {}
+    proactive_suggestion: dict[str, Any] | None = None
+    if raw_sug.get("eligible") is True:
+        sug_meta = raw_sug.get("suggestion") if isinstance(raw_sug.get("suggestion"), dict) else {}
+        skill_label = str(raw_sug.get("skill_label") or raw_sug.get("skill_key") or "关键条件").strip()
+        omissions = int(raw_sug.get("verified_omissions") or 0)
+        headline = str(
+            sug_meta.get("headline")
+            or sug_meta.get("summary")
+            or f"最近在「{skill_label}」上有 {omissions} 次同类遗漏，花 2 分钟练 1 组对比？"
+        ).strip()
+        evidence_quotes: list[dict[str, str]] = []
+        for item in raw_sug.get("canonical_evidence") or []:
+            if not isinstance(item, dict):
+                continue
+            rid = str(item.get("root_id") or "").strip()
+            quote = str(item.get("quote") or item.get("user_answer") or item.get("summary") or "").strip()
+            if not rid and not quote:
+                continue
+            evidence_quotes.append({
+                "root_id": rid or f"ev_{len(evidence_quotes) + 1}",
+                "quote": quote[:240],
+                "occurred_at": str(item.get("occurred_at") or ""),
+            })
+        proactive_suggestion = {
+            "eligible": True,
+            "skill_key": str(raw_sug.get("skill_key") or raw.get("skill_key") or "check_key_condition"),
+            "headline": headline[:160],
+            "action_label": str(sug_meta.get("action_label") or "试 1 题")[:32],
+            "evidence_count": int(raw_sug.get("displayed_count") or raw_sug.get("verified_root_count") or 0),
+            "evidence_quotes": evidence_quotes[:5],
+        }
+
+    raw_sc = raw.get("scaffold_hint") or {}
+    ui_mode = str(raw_sc.get("ui_hint_mode") or "on_demand_only")
+    if ui_mode not in ("line", "chip", "on_demand_only"):
+        ui_mode = "on_demand_only"
+    on_demand = [
+        str(x).strip()
+        for x in (raw_sc.get("on_demand_hints") or [])
+        if str(x).strip()
+    ]
+    scaffold_hint: dict[str, Any] | None = {
+        "skill_key": str(raw_sc.get("skill_key") or raw.get("skill_key") or "check_key_condition"),
+        "ui_hint_mode": ui_mode,
+        "hint_text": "" if ui_mode == "on_demand_only" else str(raw_sc.get("hint_text") or "").strip(),
+        "on_demand_hints": on_demand[:3],
+        "routine_reminders_paused": bool(raw_sc.get("routine_reminders_paused")),
+    }
+
+    raw_rt = raw.get("retest_status") or {}
+    raw_sig = raw.get("report_signals") or {}
+    facts = raw_sig.get("before_after_facts") if isinstance(raw_sig.get("before_after_facts"), dict) else {}
+    then_summary = str(facts.get("then_answer") or "").strip() or None
+    now_summary = str(facts.get("now_capability") or "").strip() or None
+    retest_status: dict[str, Any] | None = None
+    if raw_rt.get("anchor_at") is not None or then_summary or now_summary:
+        meets = bool(raw_rt.get("meets_48h_no_help"))
+        raw_status = str(raw_rt.get("status") or "unknown")
+        ui_status = "ready_48h" if meets else ("unknown" if raw_status == "unknown" else "too_early")
+        retest_status = {
+            "status": ui_status,
+            "meets_48h_no_help": meets,
+            "elapsed_utc_hours": raw_rt.get("elapsed_utc_hours"),
+            "badge_label": str(raw_rt.get("badge_label") or ("独立复测" if meets else "间隔待确认")),
+            "then_summary": then_summary,
+            "now_summary": now_summary,
+        }
+
+    trace = raw_sc.get("trace") if isinstance(raw_sc.get("trace"), list) else []
+    independent_completed = int(raw_sc.get("independent_pass_count") or 0)
+    independent_opportunities = sum(
+        1
+        for entry in trace
+        if isinstance(entry, dict)
+        and entry.get("stage") in ("independent_try", "delayed_verify")
+        and entry.get("outcome") not in ("undelivered", "unknown")
+    )
+    if independent_opportunities < independent_completed:
+        independent_opportunities = independent_completed
+
+    retest_48h_passed = int(raw_sig.get("verified_independent_retest_count") or 0)
+    retest_48h_total = retest_48h_passed
+    novel_transfer_passed = int(raw_sig.get("joint_seven_day_novel_pass_count") or 0)
+    has_comparable_data = bool(
+        independent_opportunities > 0
+        or retest_48h_total > 0
+        or novel_transfer_passed > 0
+    )
+
+    return {
+        "proactive_suggestion": proactive_suggestion,
+        "scaffold_hint": scaffold_hint,
+        "retest_status": retest_status,
+        "report_signals": {
+            "independent_completed": independent_completed,
+            "independent_opportunities": independent_opportunities,
+            "retest_48h_passed": retest_48h_passed,
+            "retest_48h_total": retest_48h_total,
+            "novel_transfer_passed": novel_transfer_passed,
+            "has_comparable_data": has_comparable_data,
+        },
+    }
+
+
+@router.get("/p1/pattern-map")
+async def get_p1_exam_pattern_map(
+    folder_path: str | None = Query(default=None, max_length=500),
+    material_id: int | None = Query(default=None, ge=1),
+    subject: str | None = Query(default=None, max_length=120),
+    capability_tag: str | None = Query(default=None, max_length=120),
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> dict[str, Any]:
+    """Build cross-exam/material pattern map with strict reserved & owner isolation."""
+    uid = int(current_user.id)
+    mat_ids: list[int] | None = None
+    if material_id is not None:
+        await _require_owned_material(db, uid, material_id)
+        mat_ids = [int(material_id)]
+    from app.services.exam_pattern_map_service import build_exam_pattern_map
+
+    return await build_exam_pattern_map(
+        db,
+        uid,
+        folder_path=folder_path,
+        material_ids=mat_ids,
+        subject=subject,
+        capability_tag=capability_tag,
+    )
+
+
+@router.post("/p1/pattern-interleaving")
+async def create_p1_pattern_interleaving_drill(
+    body: P1PatternInterleavingRequest,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> dict[str, Any]:
+    """Plan a mixed confusable pattern drill with method names hidden from the learner."""
+    uid = int(current_user.id)
+    if body.material_ids:
+        for mid in body.material_ids:
+            await _require_owned_material(db, uid, int(mid))
+    from app.services.exam_pattern_map_service import plan_pattern_interleaving_practice
+
+    return await plan_pattern_interleaving_practice(
+        db,
+        uid,
+        folder_path=body.folder_path,
+        material_ids=body.material_ids,
+        subject=body.subject,
+        pattern_keys=body.pattern_keys,
+        max_items_per_pattern=body.max_items_per_pattern,
+        max_total_items=body.max_total_items,
+        user_requested=body.user_requested,
+    )
+
+
+@router.get("/p1/behavior-summary")
+async def get_p1_behavior_coach_summary(
+    skill_key: str | None = Query(default=None, max_length=120),
+    discipline_scope: str = Query(default="general", max_length=80),
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> dict[str, Any]:
+    """Return P1 behavior suggestion, zero-jargon scaffold hint, exact UTC 48h retest & growth signals."""
+    uid = int(current_user.id)
+    from app.services.p1_behavior_coach_service import build_p1_behavior_summary
+
+    raw = await build_p1_behavior_summary(
+        db,
+        uid,
+        skill_key=skill_key,
+        discipline_scope=discipline_scope,
+    )
+    return _project_p1_behavior_summary_for_ui(raw)
+
+
+@router.post("/p1/behavior-feedback")
+async def submit_p1_behavior_feedback(
+    body: P1BehaviorFeedbackRequest,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> dict[str, Any]:
+    """Persist learner behavior/scaffold feedback (dismiss, exclude evidence, opt-out, hint request)."""
+    uid = int(current_user.id)
+    from app.services.p1_behavior_coach_service import (
+        build_p1_behavior_summary,
+        record_behavior_feedback,
+        record_scaffold_event,
+    )
+
+    if body.action == "opt_out_hint":
+        await record_scaffold_event(
+            db,
+            uid,
+            discipline_scope=body.discipline_scope,
+            skill_key=body.skill_key,
+            opt_out=True,
+            declined=True,
+            action="opt_out_hint",
+        )
+    elif body.action == "request_hint":
+        await record_scaffold_event(
+            db,
+            uid,
+            discipline_scope=body.discipline_scope,
+            skill_key=body.skill_key,
+            help_requested=True,
+            hint_used=True,
+            hint_exposure="on_demand",
+            action="request_hint",
+        )
+    else:
+        await record_behavior_feedback(
+            db,
+            uid,
+            action=body.action,
+            skill_key=body.skill_key,
+            evidence_root_id=body.evidence_root_id,
+            allowed_chapter_ids=body.allowed_chapter_ids,
+            note=body.note,
+        )
+
+    await db.flush()
+    raw = await build_p1_behavior_summary(
+        db,
+        uid,
+        skill_key=body.skill_key,
+        discipline_scope=body.discipline_scope,
+    )
+    return {
+        "ok": True,
+        "action": body.action,
+        "summary": _project_p1_behavior_summary_for_ui(raw),
+    }

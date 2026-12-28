@@ -1,4 +1,5 @@
 import { apiFetch } from './apiClient'
+import type { P1RetestStatus } from './questionDistillationApi'
 
 export type TodayPrimaryActionKind =
   | 'due_retest'
@@ -21,6 +22,7 @@ export interface TodayPrimaryAction {
   cta: string
   route: string
   estimated_minutes?: number
+  retest_status?: P1RetestStatus | null
   meta?: Record<string, unknown>
 }
 

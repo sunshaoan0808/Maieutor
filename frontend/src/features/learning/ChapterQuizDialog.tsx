@@ -1,6 +1,11 @@
 import { FeedbackComparison } from './FeedbackComparison'
 import { QuestionDisputePopover } from './QuestionDisputePopover'
+import { QuestionScaffoldHint } from './QuestionScaffoldHint'
 import { QuestionVariantStrip } from './QuestionVariantStrip'
+import {
+  submitP1BehaviorFeedback,
+  type P1ScaffoldHint,
+} from '../../services/questionDistillationApi'
 import { MasteryDelta } from '../../ui/MasteryDelta'
 import { ConceptProgress } from '../../ui/ConceptProgress'
 import { useEffect, useRef, useState } from 'react'
@@ -31,8 +36,22 @@ const storage = {
   },
 }
 
-export function ChapterQuizDialog({ open, onOpenChange, chapterId, studySessionId }: {
-  open: boolean; onOpenChange: (value: boolean) => void; chapterId: number; studySessionId?: number | null
+export function ChapterQuizDialog({
+  open,
+  onOpenChange,
+  chapterId,
+  studySessionId,
+  scaffoldHint,
+  onRequestScaffoldHint,
+  onOptOutScaffoldHint,
+}: {
+  open: boolean
+  onOpenChange: (value: boolean) => void
+  chapterId: number
+  studySessionId?: number | null
+  scaffoldHint?: P1ScaffoldHint | null
+  onRequestScaffoldHint?: (skillKey: string, hintIndex: number) => void
+  onOptOutScaffoldHint?: (skillKey: string) => void
 }) {
   const en = getLocale() === 'en-US'
   const uid = useAuthStore(state => state.user?.id)
@@ -182,6 +201,24 @@ export function ChapterQuizDialog({ open, onOpenChange, chapterId, studySessionI
         keptConditions={question.kept_conditions}
         expectedShift={question.expected_shift}
         gradingMode={question.grading_mode}
+      />
+      <QuestionScaffoldHint
+        key={`${quiz.attempt_id}-${question.index}`}
+        scaffoldHint={question.scaffold_hint ?? scaffoldHint}
+        onRequestHint={(skillKey, hintIndex) => {
+          if (onRequestScaffoldHint) {
+            onRequestScaffoldHint(skillKey, hintIndex)
+          } else {
+            void submitP1BehaviorFeedback({ action: 'request_hint', skill_key: skillKey }).catch(() => undefined)
+          }
+        }}
+        onOptOut={skillKey => {
+          if (onOptOutScaffoldHint) {
+            onOptOutScaffoldHint(skillKey)
+          } else {
+            void submitP1BehaviorFeedback({ action: 'opt_out_hint', skill_key: skillKey }).catch(() => undefined)
+          }
+        }}
       />
       <Textarea disabled={busy} autoGrow maxHeight={250} maxLength={500} value={answers[String(index)] ?? ''}
         aria-label={en ? 'Your answer' : '你的回答'} onChange={e => updateAnswer(e.target.value)}

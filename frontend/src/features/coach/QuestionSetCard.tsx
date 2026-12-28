@@ -7,7 +7,12 @@ import { apiFetch, getApiErrorMessage } from '../../services/apiClient'
 import { appendQuestionSet } from '../../services/conversationApi'
 import { tr, trf } from '../../i18n'
 import { QuestionDisputePopover } from '../learning/QuestionDisputePopover'
+import { QuestionScaffoldHint } from '../learning/QuestionScaffoldHint'
 import { QuestionVariantStrip } from '../learning/QuestionVariantStrip'
+import {
+  submitP1BehaviorFeedback,
+  type P1ScaffoldHint,
+} from '../../services/questionDistillationApi'
 import s from './coach.module.css'
 
 type PromptFormat = 'free_text' | 'single_choice' | 'boolean'
@@ -31,6 +36,7 @@ type Prompt = {
   grading_mode?: string | null
   dispute_state?: string | null
   dispute_note?: string | null
+  scaffold_hint?: P1ScaffoldHint | null
 }
 type Source = {
   question_id: number
@@ -228,12 +234,24 @@ const compactQuestionPreview = (text: string) => {
   return clean.length > 36 ? clean.slice(0, 36) + '…' : clean
 }
 
-export function QuestionSetCard({ block, userId, conversationId, messageId, onAppend }: {
+export function QuestionSetCard({
+  block,
+  userId,
+  conversationId,
+  messageId,
+  onAppend,
+  scaffoldHints,
+  onRequestScaffoldHint,
+  onOptOutScaffoldHint,
+}: {
   block: QuestionSet
   userId: number
   conversationId: number
   messageId: number
   onAppend: (fragment: string, sourceId: string) => boolean
+  scaffoldHints?: Record<number, P1ScaffoldHint | null>
+  onRequestScaffoldHint?: (skillKey: string, hintIndex: number) => void
+  onOptOutScaffoldHint?: (skillKey: string) => void
 }) {
   const titleId = useId()
   const sourceId = `${conversationId}:${messageId}:${block.block_id}`
@@ -643,6 +661,23 @@ export function QuestionSetCard({ block, userId, conversationId, messageId, onAp
               expectedShift={question.expected_shift}
               revealExpectedShift={Boolean(itemResult)}
               gradingMode={question.grading_mode}
+            />
+            <QuestionScaffoldHint
+              scaffoldHint={question.scaffold_hint ?? scaffoldHints?.[question.id]}
+              onRequestHint={(skillKey, hintIndex) => {
+                if (onRequestScaffoldHint) {
+                  onRequestScaffoldHint(skillKey, hintIndex)
+                } else {
+                  void submitP1BehaviorFeedback({ action: 'request_hint', skill_key: skillKey }).catch(() => undefined)
+                }
+              }}
+              onOptOut={skillKey => {
+                if (onOptOutScaffoldHint) {
+                  onOptOutScaffoldHint(skillKey)
+                } else {
+                  void submitP1BehaviorFeedback({ action: 'opt_out_hint', skill_key: skillKey }).catch(() => undefined)
+                }
+              }}
             />
             {(ref || (question.question_source_id ?? question.parent_source_id)) && (
               <div className={s.questionMetaRow}>

@@ -68,6 +68,7 @@ export interface ReviewTaskItem extends ReviewHelp {
   mastery_status_after?: string | null
   progress_before?: import('./learningApi').ChapterProgressSnapshot | null
   progress_after?: import('./learningApi').ChapterProgressSnapshot | null
+  retest_status?: import('./questionDistillationApi').P1RetestStatus | null
   last_wrong_at?: string | null
   next_review_at?: string | null
 }

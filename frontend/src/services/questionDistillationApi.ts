@@ -444,3 +444,190 @@ export async function planTargetedPractice(
     },
   )
 }
+
+/* ---------- P1 Exam Pattern Map & Behavior Summary ---------- */
+
+export interface PatternMapSourceRef {
+  question_source_id: number
+  material_id: number
+  material_title: string
+  year: number | null
+  item_no: string
+  locator: string
+  page_no: number | null
+  stem_preview: string
+}
+
+export interface PatternMapExcludedYear {
+  year: number | null
+  material_id: number
+  title: string
+  reason: string
+}
+
+export interface ExamPatternGroup {
+  pattern_key: string
+  capability_tag: string
+  typical_condition_flip: string
+  appeared_years: number
+  comparable_years: number
+  year_coverage_label: string
+  years: number[]
+  exam_count: number
+  textbook_count: number
+  wrong_count: number
+  personal_status: 'unpracticed' | 'needs_attention' | 'steady'
+  representative_sources: PatternMapSourceRef[]
+}
+
+export interface ExamPatternMapResponse {
+  scope_label: string
+  comparable_years: number[]
+  excluded_years: PatternMapExcludedYear[]
+  total_exam_materials: number
+  comparable_exam_materials: number
+  patterns: ExamPatternGroup[]
+  interleaving_available: boolean
+}
+
+export interface GetExamPatternMapParams {
+  folderPath?: string | null
+  folder_path?: string | null
+  materialId?: number | null
+  material_id?: number | null
+  quiet?: boolean
+}
+
+export interface P1ProactiveSuggestion {
+  eligible: boolean
+  skill_key: string
+  headline: string
+  action_label: string
+  evidence_count: number
+  evidence_quotes: Array<{ root_id: string; quote: string; occurred_at: string }>
+}
+
+export interface P1ScaffoldHint {
+  skill_key: string
+  ui_hint_mode: 'line' | 'chip' | 'on_demand_only'
+  hint_text: string
+  on_demand_hints: string[]
+  routine_reminders_paused: boolean
+}
+
+export interface P1RetestStatus {
+  status: 'ready_48h' | 'too_early' | 'unknown'
+  meets_48h_no_help: boolean
+  elapsed_utc_hours: number | null
+  badge_label: string
+  then_summary: string | null
+  now_summary: string | null
+}
+
+export interface P1ReportSignals {
+  independent_completed: number
+  independent_opportunities: number
+  retest_48h_passed: number
+  retest_48h_total: number
+  novel_transfer_passed: number
+  has_comparable_data: boolean
+}
+
+export interface P1BehaviorSummaryResponse {
+  proactive_suggestion: P1ProactiveSuggestion | null
+  scaffold_hint: P1ScaffoldHint | null
+  retest_status: P1RetestStatus | null
+  report_signals: P1ReportSignals
+}
+
+export type P1BehaviorFeedbackAction =
+  | 'dismiss'
+  | 'exclude_evidence'
+  | 'narrow_scope'
+  | 'opt_out_hint'
+  | 'request_hint'
+
+export interface P1BehaviorFeedbackPayload {
+  action: P1BehaviorFeedbackAction
+  skill_key: string
+  evidence_root_id?: string
+  note?: string
+}
+
+export interface P1BehaviorFeedbackResponse {
+  ok?: boolean
+  status?: string
+  [key: string]: unknown
+}
+
+export async function getExamPatternMap(
+  params: GetExamPatternMapParams = {},
+): Promise<ExamPatternMapResponse> {
+  const query = new URLSearchParams()
+  const folderPath = params.folderPath ?? params.folder_path
+  const materialId = params.materialId ?? params.material_id
+  if (typeof folderPath === 'string' && folderPath.trim()) {
+    query.set('folder_path', folderPath.trim())
+  }
+  if (typeof materialId === 'number' && Number.isFinite(materialId) && materialId > 0) {
+    query.set('material_id', String(Math.round(materialId)))
+  }
+  const qs = query.toString()
+  const url = `/api/question-distillation/p1/pattern-map${qs ? `?${qs}` : ''}`
+  const opts: ApiFetchOptions = params.quiet ? { quiet: true } : {}
+  const data = await apiFetch<Partial<ExamPatternMapResponse>>(url, opts)
+  return {
+    scope_label: typeof data?.scope_label === 'string' ? data.scope_label : '',
+    comparable_years: Array.isArray(data?.comparable_years) ? data.comparable_years : [],
+    excluded_years: Array.isArray(data?.excluded_years) ? data.excluded_years : [],
+    total_exam_materials: Number(data?.total_exam_materials ?? 0),
+    comparable_exam_materials: Number(data?.comparable_exam_materials ?? 0),
+    patterns: Array.isArray(data?.patterns) ? data.patterns : [],
+    interleaving_available: Boolean(data?.interleaving_available),
+  }
+}
+
+export async function getP1BehaviorSummary(
+  params: { skillKey?: string | null; skill_key?: string | null; quiet?: boolean } = {},
+): Promise<P1BehaviorSummaryResponse> {
+  const query = new URLSearchParams()
+  const skillKey = params.skillKey ?? params.skill_key
+  if (typeof skillKey === 'string' && skillKey.trim()) {
+    query.set('skill_key', skillKey.trim())
+  }
+  const qs = query.toString()
+  const url = `/api/question-distillation/p1/behavior-summary${qs ? `?${qs}` : ''}`
+  const opts: ApiFetchOptions = params.quiet ? { quiet: true } : {}
+  const data = await apiFetch<Partial<P1BehaviorSummaryResponse>>(url, opts)
+  const rawSignals = data?.report_signals
+  return {
+    proactive_suggestion: data?.proactive_suggestion ?? null,
+    scaffold_hint: data?.scaffold_hint ?? null,
+    retest_status: data?.retest_status ?? null,
+    report_signals: {
+      independent_completed: Number(rawSignals?.independent_completed ?? 0),
+      independent_opportunities: Number(rawSignals?.independent_opportunities ?? 0),
+      retest_48h_passed: Number(rawSignals?.retest_48h_passed ?? 0),
+      retest_48h_total: Number(rawSignals?.retest_48h_total ?? 0),
+      novel_transfer_passed: Number(rawSignals?.novel_transfer_passed ?? 0),
+      has_comparable_data: Boolean(rawSignals?.has_comparable_data),
+    },
+  }
+}
+
+export async function submitP1BehaviorFeedback(
+  payload: P1BehaviorFeedbackPayload,
+): Promise<P1BehaviorFeedbackResponse> {
+  return apiFetch<P1BehaviorFeedbackResponse>(
+    '/api/question-distillation/p1/behavior-feedback',
+    {
+      method: 'POST',
+      body: JSON.stringify({
+        action: payload.action,
+        skill_key: payload.skill_key,
+        ...(payload.evidence_root_id ? { evidence_root_id: payload.evidence_root_id } : {}),
+        ...(payload.note ? { note: payload.note } : {}),
+      }),
+    },
+  )
+}
