@@ -54,6 +54,8 @@ export const qk = {
   providers: ['ai-settings', 'providers'] as const,
   materials: ['materials'] as const,
   materialSortPreferences: ['materials', 'sort-preferences'] as const,
+  questionSources: (materialId: number, chapterId?: number | null) =>
+    ['question-distillation', 'sources', materialId, chapterId ?? 'all'] as const,
   wrongQuestions: ['wrong-questions'] as const,
   intervention: ['interventions', 'daily'] as const,
 }

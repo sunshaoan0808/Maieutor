@@ -276,6 +276,23 @@ COACH_READ_TOOLS['read_distilled_knowledge'] = ToolSpec(
 )
 
 
+class PlanTargetedPracticeArguments(ToolArguments):
+    material_id: int | None = Field(default=None, ge=1)
+    chapter_id: int | None = Field(default=None, ge=1)
+    target_goal: str = Field(default='', max_length=200)
+    count: int = Field(default=3, ge=1, le=5)
+    originals_only: bool = False
+
+
+COACH_READ_TOOLS['plan_targeted_practice'] = ToolSpec(
+    'plan_targeted_practice',
+    '从用户已上传的教材/真题三层蒸馏题源中做 0 秒冷启动专项选题：优先挑出改变关键条件的高区分度代表原题（含卷尾题），返回题面、可用级别与 Tier 1/2 考点骨架；随后可结合 present_question_set 展示或直接针对用户错答实时构造最小反例。正式独立核验或“先讲不考”期间自动禁用。',
+    PlanTargetedPracticeArguments,
+    label='专项题源规划',
+    result_cap=10000,
+)
+
+
 class RememberArguments(ToolArguments):
     key: str = Field(min_length=1, max_length=100)
     value: str = Field(min_length=1, max_length=1000)
@@ -1394,7 +1411,7 @@ _CONTEXTUAL_TOOL_HINTS: tuple[tuple[re.Pattern[str], tuple[str, ...]], ...] = (
     (re.compile(r"(?:设计|规划|制定|新建|创建|生成|做(?:一?个|一条)?).{0,8}(?:学习)?路线|从零学"), ("create_learning_roadmap", "get_learning_roadmap", "prepare_roadmap_changes")),
     (re.compile(r"路线|学习路径|阶段|roadmap", re.I), ("get_learning_roadmap", "prepare_roadmap_changes")),
     (re.compile(r"原图|配图|插图|截图|图中|看图|图片"), ("list_material_images", "inspect_material_image")),
-    (re.compile(r"错题|出题|测验|题卡|自测|考考我|练习题|quiz", re.I), ("present_question_set", "search_wrong_questions")),
+    (re.compile(r"错题|出题|测验|题卡|自测|考考我|练习题|专项训练|举一反三|最小反例|quiz", re.I), ("present_question_set", "plan_targeted_practice", "search_wrong_questions")),
     (re.compile(r"思维导图|脑图|导图|mindmap", re.I), ("present_mindmap",)),
     (re.compile(r"记笔记|写进笔记|整理成笔记|存到笔记"), ("create_note",)),
     (re.compile(r"复习|排期|遗忘|闪卡|记忆卡|anki|fsrs", re.I), ("get_review_queue", "create_review_cards")),

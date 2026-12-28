@@ -460,8 +460,10 @@ async def _distill_text_segments(
     timeout: float,
     reasoning_budget: int,
     base_max_tokens: int = 1800,
+    grounding_text: str | None = None,
 ) -> tuple[dict[str, Any], str, int, int]:
     """Run single-pass distillation when full_text fits, or lossless multi-segment map-merge."""
+    verify_source = grounding_text if grounding_text is not None else full_text
     input_budget = _resolve_distillation_input_token_budget(
         provider,
         CHAPTER_SYSTEM_PROMPT,
@@ -483,7 +485,7 @@ async def _distill_text_segments(
         )
         parsed = parse_structured_json(raw_reply)
         payload, verified_status = verify_chapter_distillation(
-            full_text,
+            verify_source,
             parsed,
             chapter_id=chapter_id,
             source_hash_val=source_hash_val,
@@ -514,7 +516,7 @@ async def _distill_text_segments(
         total_calls += 1
         parsed = parse_structured_json(raw_reply)
         seg_payload, _ = verify_chapter_distillation(
-            full_text,
+            verify_source,
             parsed,
             chapter_id=chapter_id,
             source_hash_val=source_hash_val,
@@ -2080,6 +2082,16 @@ async def run_chapter_distillation(
                 return {"status": "skipped", "reason": "no_provider"}
 
     # Release DB session completely before external model call.
+    prose_text = text
+    has_exercise_partition = False
+    try:
+        from app.services.question_source_service import partition_textbook_content
+        part = partition_textbook_content(text, title=ch_title)
+        if part.get("exercise_text") and len(part.get("body_text") or "") >= 200:
+            prose_text = part["body_text"]
+            has_exercise_partition = True
+    except Exception:
+        pass
     model_name = str(getattr(provider, "model", type(provider).__name__))[:120]
     timeout = resolve_silent_timeout(
         provider,
@@ -2087,12 +2099,12 @@ async def run_chapter_distillation(
         local_timeout=settings.SILENT_LOCAL_DISTILLATION_TIMEOUT_SECONDS,
     )
     reasoning_budget = max(4800, int(settings.SILENT_DISTILLATION_REASONING_MAX_TOKENS))
-    est_tokens = max(1400, estimate_tokens(text) + 1800)
+    est_tokens = max(1400, estimate_tokens(prose_text) + 1800)
     model_calls = 1
     try:
         payload, verified_status, model_calls, est_tokens = await _distill_text_segments(
             provider,
-            full_text=text,
+            full_text=prose_text,
             header=f"教材：《{mat_title}》\n章节：《{ch_title}》",
             chapter_id=int(chapter_id),
             source_hash_val=s_hash,
@@ -2100,6 +2112,7 @@ async def run_chapter_distillation(
             timeout=timeout,
             reasoning_budget=reasoning_budget,
             base_max_tokens=1800,
+            grounding_text=text,
         )
     except Exception as exc:
         err_code, err_detail = classify_silent_ai_failure(exc)
@@ -2181,6 +2194,19 @@ async def run_chapter_distillation(
             existing_row.updated_at = current
             row = existing_row
         await db.flush()
+
+        # Index chapter exercises/examples into Tier 0 question_sources (0 LLM tokens)
+        # so prose distillation and question distillation stay cleanly partitioned.
+        if has_exercise_partition:
+            try:
+                from app.services.question_source_service import sync_material_question_sources
+                live_mat = await db.get(Material, int(material_id))
+                if live_mat is not None:
+                    await sync_material_question_sources(
+                        db, int(user_id), live_mat, chapter=live_ch, source_kind="chapter",
+                    )
+            except Exception:
+                logger.debug("Tier 0 chapter exercise sync skipped for chapter=%s", chapter_id, exc_info=True)
 
         db.add(AgentJob(
             id=uuid4().hex,
@@ -2462,6 +2488,16 @@ async def run_document_distillation(
             except Exception:
                 return {"status": "skipped", "reason": "no_provider"}
 
+    prose_text = text
+    has_doc_exercise_partition = False
+    try:
+        from app.services.question_source_service import partition_textbook_content
+        part = partition_textbook_content(text, title=mat_title)
+        if part.get("exercise_text") and len(part.get("body_text") or "") >= 200:
+            prose_text = part["body_text"]
+            has_doc_exercise_partition = True
+    except Exception:
+        pass
     model_name = str(getattr(provider, "model", type(provider).__name__))[:120]
     timeout = resolve_silent_timeout(
         provider,
@@ -2472,7 +2508,7 @@ async def run_document_distillation(
     try:
         payload, verified_status, _, _ = await _distill_text_segments(
             provider,
-            full_text=text,
+            full_text=prose_text,
             header=f"资料：《{mat_title}》（单篇整文）",
             chapter_id=0,
             source_hash_val=s_hash,
@@ -2480,6 +2516,7 @@ async def run_document_distillation(
             timeout=timeout,
             reasoning_budget=reasoning_budget,
             base_max_tokens=1800,
+            grounding_text=text,
         )
     except Exception as exc:
         err_code, _ = classify_silent_ai_failure(exc)
@@ -2537,6 +2574,12 @@ async def run_document_distillation(
             )
             db.add(row)
         await db.flush()
+        if has_doc_exercise_partition:
+            try:
+                from app.services.question_source_service import sync_material_question_sources
+                await sync_material_question_sources(db, int(user_id), live_mat, source_kind="textbook")
+            except Exception:
+                logger.debug("Tier 0 doc exercise sync skipped for material=%s", material_id, exc_info=True)
         return {
             "status": "completed",
             "distillation_id": int(row.id),

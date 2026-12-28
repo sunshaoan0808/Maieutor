@@ -17,6 +17,7 @@ import {
   DistillationTogglePill,
   useMaterialDistillation,
 } from './DistillationProgressBar'
+import { QuestionDistillationPill } from './QuestionDistillationPill'
 import { ScannedPdfOcrBar } from './ScannedPdfOcrBar'
 import { SelectionPopover, type SelectionTarget } from '../coach/SelectionPopover'
 import { useCompanion } from '../companion/companionStore'
@@ -1640,6 +1641,7 @@ export const MaterialReader = memo(function MaterialReader({
                         expanded={distillExpanded}
                         onToggle={() => setDistillPanelChoice({ materialId: material.id, open: !distillExpanded })}
                       />
+                      <QuestionDistillationPill materialId={material.id} />
                       <div className={s.viewSwitch}>
                         <Segmented size="sm" ariaLabel={tr('资料视图切换')} value={readerView} onChange={setReaderView}
                           options={[
@@ -1726,11 +1728,18 @@ export const MaterialReader = memo(function MaterialReader({
                     {trf('已定位到「{0}」', [shortTitle])}
                   </span>
                   {targetChapter && (
-                    <ChapterDistillationBar
-                      materialId={material.id}
-                      chapterId={targetChapter.id}
-                      variant="pill"
-                    />
+                    <>
+                      <ChapterDistillationBar
+                        materialId={material.id}
+                        chapterId={targetChapter.id}
+                        variant="pill"
+                      />
+                      <QuestionDistillationPill
+                        materialId={material.id}
+                        chapterId={targetChapter.id}
+                        compact
+                      />
+                    </>
                   )}
                   <div className={s.outlineActionBtns}>
                     <Button

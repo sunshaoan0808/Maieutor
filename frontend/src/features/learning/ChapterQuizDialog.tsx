@@ -1,4 +1,6 @@
 import { FeedbackComparison } from './FeedbackComparison'
+import { QuestionDisputePopover } from './QuestionDisputePopover'
+import { QuestionVariantStrip } from './QuestionVariantStrip'
 import { MasteryDelta } from '../../ui/MasteryDelta'
 import { ConceptProgress } from '../../ui/ConceptProgress'
 import { useEffect, useRef, useState } from 'react'
@@ -161,8 +163,26 @@ export function ChapterQuizDialog({ open, onOpenChange, chapterId, studySessionI
       {quiz?.status.startsWith('grading') ? (en ? 'Your answers are saved. No result is recorded until grading succeeds.' : '答案已保存，判分成功后才会记录结果。') : (en ? 'No questions or scores are fabricated. You can retry this attempt.' : '本次尚未生成有效题目或分数，可以重试。')}
     </Notice>}
     {quiz?.status === 'ready' && question && <div className={s.qItem}>
-      <p>{index + 1} / 3</p>
+      <div className={s.qItemHead}>
+        <p>{index + 1} / 3</p>
+        {(question.question_source_id ?? question.parent_source_id) ? (
+          <QuestionDisputePopover
+            sourceId={Number(question.question_source_id ?? question.parent_source_id)}
+            disputeState={question.dispute_state}
+            disputeNote={question.dispute_note}
+            compact
+          />
+        ) : null}
+      </div>
       <h3>{question.question}</h3>
+      <QuestionVariantStrip
+        isVariant={question.is_variant}
+        goal={question.goal}
+        changedConditions={question.changed_conditions}
+        keptConditions={question.kept_conditions}
+        expectedShift={question.expected_shift}
+        gradingMode={question.grading_mode}
+      />
       <Textarea disabled={busy} autoGrow maxHeight={250} maxLength={500} value={answers[String(index)] ?? ''}
         aria-label={en ? 'Your answer' : '你的回答'} onChange={e => updateAnswer(e.target.value)}
         placeholder={en ? 'Answer in your own words' : '用自己的话回答'} />
@@ -179,7 +199,26 @@ export function ChapterQuizDialog({ open, onOpenChange, chapterId, studySessionI
         <h3>{result.score} / 100</h3>
         <p>{result.feedback}</p>
         {result.items.map(item => <article key={item.index} className={s.qItem}>
-          <h4>{item.verdict === 'correct' ? '✅' : item.verdict === 'partial' ? '🟡' : '❌'} {en ? ({correct: 'Correct', partial: 'Partly correct', wrong: 'Incorrect'}[item.verdict]) : ({correct: '正确', partial: '部分正确', wrong: '不正确'}[item.verdict])} · {item.index + 1}. {item.question}</h4>
+          <div className={s.qItemHead}>
+            <h4>{item.verdict === 'correct' ? '✅' : item.verdict === 'partial' ? '🟡' : '❌'} {en ? ({correct: 'Correct', partial: 'Partly correct', wrong: 'Incorrect'}[item.verdict]) : ({correct: '正确', partial: '部分正确', wrong: '不正确'}[item.verdict])} · {item.index + 1}. {item.question}</h4>
+            {(item.question_source_id ?? item.parent_source_id) ? (
+              <QuestionDisputePopover
+                sourceId={Number(item.question_source_id ?? item.parent_source_id)}
+                disputeState={item.dispute_state}
+                disputeNote={item.dispute_note}
+                compact
+              />
+            ) : null}
+          </div>
+          <QuestionVariantStrip
+            isVariant={item.is_variant}
+            goal={item.goal}
+            changedConditions={item.changed_conditions}
+            keptConditions={item.kept_conditions}
+            expectedShift={item.expected_shift}
+            revealExpectedShift
+            gradingMode={item.grading_mode}
+          />
           <p><strong>{en ? 'Your answer' : '你的回答'}：</strong>{item.user_answer}</p>
           <p><strong>{en ? 'Reference points' : '参考要点'}：</strong>{item.reference_answer}</p>
           <p>{item.explanation}</p>

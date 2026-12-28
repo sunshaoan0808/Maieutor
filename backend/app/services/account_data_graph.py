@@ -86,6 +86,8 @@ JSON_REDACT_COLUMNS = frozenset({
     "chapter_quiz_attempts.questions_json", "chapter_quiz_attempts.answers_json",
     "chapter_quiz_attempts.grade_json", "chapter_quiz_attempts.source_json",
     "chapter_quiz_attempts.wrong_question_ids_json",
+    "question_sources.options_json", "question_sources.answer_source_ref",
+    "question_sources.page_image_refs", "question_analyses.payload_json",
 })
 _SECRET_TERMS = ("password", "token", "secret", "api_key", "apikey",
                  "credential", "authorization", "cookie", "private_key")

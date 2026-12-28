@@ -165,20 +165,53 @@ class MaterialService:
                     logger.warning("PDF 快速目录解析降级: %s", safe_exception_summary(exc))
                     fast_outline = None
                 if fast_outline:
+                    from app.services.pdf_ocr_service import (
+                        detect_pua_or_formula_corruption,
+                        probe_pdf_text_quality,
+                    )
+
                     page_count = int(fast_outline.get("page_count") or 0) or None
                     file_size_bytes = abs_extract_path.stat().st_size if abs_extract_path.exists() else 0
                     is_scanned = bool(fast_outline.get("is_scanned"))
-                    pdf_text_layer = not is_scanned
+                    sample_text = str(fast_outline.get("sample_text") or "")
                     entries = list(fast_outline.get("entries") or [])
                     large_pdf = (
                         (page_count or 0) >= int(settings.PDF_LAZY_PAGE_THRESHOLD)
                         or file_size_bytes >= int(settings.PDF_LAZY_SIZE_MB) * 1024 * 1024
                     )
-                    if is_scanned or (large_pdf and entries):
+
+                    formula_corrupted = detect_pua_or_formula_corruption(sample_text)["corrupted"]
+                    if not is_scanned and not formula_corrupted and large_pdf:
+                        try:
+                            quality_probe = await asyncio.to_thread(probe_pdf_text_quality, abs_extract_path)
+                        except Exception as exc:
+                            logger.debug("PDF 文本质量探针降级: %s", safe_exception_summary(exc))
+                            quality_probe = None
+                        if quality_probe and quality_probe.get("needs_visual_ocr"):
+                            if quality_probe.get("has_formula_corruption"):
+                                formula_corrupted = True
+                                logger.warning(
+                                    "检测到 PDF 公式/字体乱码，切换视觉 OCR 路径 file=%s reason=%s count=%s",
+                                    file_path,
+                                    quality_probe.get("ocr_reason"),
+                                    quality_probe.get("corrupted_char_count"),
+                                )
+                            elif quality_probe.get("is_scanned"):
+                                is_scanned = True
+
+                    needs_visual_ocr = is_scanned or formula_corrupted
+                    pdf_text_layer = not needs_visual_ocr
+                    if needs_visual_ocr or (large_pdf and entries):
                         use_lazy_pdf = True
                         lazy_pdf_entries = entries
-                        content = str(fast_outline.get("sample_text") or "")
-                        if is_scanned:
+                        if formula_corrupted:
+                            # Never persist garbled MathType PUA text into Material.content;
+                            # keep only the clean outline header if present.
+                            header = sample_text.split("\n\n", 1)[0] if sample_text.startswith("## 目录骨架") else ""
+                            content = header if (header and not detect_pua_or_formula_corruption(header)["corrupted"]) else ""
+                        else:
+                            content = sample_text
+                        if needs_visual_ocr:
                             content_status = "pending"
                             outline_status = "scanned"
                         else:
@@ -186,6 +219,7 @@ class MaterialService:
                             outline_status = "ready" if entries else "pending"
 
             if not use_lazy_pdf:
+                extract_failed = False
                 try:
                     if is_text_like:
                         extracted = await asyncio.to_thread(
@@ -214,12 +248,50 @@ class MaterialService:
                 except TimeoutError:
                     logger.warning("资料文本提取超时，已终止解析进程: %s", file_path)
                     extracted = None
+                    extract_failed = True
                 except RuntimeError as exc:
                     logger.warning("资料文本提取进程失败: %s", safe_exception_summary(exc))
                     extracted = None
+                    extract_failed = True
                 if extracted:
-                    content = extracted
-                    content_status = "extracted"
+                    if is_pdf_material:
+                        from app.services.pdf_ocr_service import detect_pua_or_formula_corruption
+
+                        corr = detect_pua_or_formula_corruption(extracted)
+                        if corr["corrupted"]:
+                            logger.warning(
+                                "检测到 PDF 提取文本含公式/PUA 乱码，转入视觉 OCR 兜底 file=%s reason=%s count=%s",
+                                file_path,
+                                corr["reason"],
+                                corr["corrupted_char_count"],
+                            )
+                            content = ""
+                            content_status = "pending"
+                            outline_status = "scanned"
+                            pdf_text_layer = False
+                            if fast_outline and fast_outline.get("entries"):
+                                lazy_pdf_entries = list(fast_outline.get("entries") or [])
+                            elif page_count and page_count >= 1:
+                                lazy_pdf_entries = [{
+                                    "title": f"全文（第 1–{page_count} 页）",
+                                    "level": 1,
+                                    "page_start": 1,
+                                    "page_end": page_count,
+                                }]
+                        else:
+                            content = extracted
+                            content_status = "extracted"
+                    else:
+                        content = extracted
+                        content_status = "extracted"
+                elif is_pdf_material and not extract_failed:
+                    # 0-char PDF without parser error: route to visual OCR instead of dead-ending as failed.
+                    content = ""
+                    content_status = "pending"
+                    outline_status = "scanned"
+                    pdf_text_layer = False
+                    if fast_outline and fast_outline.get("entries"):
+                        lazy_pdf_entries = list(fast_outline.get("entries") or [])
                 else:
                     content_status = "failed"
         elif not file_path:
@@ -631,8 +703,18 @@ class MaterialService:
         from app.models.session import StudySession
         from app.models.note import Note
         from app.models.concept import ConceptLink, ConceptSourceEvidence
+        from app.models.question_distillation import QuestionAnalysis, QuestionSource
 
         chapters = select(Chapter.id).where(Chapter.material_id == material_id)
+        q_sources = select(QuestionSource.id).where(
+            QuestionSource.user_id == int(user_id),
+            or_(
+                QuestionSource.source_id == int(material_id),
+                QuestionSource.chapter_id.in_(chapters),
+            ),
+        )
+        await self.db.execute(delete(QuestionAnalysis).where(QuestionAnalysis.question_source_id.in_(q_sources)))
+        await self.db.execute(delete(QuestionSource).where(QuestionSource.id.in_(q_sources)))
         questions = select(Question.id).where(Question.chapter_id.in_(chapters))
         wrongs = select(WrongQuestion.id).where(WrongQuestion.question_id.in_(questions))
         tasks = select(Task.id).join(Goal).where(Goal.material_id == material_id)
@@ -1008,9 +1090,13 @@ class MaterialService:
         extracted_now, subchapters_created = False, 0
         next_content = ch_content
         next_status = ch_status
+        ocr_reason: Optional[str] = None
+        corruption_details: Optional[dict[str, Any]] = None
         missing = ch_status != "scanned" and not ch_content.strip()
         if missing:
             if source is not None and source.is_file() and ch_page_start is not None:
+                from app.services.pdf_ocr_service import detect_pua_or_formula_corruption
+
                 blocks = []
                 p_start, p_end = int(ch_page_start), int(ch_page_end or ch_page_start)
                 # Bound each speculative unit; a new focus gets control between
@@ -1025,10 +1111,21 @@ class MaterialService:
                         blocks.append(piece)
                 text = "\n\n".join(blocks)
                 if text.strip():
-                    next_content, next_status = text, "ready"
-                    extracted_now = True
+                    corruption = detect_pua_or_formula_corruption(text)
+                    if corruption["corrupted"]:
+                        next_content, next_status = "", "scanned"
+                        ocr_reason = corruption["reason"]
+                        corruption_details = corruption
+                        logger.warning(
+                            "检测到 PDF 章节公式/PUA 乱码，转入视觉 OCR 兜底 material=%s chapter=%s reason=%s count=%s",
+                            material_id, chapter_id, corruption["reason"], corruption["corrupted_char_count"],
+                        )
+                    else:
+                        next_content, next_status = text, "ready"
+                        extracted_now = True
                 else:
                     next_status = "scanned"
+                    ocr_reason = "scanned"
             elif (mat_content and ch_source_start is not None and ch_source_end is not None
                   and 0 <= ch_source_start < ch_source_end <= len(mat_content)):
                 text = mat_content[int(ch_source_start):int(ch_source_end)].strip()
@@ -1244,7 +1341,7 @@ class MaterialService:
                 except Exception:
                     await self.db.rollback()
 
-        return {
+        result: dict[str, Any] = {
             "chapter_id": chapter_id, "material_id": material_id, "title": ch_title,
             "page_start": ch_page_start, "page_end": ch_page_end,
             "content_status": ch_status, "content": ch_content,
@@ -1252,6 +1349,19 @@ class MaterialService:
             "subchapters_created": subchapters_created,
             "subchapters": children_summary,
         }
+        if ch_status == "scanned":
+            from app.services.pdf_ocr_service import build_ocr_fallback_warning
+
+            result["needs_visual_ocr"] = True
+            result["ocr_reason"] = ocr_reason or "scanned"
+            if corruption_details is not None:
+                result["corruption_details"] = corruption_details
+                result["ocr_warning"] = build_ocr_fallback_warning(
+                    ocr_reason,
+                    vision_available=False,
+                    corrupted_char_count=int(corruption_details.get("corrupted_char_count") or 0),
+                )
+        return result
 
 
 def get_material_service(db: AsyncSession) -> MaterialService:

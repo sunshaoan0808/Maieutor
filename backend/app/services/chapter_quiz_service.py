@@ -1,5 +1,6 @@
 """Durable active-practice attempts, isolated from formal review scheduling."""
 import hashlib
+import re
 from contextlib import asynccontextmanager
 from datetime import timedelta
 from uuid import uuid4
@@ -52,6 +53,179 @@ async def get_sibling_exam_reference(
         max_chars=max_chars,
         max_files=max_materials,
     )
+
+
+async def _select_representative_exercises(
+    db,
+    uid: int,
+    material_id: int | None,
+    chapter_id: int | None,
+    exercises,
+    *,
+    limit: int = 12,
+) -> list[dict]:
+    """Select diverse, high-discrimination exercises across the FULL exercise set.
+
+    Replaces the legacy ``exercises[:5]`` head truncation:
+    - When Tier 0 ``QuestionSource`` + Tier 1 ``QuestionAnalysis(tier="tier1_scan")``
+      rows exist, prioritizes ``novel_vs_sibling=True`` and diverse
+      ``capability_tag`` / ``structural_signature`` items across the entire chapter
+      (including tail items like Q9 or Q120) while excluding ``reserved`` and
+      ``disputed`` items.
+    - When Tier 1 hasn't run yet, performs deterministic structural diversity
+      selection across ALL exercises so a condition-flipping exercise at the tail
+      always wins over repetitive number-swap drills at the head.
+    """
+    from app.models.question_distillation import QuestionAnalysis, QuestionSource
+    from app.services.targeted_practice_service import (
+        DiversityCandidate,
+        select_diverse_candidates,
+    )
+
+    def _norm_key(text: str) -> str:
+        return re.sub(r"\s+", " ", str(text or "")).strip().casefold()
+
+    raw_items: list[tuple[str, int | None]] = []
+    for item in exercises or ():
+        if isinstance(item, dict):
+            prompt = str(item.get("question") or item.get("prompt") or "").strip()
+            line = item.get("line")
+        else:
+            prompt = str(getattr(item, "prompt", None) or getattr(item, "question", "") or "").strip()
+            line = getattr(item, "line", None)
+        if prompt:
+            raw_items.append((prompt, int(line) if line is not None else None))
+
+    sources: list[QuestionSource] = []
+    reserved_lines: set[int] = set()
+    reserved_stems: set[str] = set()
+    tier1_by_source: dict[int, QuestionAnalysis] = {}
+
+    if db is not None and uid and (chapter_id is not None or material_id is not None):
+        stmt = select(QuestionSource).where(
+            QuestionSource.user_id == int(uid),
+            QuestionSource.is_active.is_(True),
+            QuestionSource.dispute_state != "disputed",
+        )
+        if chapter_id is not None:
+            stmt = stmt.where(QuestionSource.chapter_id == int(chapter_id))
+        else:
+            stmt = stmt.where(QuestionSource.source_id == int(material_id))
+        stmt = stmt.order_by(QuestionSource.line_no.asc(), QuestionSource.id.asc())
+        all_sources = list((await db.scalars(stmt)).all())
+        for src in all_sources:
+            if src.usability_level == "reserved":
+                if src.line_no is not None:
+                    reserved_lines.add(int(src.line_no))
+                reserved_stems.add(_norm_key(src.stem))
+            else:
+                sources.append(src)
+
+        if sources:
+            rev_by_id = {int(s.id): str(s.item_revision or "") for s in sources}
+            t1_rows = list(
+                (
+                    await db.scalars(
+                        select(QuestionAnalysis)
+                        .where(
+                            QuestionAnalysis.user_id == int(uid),
+                            QuestionAnalysis.question_source_id.in_(list(rev_by_id.keys())),
+                            QuestionAnalysis.tier == "tier1_scan",
+                            QuestionAnalysis.status.notin_(("superseded", "disputed", "disabled")),
+                        )
+                        .order_by(QuestionAnalysis.updated_at.desc(), QuestionAnalysis.id.desc())
+                    )
+                ).all()
+            )
+            for row in t1_rows:
+                sid = int(row.question_source_id)
+                if sid not in tier1_by_source and str(row.item_revision or "") == rev_by_id.get(sid):
+                    tier1_by_source[sid] = row
+
+    source_by_stem: dict[str, QuestionSource] = {}
+    source_by_line: dict[int, QuestionSource] = {}
+    for src in sources:
+        skey = _norm_key(src.stem)
+        if skey and skey not in source_by_stem:
+            source_by_stem[skey] = src
+        if src.line_no is not None and int(src.line_no) not in source_by_line:
+            source_by_line[int(src.line_no)] = src
+
+    candidates: list[DiversityCandidate] = []
+    matched_source_ids: set[int] = set()
+    seen_stems: set[str] = set()
+
+    for prompt, line in raw_items:
+        skey = _norm_key(prompt)
+        if not skey or skey in seen_stems:
+            continue
+        if skey in reserved_stems or (line is not None and line in reserved_lines):
+            continue
+        seen_stems.add(skey)
+        matched_src = source_by_stem.get(skey)
+        if matched_src is None and line is not None:
+            cand_src = source_by_line.get(line)
+            if cand_src is not None:
+                matched_src = cand_src
+        t1 = tier1_by_source.get(int(matched_src.id)) if matched_src is not None else None
+        if matched_src is not None:
+            matched_source_ids.add(int(matched_src.id))
+        payload: dict = {"question": prompt, "line": line}
+        if t1 is not None:
+            if t1.capability_tag:
+                payload["capability_tag"] = t1.capability_tag
+            if t1.structural_signature:
+                payload["structural_signature"] = t1.structural_signature
+            payload["novel_vs_sibling"] = bool(t1.novel_vs_sibling)
+        candidates.append(
+            DiversityCandidate(
+                index=len(candidates),
+                payload=payload,
+                text=(
+                    f"{matched_src.shared_context or ''}\n{prompt}".strip()
+                    if matched_src is not None
+                    else prompt
+                ),
+                capability_tag=t1.capability_tag if t1 is not None else "",
+                structural_signature=t1.structural_signature if t1 is not None else "",
+                novel_vs_sibling=bool(t1.novel_vs_sibling) if t1 is not None else None,
+                usability_level=str(matched_src.usability_level or "practice") if matched_src is not None else "practice",
+            )
+        )
+
+    # Also surface active non-reserved QuestionSource items beyond legacy parser caps (e.g. Q81..Q120)
+    for src in sources:
+        if int(src.id) in matched_source_ids:
+            continue
+        prompt = str(src.stem or "").strip()
+        skey = _norm_key(prompt)
+        if not prompt or skey in seen_stems:
+            continue
+        seen_stems.add(skey)
+        t1 = tier1_by_source.get(int(src.id))
+        payload = {"question": prompt, "line": src.line_no}
+        if t1 is not None:
+            if t1.capability_tag:
+                payload["capability_tag"] = t1.capability_tag
+            if t1.structural_signature:
+                payload["structural_signature"] = t1.structural_signature
+            payload["novel_vs_sibling"] = bool(t1.novel_vs_sibling)
+        candidates.append(
+            DiversityCandidate(
+                index=len(candidates),
+                payload=payload,
+                text=f"{src.shared_context or ''}\n{prompt}".strip(),
+                capability_tag=t1.capability_tag if t1 is not None else "",
+                structural_signature=t1.structural_signature if t1 is not None else "",
+                novel_vs_sibling=bool(t1.novel_vs_sibling) if t1 is not None else None,
+                usability_level=str(src.usability_level or "practice"),
+            )
+        )
+
+    if not candidates:
+        return []
+    selected = select_diverse_candidates(candidates, target_goal="", limit=max(1, int(limit)))
+    return [cand.payload for cand, _ in selected]
 
 
 async def owned_chapter(db, uid, chapter_id):
@@ -217,10 +391,11 @@ async def start_quiz(db, uid, chapter_id, attempt_id, session_id=None):
         }
         from app.services.textbook_exercises import reading_source
         exercises, _ = await reading_source(db, uid, chapter.material_id, chapter_id)
-        if exercises:
-            source_payload['textbook_exercises'] = [
-                {'question': item.prompt, 'line': item.line} for item in exercises[:5]
-            ]
+        selected_exercises = await _select_representative_exercises(
+            db, uid, chapter.material_id, chapter_id, exercises, limit=12,
+        )
+        if selected_exercises:
+            source_payload["textbook_exercises"] = selected_exercises
         if exam_reference:
             source_payload["exam_reference"] = exam_reference
         from app.services.material_distillation_service import (

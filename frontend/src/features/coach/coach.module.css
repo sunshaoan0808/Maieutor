@@ -1071,6 +1071,12 @@ button.srcChip:active {
 .questionResult[role='alert'] { color: var(--mx-danger); background: var(--mx-danger-soft); }
 .questionSet > .questionActions { border-top: 1px solid var(--mx-hairline); padding-top: .875rem; }
 .questionSet > .questionActions button { min-height: 2.125rem; padding-inline: .875rem; }
+.questionMetaRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
 .questionSource { color: var(--mx-text-3); font-size: 12px; overflow-wrap: anywhere; }
 .questionActions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .questionFeedback { color: var(--mx-text-3); font-size: 12px; }

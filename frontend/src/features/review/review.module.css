@@ -323,6 +323,16 @@
   flex-direction: column;
   gap: 0.625rem;
 }
+.qItemHead {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+.qItemHead > p,
+.qItemHead > h4 {
+  margin: 0;
+}
 .qText {
   margin: 0;
   color: var(--mx-text);

@@ -393,10 +393,26 @@ async def _ensure_material_chapters(db: AsyncSession, material: Material) -> lis
                 logger.warning("按需 PDF 目录扫描降级 material=%s: %s", material.id, safe_exception_summary(exc))
                 fast = None
             if fast:
+                from app.services.pdf_ocr_service import (
+                    detect_pua_or_formula_corruption,
+                    probe_pdf_text_quality,
+                )
+
                 material.page_count = int(fast.get("page_count") or 0) or material.page_count
                 entries = list(fast.get("entries") or [])
-                if fast.get("is_scanned"):
+                needs_ocr = bool(fast.get("is_scanned"))
+                if not needs_ocr and detect_pua_or_formula_corruption(str(fast.get("sample_text") or ""))["corrupted"]:
+                    needs_ocr = True
+                if not needs_ocr:
+                    try:
+                        probe = await asyncio.to_thread(probe_pdf_text_quality, abs_path)
+                        if probe and probe.get("has_formula_corruption"):
+                            needs_ocr = True
+                    except Exception:
+                        pass
+                if needs_ocr:
                     material.outline_status = "scanned"
+                    material.pdf_text_layer = False
                 elif entries:
                     material.outline_status = "ready"
                 last_top: Chapter | None = None

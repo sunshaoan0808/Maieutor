@@ -8,19 +8,22 @@
 
 需求范围见 [需求基线](requirements.md)，工程实现见 [技术基线](technical.md)，执行顺序以 [路线图](roadmap.md) 为唯一权威来源。
 
-## 2026-12-27 三层渐进式题目蒸馏与学习行为教练（Step 0 已本地落地，P0–P2 方案已瘦身定稿）
+## 2026-12-27 三层渐进式题目蒸馏与学习行为教练（Step 0 + P0 后端核心均已本地落地验收）
 
-已将架构复审结论与三层渐进式蒸馏策略同步写入[需求](requirements.md)、[路线图](roadmap.md)与[设计与验收单](updates/2026/2026-12-27-question-distillation-and-learning-coach.md)，并完成**第零阶段（Step 0）代码落地与定向测试验收**（零数据库迁移，尚未发布线上）。
+已将三层渐进式蒸馏策略同步写入[需求](requirements.md)、[路线图](roadmap.md)与[设计与验收单](updates/2026/2026-12-27-question-distillation-and-learning-coach.md)，并完成 **Step 0** 与 **P0 后端三层漏斗全链路**代码落地与本地 SQLite 验收（新增 Alembic 迁移 `20261227_114`，尚未发布线上）。
 
 | 阶段 | 已有基础 | 当前状态 |
 | --- | --- | --- |
-| **Step 0（已完成）** | 知识蒸馏、记忆三色自治、学习 DNA、笔记诊断与夜读调度 | **本地实现并通过 62 项 SQLite 回归**：① `material_distillation_service.py` 解除 12,000 字硬截断（按真实模型窗口整文直读或无损分段）；② `silent_ai_policy.py` 修复非字符串属性类型防御（既有 `test_m07_interventions.py` 2 项失败转绿）；③ A06 反向偏好直接拒绝、稳定 `root_id` 同源去重与并发锁、DNA 按活跃变体组计轮与人格标签过滤；④ A07 笔记双引文校验、同秒换教材失效、撤权失效、`surfaced` 未答按 ID/状态恢复、夜读 50 人/轮游标轮转覆盖 120 人 |
-| **Step 1（待执行）** | 离线评测思路与真实脏 PDF 样本 | 待跑 3 天离线对照（实验 A 三层漏斗 vs 整卷重蒸、实验 B 实时动态最小反例 vs 预蒸模板、实验 C 脏 PDF/含图/跨文件答案召回） |
-| **P0（待开发）** | 教材解析、试卷切题、章节测验、题卡与作答记录 | 瘦身定稿（A01–A05）：仅增 `question_sources` + `question_analyses`，聚焦 Tier 0 完整解析（含图页引用+跨文件答案）、Tier 1 轻扫、JIT 按需精析与全学科最小反例、0 秒冷启动与单人标错撤回 |
-| **P1（待开发）** | 教学动作、行为假设、交付回执与后测配对 | 待接通（B01–B04）：跨年考法地图、原答反证、五级支架撤提示、精确 UTC 间隔复测 |
-| **P2（远期规划）** | 迁移校验、自主性分析和实验保护逻辑 | 待验证（C01–C03）：跨周自主性、跨学科与作品迁移、教练策略有界试用；STEM 沙箱与共享题库 IRT 明确推迟为远期按需研究 |
+| **Step 0（已完成，提交 `2779a7a4`）** | 知识蒸馏、记忆三色自治、学习 DNA、笔记诊断与夜读调度 | **本地完成（62 passed）**：知识蒸馏去 12,000 字硬截断、`silent_ai_policy` 类型防御、A06 反向偏好拦截/稳定 `root_id` 去重/DNA 变体组去重与人格标签清理、A07 笔记双引文与同秒换文复核/`surfaced` 恢复/夜读 120 人轮转 |
+| **P0 全栈闭环（本地交付验收完成，待线上发布）** | `question_sources` + `question_analyses` 双表迁移（`20261227_114`）、4 个后端核心服务 + 1 个路由模块 + Coach 工具 + 生产 PDF PUA/扫描件视觉 OCR 兜底 + 3 处极简前端触点 | **SQLite + PostgreSQL 16.15 双库及前端全绿**：① **Tier 0**（`question_source_service.py` + `textbook_exercises.py`）解除 80 题/1,000 字/16 行/400 字截断并过滤多页 OCR 页眉页脚，支持正文例题、大题共享材料、子问路径、紧凑答案表（`1-5 ABCDA`）、同文件夹真题+解析卷配对、含图题页图绑定、结构化 JSON 题库与教材正文/习题分区防双蒸；② **生产 PDF OCR 兜底**（`pdf_ocr_service.py` + `material_service.py` + `material_workspace_service.py`）自动识别 0 字扫描件与 MathType PUA/`(cid:N)` 乱码并按页转视觉 OCR；③ **Tier 1/2**（`question_distillation_service.py` + `exam_distillation_service.py`）动态分批全卷轻扫与缺项单次补扫，公式容错引文对齐、JIT 按需深析缓存与 `N=1` 单人标错撤回；④ **JIT 变式与统一出题**（`question_variant_service.py` + `targeted_practice_service.py` + `chapter_quiz_service.py` + `routers/question_distillation.py` + `plan_targeted_practice`）支持紧凑 Tier 1 语义选题、错因路由器/知识卡直出反例、LaTeX/Unicode 盲答等价归一化、题干自包含与 `formal` 保留题隔离；⑤ **极简前端 UI**（`QuestionDistillationPill` + `QuestionDisputePopover` + 防剧透 `QuestionVariantStrip` + `questionDistillationApi.ts`）零新增一级页面接入资料/章节/题卡/章节测验 |
+| **P1（设计方向已确认，待开发）** | 教学动作、行为假设、交付回执与后测配对 | 待接通（B01–B04）：按“不开重型新页、克制嵌入现有页面、默认折叠”原则落地跨年考法地图（`FolderMindmapView`）、原答反证、前台零术语五级支架渐撤与精确 UTC 间隔复测 |
+| **P2（远期规划）** | 迁移校验、自主性分析和实验保护逻辑 | 待验证（C01–C03）：跨周自主性、跨学科与作品迁移（嵌入 `ReportPage` 极简信号卡）、教练策略后台静默有界试用；STEM 沙箱与共享题库 IRT 推迟为远期按需研究 |
 
-**本轮本地测试证据**：执行 `test_step0_distillation_and_reliability.py`、`test_auto_learner_dna_and_transfer.py`、`test_cross_chapter_habit_transfer.py`、`test_chat_message_variants.py`、`test_silent_memory_autonomy.py`、`test_note_diagnosis_service.py`、`test_m07_interventions.py`、`test_distillation_cancel_and_concurrency.py`、`test_distillation_worthiness.py`、`test_silent_distillation_pipeline.py` 共 10 个后端测试文件，**62 passed, 8 skipped（PG-only）, 0 failed**。尚未执行 PostgreSQL 16 双库回归与线上发布。
+**本轮本地测试、PG16 双库与真实 PDF 实测证据**：
+- **后端 SQLite 回归**：`test_tier0_question_sources.py`、`test_tier1_tier2_question_distillation.py`、`test_tier2_variant_and_practice.py`、`test_question_distillation_e2e.py`、`test_pdf_pua_ocr_fallback.py` 共 **45 项全通过**，联合既有 OCR/资料工作区/章节备课等 **129 项全绿（0 失败）**；
+- **PostgreSQL 16.15 隔离实库验收**：`alembic upgrade head → downgrade -1 → upgrade head` 与 `alembic check` 零漂移；`test_postgres_release_gate.py`（11 passed）、`test_chapter_prep.py`（8 passed）、`qa_v21_database.sh postgresql`（8 passed）及 9/9 题目蒸馏 asyncpg 实库端到端全通过；
+- **前端验收**：`tsc --noEmit`、`eslint --max-warnings 0`、`npm run css:audit`、`i18n-audit`、Vitest **71/71 通过**与 `npm run build` 全绿；
+- **真实考研高数 PDF 线上模型 A/B 实测（`gpt-6.1-sol`）**：使用《26张宇基础30讲（高数）》第 6 讲（22 页扫描版）与《26张宇1000题》第 6 章（8 页 22 题含 118 处 MathType PUA 乱码）双盲评测，修复 v1 4 项缺陷后 v2 盲评由 5.75 提升至 **9.25/10**（对比原文直灌 9.375/10，数学严密性 10 vs 9 胜出），每轮边际省 **77.56% Token**（2.07 轮回本，5/10/20 轮含前置蒸馏摊销净省 45.51%/61.54%/69.55%），Tier 2 引文对齐 14/14（100%），复查缓存 0 Token 命中。尚未执行线上生产发布。
 
 ## 2026-12-12：学习成长闭环 1.2（用户路径复核，未发布）
 

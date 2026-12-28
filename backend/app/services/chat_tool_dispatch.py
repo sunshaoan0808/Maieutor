@@ -44,6 +44,7 @@ def lesson_tools(tools: dict[str, Any], policy: dict | None) -> dict[str, Any]:
             enabled.update({name: tools[name] for name in ('trace_concept_graph', 'concept_neighborhood') if name in tools})
     if not policy['allow_questions'] or policy.get('block_questions'):
         enabled.pop('present_question_set', None)
+        enabled.pop('plan_targeted_practice', None)
     if move == 'answer_directly' or policy.get('review_reserved'):
         enabled.pop('present_mindmap', None)
     if move == 'answer_directly' or policy.get('demonstration'):
@@ -255,6 +256,28 @@ def build_coach_tool_dispatcher(
             from app.services.material_distillation_service import execute_read_distilled_knowledge_tool
 
             return await execute_read_distilled_knowledge_tool(user_id, args)
+        if name == "plan_targeted_practice":
+            from app.database import async_session_maker
+            from app.services.targeted_practice_service import plan_targeted_practice
+
+            if question_limit is not None and question_limit <= 0:
+                return {"status": "disabled", "error": "question_budget_exceeded", "items": []}
+            requested_n = int(args.get("count") or 3)
+            if question_limit is not None:
+                requested_n = min(requested_n, max(1, int(question_limit)))
+            async with async_session_maker() as db:
+                plan = await plan_targeted_practice(
+                    db,
+                    int(user_id),
+                    material_id=args.get("material_id"),
+                    chapter_id=args.get("chapter_id"),
+                    target_goal=str(args.get("target_goal") or ""),
+                    count=requested_n,
+                    mode="practice",
+                    originals_only=bool(args.get("originals_only", False)),
+                )
+                await db.commit()
+            return plan
         if name in ("get_anchor_case", "update_anchor_case"):
             from app.services.anchor_case_service import execute_anchor_case_tool
 
