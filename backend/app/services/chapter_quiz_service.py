@@ -5,7 +5,7 @@ from contextlib import asynccontextmanager
 from datetime import timedelta
 from uuid import uuid4
 from fastapi import HTTPException
-from sqlalchemy import select
+from sqlalchemy import func, select
 from app.ai.base import close_provider_safely
 from app.ai.factory import AIProviderFactory
 from app.i18n import language_instruction, user_locale
@@ -380,6 +380,20 @@ async def start_quiz(db, uid, chapter_id, attempt_id, session_id=None):
         anchor_case_snapshot = await build_anchor_case_quiz_snapshot(
             db, user_id=uid, chapter_id=chapter_id, allow_auto_create=True
         )
+        from app.services.teaching_policy_service import resolve_spiral_pass_stage
+        completed_passes = int(
+            (
+                await db.scalar(
+                    select(func.count(ChapterQuizAttempt.id)).where(
+                        ChapterQuizAttempt.user_id == uid,
+                        ChapterQuizAttempt.chapter_id == chapter_id,
+                        ChapterQuizAttempt.status == "completed",
+                    )
+                )
+            )
+            or 0
+        )
+        spiral_info = resolve_spiral_pass_stage(completed_passes)
         excerpt = body[:16000]
         source_payload = {
             "chapter_id": chapter_id, "chapter_title": chapter.title, "content": excerpt,
@@ -387,6 +401,8 @@ async def start_quiz(db, uid, chapter_id, attempt_id, session_id=None):
             "source_excerpt_only": (len(body) > len(excerpt) or chapter.content_status == "partial"
                                     or partial_ocr),
             "concepts": linked, "followup": followup,
+            "completed_passes": completed_passes,
+            "spiral_stage": spiral_info["stage"],
             "rubric_version": "chapter-quiz-v1",
         }
         from app.services.textbook_exercises import reading_source

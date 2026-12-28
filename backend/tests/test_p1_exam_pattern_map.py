@@ -121,8 +121,37 @@ def test_extract_exam_year_and_normalize_stem_fingerprint():
     assert extract_exam_year("2015-2024真题合集 / 2019真题.pdf") == 2019
     assert extract_exam_year("高数 / 2021 / 期末试卷.pdf") == 2021
     assert extract_exam_year("线性代数 / 2023-2024学年期末考试.pdf") == 2024
+    assert extract_exam_year("2024年数学二真题.pdf") == 2024
+    assert extract_exam_year("2024真题.pdf") == 2024
+    assert extract_exam_year("2023-2024学年期末卷.pdf") == 2024
+    assert extract_exam_year("2022_exam.pdf") == 2022
+    assert extract_exam_year("真题 / 2021 / 卷一.pdf") == 2021
+    assert extract_exam_year("2026张宇1000题.pdf") == 2026
+    assert extract_exam_year("冲刺2024年真题.pdf") == 2024
+    assert extract_exam_year("2022Math.pdf") == 2022
     assert extract_exam_year("2015-2024真题合集 / 未标年份卷.pdf") is None
     assert extract_exam_year("第1800题解析.pdf") is None
+
+    # Quantity/unit suffixes and item prefixes without explicit year words MUST NOT be parsed as years.
+    assert extract_exam_year("小学数学2000题.pdf") is None
+    assert extract_exam_year("英语必背2000词.pdf") is None
+    assert extract_exam_year("第2010题练习.pdf") is None
+    assert extract_exam_year("三年级上册第3单元课后习题.pdf") is None
+    assert extract_exam_year("2024页讲义.pdf") is None
+    assert extract_exam_year("计算2000道.pdf") is None
+    assert extract_exam_year("作文2000字.pdf") is None
+    assert extract_exam_year("单词2000个.pdf") is None
+    assert extract_exam_year("高频2000.pdf") is None
+    assert extract_exam_year("精选2000.pdf") is None
+    assert extract_exam_year("Q2010.pdf") is None
+    assert extract_exam_year("No. 2010 练习.pdf") is None
+    assert extract_exam_year("#2010.pdf") is None
+    assert extract_exam_year("math_2000_questions.pdf") is None
+    assert extract_exam_year("vocab 2000 words.pdf") is None
+    assert extract_exam_year("长跑2000m.pdf") is None
+    assert extract_exam_year("banner_2000px.png") is None
+    assert extract_exam_year("第2000-2001题.pdf") is None
+    assert extract_exam_year("2050模拟题.pdf") is None
 
     # Renumbering, punctuation, score tags, and whitespace collapse to the exact same fingerprint.
     fp_a = normalize_stem_fingerprint("2. 袋中有 3 个红球和 2 个蓝球，不放回连续取两球，求第二次为红球的概率？(10分)")
@@ -1420,5 +1449,118 @@ async def test_b01_edge_cases_partial_pdf_stale_revision_answer_key_and_polarity
             assert cross_blocked["mode"] == "blocked_unrelated_subjects"
             assert cross_blocked["interleaving_allowed"] is False
             assert cross_blocked["random_subject_jump_blocked"] is True
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_undated_elementary_and_textbook_collection_universal_mode(tmp_path):
+    engine, sessions = await _make_db(tmp_path, "undated_universal.db")
+    try:
+        folder = "小学三年级数学"
+        async with sessions.begin() as db:
+            m_workbook = Material(
+                user_id=1,
+                title=f"{folder} / 小学数学2000题.pdf",
+                file_type="pdf",
+                doc_role="exam",
+                doc_role_source="manual",
+                content="1. 鸡兔同笼练习\n2. 植树问题两端都栽",
+                content_status="extracted",
+            )
+            m_vocab = Material(
+                user_id=1,
+                title=f"{folder} / 英语必背2000词.pdf",
+                file_type="pdf",
+                doc_role="exam",
+                doc_role_source="manual",
+                content="1. 词义辨析",
+                content_status="extracted",
+            )
+            m_item_no = Material(
+                user_id=1,
+                title=f"{folder} / 第2010题练习.pdf",
+                file_type="pdf",
+                doc_role="exam",
+                doc_role_source="manual",
+                content="1. 两位数乘法竖式",
+                content_status="extracted",
+            )
+            m_textbook = Material(
+                user_id=1,
+                title=f"{folder} / 三年级上册第3单元课后习题.pdf",
+                file_type="pdf",
+                doc_role="textbook",
+                doc_role_source="manual",
+                content="1. 植树问题两端都栽课后练习",
+                content_status="extracted",
+            )
+            db.add_all([m_workbook, m_vocab, m_item_no, m_textbook])
+            await db.flush()
+
+            await _add_source_with_tier1(
+                db,
+                user_id=1,
+                material_id=int(m_workbook.id),
+                stem="1. 在一条长 100 米的小路一侧植树，每隔 5 米栽一棵，两端都栽，一共要栽多少棵？",
+                capability_tag="植树问题",
+                structural_signature="直线路段等距植树两端都栽求棵数",
+                source_kind="exam",
+                item_no="1",
+                locator="item:1",
+            )
+            await _add_source_with_tier1(
+                db,
+                user_id=1,
+                material_id=int(m_textbook.id),
+                stem="2. 操场跑道长 80 米，每隔 4 米插一面彩旗，两端都插，一共插多少面？",
+                capability_tag="植树问题",
+                structural_signature="直线路段等距植树两端都栽求棵数",
+                source_kind="textbook",
+                item_no="2",
+                locator="item:2",
+            )
+            await _add_source_with_tier1(
+                db,
+                user_id=1,
+                material_id=int(m_item_no.id),
+                stem="1. 列竖式计算 24 × 13。",
+                capability_tag="两位数乘法",
+                structural_signature="两位数乘两位数竖式计算",
+                source_kind="exam",
+                item_no="1",
+                locator="item:1",
+            )
+            await _add_source_with_tier1(
+                db,
+                user_id=1,
+                material_id=int(m_vocab.id),
+                stem="1. 根据句意选择合适动词填空。",
+                capability_tag="基础词汇辨析",
+                structural_signature="语境动词词义辨析",
+                source_kind="exam",
+                item_no="1",
+                locator="item:1",
+            )
+
+        async with sessions() as db:
+            res = await build_exam_pattern_map(db, 1, folder_path=folder)
+            assert res["comparable_years"] == []
+            assert res["has_year_dimension"] is False
+            assert res["collection_mode"] == "practice_collection"
+            assert res["total_practice_materials"] == 4
+            assert len(res["patterns"]) == 3
+
+            serialized = json.dumps(res, ensure_ascii=False)
+            assert "暂无可比年份" not in serialized
+
+            for pat in res["patterns"]:
+                assert pat["year_coverage_label"] == ""
+                assert pat["comparable_years"] == 0
+                assert pat["years"] == []
+
+            tree_pat = next(p for p in res["patterns"] if p["capability_tag"] == "植树问题")
+            assert tree_pat["exam_count"] == 1
+            assert tree_pat["textbook_count"] == 1
     finally:
         await engine.dispose()

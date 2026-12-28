@@ -68,8 +68,26 @@ QuestionRelation = Literal[
 
 PersonalStatus = Literal["unpracticed", "needs_attention", "steady"]
 
+_EXAM_YEAR_MIN = 1990
+_EXAM_YEAR_MAX = 2035
 _EXAM_YEAR_RE = re.compile(r"(?<!\d)(199\d|20\d{2})(?!\d)")
 _YEAR_RANGE_RE = re.compile(r"(?<!\d)(199\d|20\d{2})\s*[-–—~～至]\s*(199\d|20\d{2})(?!\d)")
+_YEAR_EXPLICIT_SUFFIX_RE = re.compile(r"^[\s_-]*(?:学年|年度|年|届)")
+_NON_YEAR_UNIT_SUFFIX_RE = re.compile(
+    r"^[\s_-]*(?:"
+    r"分册|题|道|词|字|页|个|条|例|讲|章|节|课|篇|套|份|分"
+    r"|(?:km|mb|gb|px|m|questions?|words?|pages?|items?|problems?)(?![A-Za-z])"
+    r")",
+    re.IGNORECASE,
+)
+_NON_YEAR_ITEM_PREFIX_RE = re.compile(
+    r"(?:"
+    r"(?:第|共|约|超|精选|必背|高频|冲刺)[\s_-]*"
+    r"|(?<![A-Za-z])(?:No\.|No|Q\.|Q)[\s_-]*"
+    r"|#[\s_-]*"
+    r")$",
+    re.IGNORECASE,
+)
 
 _LEADING_NO_RE = re.compile(
     r"^\s*(?:"
@@ -520,32 +538,54 @@ CONDITION_POLARITY_AXES: tuple[ConditionPolarityAxis, ...] = (
 _AXIS_BY_NAME: dict[str, ConditionPolarityAxis] = {axis.axis: axis for axis in CONDITION_POLARITY_AXES}
 
 
+def _is_rejected_year_context(text: str, start: int, end: int) -> bool:
+    """Return True when a 4-digit token is clearly a quantity, unit, or item number rather than a year."""
+    before = text[:start]
+    after = text[end:]
+    if _NON_YEAR_UNIT_SUFFIX_RE.match(after):
+        return True
+    if _NON_YEAR_ITEM_PREFIX_RE.search(before) and not _YEAR_EXPLICIT_SUFFIX_RE.match(after):
+        return True
+    return False
+
+
 def _extract_year_from_segment(segment: str) -> int | None:
-    """Extract a single exam year (1990-2099) from one title or folder segment."""
+    """Extract a single exam year (1990-2035) from one title or folder segment."""
     clean = unicodedata.normalize("NFKC", str(segment or "")).strip()
     if not clean:
         return None
-    # Distinguish multi-year anthologies (e.g. "2015-2024真题合集") from academic years ("2023-2024学年").
-    range_match = _YEAR_RANGE_RE.search(clean)
-    if range_match:
+    # Distinguish multi-year anthologies (e.g. "2015-2024真题合集") from academic years ("2023-2024学年"),
+    # and strip non-year numeric ranges (e.g. "第2000-2001题").
+    cleaned_parts: list[str] = []
+    last_idx = 0
+    for range_match in _YEAR_RANGE_RE.finditer(clean):
         y1, y2 = int(range_match.group(1)), int(range_match.group(2))
-        if abs(y2 - y1) > 1:
-            # Multi-year range folder/title: strip range before looking for a standalone single year.
-            clean = _YEAR_RANGE_RE.sub(" ", clean)
-        elif 1990 <= y2 <= 2099:
+        if (
+            abs(y2 - y1) <= 1
+            and _EXAM_YEAR_MIN <= y1 <= _EXAM_YEAR_MAX
+            and _EXAM_YEAR_MIN <= y2 <= _EXAM_YEAR_MAX
+            and not _is_rejected_year_context(clean, range_match.start(), range_match.end())
+        ):
             return y2
-    matches = _EXAM_YEAR_RE.findall(clean)
-    if not matches:
-        return None
-    for raw in matches:
-        year = int(raw)
-        if 1990 <= year <= 2099:
-            return year
+        cleaned_parts.append(clean[last_idx:range_match.start()])
+        cleaned_parts.append(" ")
+        last_idx = range_match.end()
+    if cleaned_parts:
+        cleaned_parts.append(clean[last_idx:])
+        clean = "".join(cleaned_parts)
+
+    for match in _EXAM_YEAR_RE.finditer(clean):
+        year = int(match.group(1))
+        if not (_EXAM_YEAR_MIN <= year <= _EXAM_YEAR_MAX):
+            continue
+        if _is_rejected_year_context(clean, match.start(), match.end()):
+            continue
+        return year
     return None
 
 
 def extract_exam_year(title: str | None, folder_path: str | None = None) -> int | None:
-    """Extract exam year (1990-2099) from material title (leaf first) or folder path."""
+    """Extract exam year (1990-2035) from material title (leaf first) or folder path."""
     folder_from_title, leaf, display = parse_material_folder_parts(title or "")
     for candidate in (display, leaf):
         year = _extract_year_from_segment(candidate)
@@ -1231,6 +1271,9 @@ async def _build_exam_pattern_map_internal(
                 "excluded_years": [],
                 "total_exam_materials": 0,
                 "comparable_exam_materials": 0,
+                "total_practice_materials": 0,
+                "has_year_dimension": False,
+                "collection_mode": "practice_collection",
                 "patterns": [],
                 "interleaving_available": False,
                 "excluded_counts": {
@@ -1322,6 +1365,8 @@ async def _build_exam_pattern_map_internal(
     # Classify materials, compute exam comparability, and collect excluded_years.
     exam_mat_ids: set[int] = set()
     comparable_exam_mat_ids: set[int] = set()
+    dated_comparable_exam_mat_ids: set[int] = set()
+    practice_mat_ids: set[int] = set()
     comparable_year_set: set[int] = set()
     excluded_years: list[dict[str, Any]] = []
     mat_year_map: dict[int, int | None] = {}
@@ -1434,6 +1479,7 @@ async def _build_exam_pattern_map_internal(
 
             comparable_exam_mat_ids.add(mid)
             if mat_year is not None:
+                dated_comparable_exam_mat_ids.add(mid)
                 comparable_year_set.add(mat_year)
 
         # Build indexed items for clustering (only comparable exam materials or non-exam study materials).
@@ -1444,6 +1490,7 @@ async def _build_exam_pattern_map_internal(
             bucket = _source_bucket(src, material_is_exam=is_exam, material=mat)
             if bucket == "other":
                 continue
+            practice_mat_ids.add(mid)
             payload = t1.payload_json if isinstance(t1.payload_json, Mapping) else {}
             cap_raw = _normalize_capability_tag(t1.capability_tag)
             if not cap_raw and t2 is not None:
@@ -1618,7 +1665,7 @@ async def _build_exam_pattern_map_internal(
         coverage_label = (
             f"{appeared_count}/{comparable_years_count} 年"
             if comparable_years_count > 0
-            else "暂无可比年份"
+            else ""
         )
         reps = _select_representative_sources(cl, max_representatives=max_representatives)
         if reps:
@@ -1641,6 +1688,8 @@ async def _build_exam_pattern_map_internal(
         })
 
     interleaving_available = any(count >= 2 for count in dims_with_reps.values())
+    has_year_dimension = bool(comparable_years_count >= 1 and dated_comparable_exam_mat_ids)
+    collection_mode = "dated_exams" if has_year_dimension else "practice_collection"
 
     result = {
         "scope_label": scope_label,
@@ -1648,6 +1697,9 @@ async def _build_exam_pattern_map_internal(
         "excluded_years": excluded_years,
         "total_exam_materials": len(exam_mat_ids),
         "comparable_exam_materials": len(comparable_exam_mat_ids),
+        "total_practice_materials": len(practice_mat_ids),
+        "has_year_dimension": has_year_dimension,
+        "collection_mode": collection_mode,
         "patterns": patterns_out,
         "interleaving_available": interleaving_available,
         "excluded_counts": {

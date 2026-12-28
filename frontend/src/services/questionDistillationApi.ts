@@ -480,12 +480,17 @@ export interface ExamPatternGroup {
   representative_sources: PatternMapSourceRef[]
 }
 
+export type PatternMapCollectionMode = 'dated_exams' | 'practice_collection'
+
 export interface ExamPatternMapResponse {
   scope_label: string
   comparable_years: number[]
   excluded_years: PatternMapExcludedYear[]
   total_exam_materials: number
   comparable_exam_materials: number
+  total_practice_materials?: number
+  has_year_dimension?: boolean
+  collection_mode?: PatternMapCollectionMode
   patterns: ExamPatternGroup[]
   interleaving_available: boolean
 }
@@ -576,12 +581,30 @@ export async function getExamPatternMap(
   const url = `/api/question-distillation/p1/pattern-map${qs ? `?${qs}` : ''}`
   const opts: ApiFetchOptions = params.quiet ? { quiet: true } : {}
   const data = await apiFetch<Partial<ExamPatternMapResponse>>(url, opts)
+  const comparableYears = Array.isArray(data?.comparable_years) ? data.comparable_years : []
+  const hasYearDimension =
+    typeof data?.has_year_dimension === 'boolean'
+      ? data.has_year_dimension
+      : comparableYears.length > 0
+  const collectionMode: PatternMapCollectionMode =
+    data?.collection_mode === 'dated_exams' || data?.collection_mode === 'practice_collection'
+      ? data.collection_mode
+      : hasYearDimension
+        ? 'dated_exams'
+        : 'practice_collection'
+  const totalPracticeMaterials =
+    typeof data?.total_practice_materials === 'number' && Number.isFinite(data.total_practice_materials)
+      ? data.total_practice_materials
+      : undefined
   return {
     scope_label: typeof data?.scope_label === 'string' ? data.scope_label : '',
-    comparable_years: Array.isArray(data?.comparable_years) ? data.comparable_years : [],
+    comparable_years: comparableYears,
     excluded_years: Array.isArray(data?.excluded_years) ? data.excluded_years : [],
     total_exam_materials: Number(data?.total_exam_materials ?? 0),
     comparable_exam_materials: Number(data?.comparable_exam_materials ?? 0),
+    ...(totalPracticeMaterials !== undefined ? { total_practice_materials: totalPracticeMaterials } : {}),
+    has_year_dimension: hasYearDimension,
+    collection_mode: collectionMode,
     patterns: Array.isArray(data?.patterns) ? data.patterns : [],
     interleaving_available: Boolean(data?.interleaving_available),
   }

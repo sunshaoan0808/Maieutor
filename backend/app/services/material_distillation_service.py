@@ -84,11 +84,14 @@ CHAPTER_SYSTEM_PROMPT = (
     "铁律：\n"
     "1. 每条知识的 quote 必须逐字摘自本章原文（10~120 字），严禁改写或编造引文。\n"
     "2. 必须同时填写 requires（适用前提）、supports（原文严格支持的结论）与 does_not_establish（原文不能推出的常见过度推断，例如存在性不能推出唯一性、必要不能推出充分）。\n"
-    "3. counterexample（可选反例）必须满足题设已知条件并推翻错误结论，显式标注 origin 为 source_text 或 model_derived。\n"
-    "4. 严禁写入任何关于学习者个人画像或水平的主观判断。\n"
+    "3. 必须填写 problem_motivation（1~2 句简明说明：引入该概念前遇到了什么瓶颈或矛盾、为何朴素或旧做法行不通；必须严格紧扣真实机制与原文，严禁编造未经核实的历史轶事或名人八卦）"
+    "与 core_intuition（1 句凝练的大白话直觉/心智画面，抓住该概念本质上在做什么，严禁照抄教材定义原句）。\n"
+    "4. counterexample（可选反例）必须满足题设已知条件并推翻错误结论，显式标注 origin 为 source_text 或 model_derived。\n"
+    "5. 严禁写入任何关于学习者个人画像或水平的主观判断。\n"
     "仅输出合法 JSON 对象，不加 Markdown 代码块：\n"
     '{"summary_index":"不超过240字的本章核心思维骨架索引","concepts":['
-    '{"title":"...","quote":"逐字原文","requires":["..."],"supports":"...",'
+    '{"title":"...","quote":"逐字原文","problem_motivation":"1~2句真实问题起源/旧法卡点",'
+    '"core_intuition":"1句大白话核心直觉","requires":["..."],"supports":"...",'
     '"does_not_establish":["..."],"counterexample":{"text":"...","origin":"model_derived"},'
     '"probe":"...","rubric":"..."}]}'
 )
@@ -111,12 +114,17 @@ class CounterexampleSchema(BaseModel):
 class DistilledConceptSchema(BaseModel):
     title: str = Field(min_length=1, max_length=200)
     quote: str = Field(min_length=6, max_length=400)
+    problem_motivation: str = Field(default="", max_length=400)
+    core_intuition: str = Field(default="", max_length=320)
     requires: list[str] = Field(default_factory=list, max_length=8)
     supports: str = Field(min_length=2, max_length=500)
     does_not_establish: list[str] = Field(default_factory=list, max_length=8)
     counterexample: CounterexampleSchema | None = None
     probe: str = Field(default="", max_length=450)
     rubric: str = Field(default="", max_length=500)
+
+
+DistilledConcept = DistilledConceptSchema
 
 
 class ChapterDistillationOutput(BaseModel):
@@ -185,6 +193,8 @@ def _sanitize_chapter_raw(raw: dict[str, Any]) -> dict[str, Any]:
         concepts_out.append({
             "title": title,
             "quote": quote,
+            "problem_motivation": _clip_str(item.get("problem_motivation"), 320),
+            "core_intuition": _clip_str(item.get("core_intuition"), 240),
             "requires": _clip_str_list(item.get("requires"), max_items=6, item_max_len=180),
             "supports": supports,
             "does_not_establish": _clip_str_list(item.get("does_not_establish"), max_items=6, item_max_len=200),
@@ -321,6 +331,8 @@ def verify_chapter_distillation(
                 "page": page_start,
             },
             "quote": item.quote.strip()[:240],
+            "problem_motivation": item.problem_motivation.strip()[:280],
+            "core_intuition": item.core_intuition.strip()[:220],
             "requires": requires,
             "supports": item.supports.strip()[:300],
             "does_not_establish": does_not,
@@ -655,6 +667,12 @@ def format_chapter_distillation_for_prompt(
             if c.get("rubric"):
                 line += f" | 掌握判定要点: {c['rubric'][:140]}"
         else:
+            motivation = str(c.get("problem_motivation") or "").strip()
+            intuition = str(c.get("core_intuition") or "").strip()
+            if motivation:
+                line += f" | 问题起源[{motivation[:140]}]"
+            if intuition:
+                line += f" | 核心直觉[{intuition[:120]}]"
             if isinstance(c.get("counterexample"), dict) and c["counterexample"].get("text"):
                 line += f" | 反例({c['counterexample'].get('origin', 'model_derived')}): {c['counterexample']['text'][:120]}"
             if c.get("probe"):
@@ -1126,6 +1144,10 @@ async def execute_read_distilled_knowledge_tool(
                     "rubric": c.get("rubric") or "",
                 }
                 if not independent:
+                    if str(c.get("problem_motivation") or "").strip():
+                        item["problem_motivation"] = str(c.get("problem_motivation") or "").strip()
+                    if str(c.get("core_intuition") or "").strip():
+                        item["core_intuition"] = str(c.get("core_intuition") or "").strip()
                     item["counterexample"] = c.get("counterexample")
                     item["probe"] = c.get("probe") or ""
                 concepts.append(item)
@@ -1185,6 +1207,10 @@ def export_material_distillation_skill_md(
             lines.append("")
         for c in dpayload.get("concepts") or []:
             lines.append(f"- **{c.get('title', '')}**")
+            if c.get("problem_motivation"):
+                lines.append(f"  - 问题起源：{c['problem_motivation']}")
+            if c.get("core_intuition"):
+                lines.append(f"  - 核心直觉：{c['core_intuition']}")
             if c.get("quote"):
                 lines.append(f"  - 原文依据：{c['quote']}")
             if c.get("requires"):
@@ -1205,6 +1231,10 @@ def export_material_distillation_skill_md(
             lines.append(f"### 章节 #{ch.get('chapter_id')}（{ch.get('status', 'auto_verified')}）")
             for c in ch.get("concepts") or []:
                 lines.append(f"- **{c.get('title', '')}**")
+                if c.get("problem_motivation"):
+                    lines.append(f"  - 问题起源：{c['problem_motivation']}")
+                if c.get("core_intuition"):
+                    lines.append(f"  - 核心直觉：{c['core_intuition']}")
                 lines.append(f"  - 原文依据：{c.get('quote', '')}")
                 if c.get("requires"):
                     lines.append(f"  - 必需前提：{'；'.join(c['requires'])}")

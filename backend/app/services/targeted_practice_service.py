@@ -646,6 +646,8 @@ async def plan_targeted_practice(
     originals_only: bool = False,
     generate_counterfactual: bool = False,
     learner_wrong_answer: str = "",
+    format_hint: str = "short_answer",
+    spiral_stage: str | None = None,
     use_semantic_selection: bool | None = None,
     provider_override: Any = None,
     sessions: Any = None,
@@ -933,7 +935,8 @@ async def plan_targeted_practice(
                 chapter_knowledge=chapter_distill_text,
                 learner_wrong_answer=learner_wrong_answer,
                 goal="minimal_counterfactual",
-                format_hint="short_answer",
+                format_hint=format_hint,
+                spiral_stage=spiral_stage,
             )
             if variant.get("verified") is True and variant.get("usability_level") == "practice":
                 try:

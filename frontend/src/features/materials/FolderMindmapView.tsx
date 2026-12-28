@@ -122,6 +122,9 @@ export function FolderMindmapView({
   const showPatternTab = Boolean(
     patternMap && (patternMap.total_exam_materials >= 2 || patternMap.patterns.length > 0),
   )
+  const isDatedExam = Boolean(
+    patternMap && (patternMap.has_year_dimension ?? ((patternMap.comparable_years?.length ?? 0) > 0)),
+  )
   const activeView: 'mindmap' | 'patterns' = showPatternTab ? viewMode : 'mindmap'
   const custom = !!data?.is_custom_edited || data?.source_kind === 'custom'
   const savedAI = !custom && (data?.source_kind === 'ai' || (!data?.source_kind && data?.reorganized_by_ai === true))
@@ -440,7 +443,7 @@ export function FolderMindmapView({
                     }}
                     options={[
                       { value: 'mindmap', label: tr('导图') },
-                      { value: 'patterns', label: tr('考法') },
+                      { value: 'patterns', label: isDatedExam ? tr('考法') : tr('题型') },
                     ]}
                   />
                 )}

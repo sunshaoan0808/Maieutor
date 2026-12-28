@@ -376,9 +376,195 @@ describe('P1-01 ExamPatternMapPanel, FolderMindmapView & QuestionDistillationPil
     })
 
     const hiddenTab = Array.from(host.querySelectorAll<HTMLButtonElement>('button[role="radio"]')).find(
-      btn => btn.textContent?.trim() === '考法',
+      btn => btn.textContent?.trim() === '考法' || btn.textContent?.trim() === '题型',
     )
     expect(hiddenTab).toBeUndefined()
+  })
+
+  it('renders universal practice labels with zero 真题/暂无可比年份 copy for undated elementary/textbook folders', async () => {
+    const undatedMap: ExamPatternMapResponse = {
+      scope_label: '小学三年级数学',
+      comparable_years: [],
+      excluded_years: [
+        {
+          year: null,
+          material_id: 901,
+          title: '小学数学2000题扫描件.pdf',
+          reason: '题干文本尚未提取完整',
+        },
+      ],
+      total_exam_materials: 1,
+      comparable_exam_materials: 1,
+      total_practice_materials: 3,
+      has_year_dimension: false,
+      collection_mode: 'practice_collection',
+      patterns: [
+        makePattern(1, {
+          capability_tag: '植树问题',
+          appeared_years: 0,
+          comparable_years: 0,
+          year_coverage_label: '',
+          years: [],
+          exam_count: 3,
+          textbook_count: 2,
+          wrong_count: 1,
+          representative_sources: [
+            {
+              question_source_id: 501,
+              material_id: 301,
+              material_title: '小学数学2000题.pdf',
+              year: null,
+              item_no: '第1题',
+              locator: 'p.1',
+              page_no: 1,
+              stem_preview: '小路长 100 米，每隔 5 米栽一棵树',
+            },
+          ],
+        }),
+        makePattern(2, {
+          capability_tag: '两位数乘法',
+          appeared_years: 0,
+          comparable_years: 0,
+          year_coverage_label: '暂无可比年份',
+          years: [],
+          exam_count: 0,
+          textbook_count: 4,
+          wrong_count: 0,
+          representative_sources: [
+            {
+              question_source_id: 502,
+              material_id: 302,
+              material_title: '三年级上册第3单元课后习题.pdf',
+              year: null,
+              item_no: '第2题',
+              locator: 'p.3',
+              page_no: 3,
+              stem_preview: '列竖式计算 24 × 13',
+            },
+          ],
+        }),
+        makePattern(3, { capability_tag: '周长计算', year_coverage_label: '', years: [], comparable_years: 0, appeared_years: 0 }),
+        makePattern(4, { capability_tag: '分数初步', year_coverage_label: '', years: [], comparable_years: 0, appeared_years: 0 }),
+        makePattern(5, { capability_tag: '时分秒换算', year_coverage_label: '', years: [], comparable_years: 0, appeared_years: 0 }),
+        makePattern(6, { capability_tag: '归一问题', year_coverage_label: '', years: [], comparable_years: 0, appeared_years: 0 }),
+      ],
+      interleaving_available: true,
+    }
+
+    await act(async () => {
+      root.render(
+        <ExamPatternMapPanel
+          data={undatedMap}
+          onOpenMaterial={vi.fn()}
+          onPracticePattern={vi.fn()}
+        />,
+      )
+    })
+
+    // Header uses practice wording, never 真题 or 暂无可比年份
+    expect(host.textContent).toContain('已汇总 3 份练习')
+    expect(host.textContent).toContain('展开其余 1 类题型')
+    expect(host.textContent).not.toContain('真题')
+    expect(host.textContent).not.toContain('暂无可比年份')
+
+    // Excluded disclosure uses generic 待补全资料 aria-label
+    const excludedBtn = Array.from(host.querySelectorAll('button')).find(btn =>
+      btn.textContent?.includes('1 份待补全'),
+    )!
+    await act(async () => {
+      excludedBtn.click()
+    })
+    const excludedPanel = host.querySelector('[data-excluded-years="open"]')
+    expect(excludedPanel?.getAttribute('aria-label')).toBe('待补全资料')
+
+    // Expand mixed workbook+textbook pattern -> shows 练习题 3, 教材 2, 错题 1 (zero 真题)
+    const firstSummary = host.querySelector<HTMLButtonElement>('[data-pattern-card="pat_1"] button[aria-expanded]')!
+    await act(async () => {
+      firstSummary.click()
+    })
+    expect(host.textContent).toContain('练习题 3')
+    expect(host.textContent).toContain('教材 2')
+    expect(host.textContent).toContain('错题 1')
+    expect(host.textContent).not.toContain('真题')
+    expect(host.textContent).not.toContain('暂无可比年份')
+
+    // Expand textbook-only pattern (exam_count=0, textbook_count=4) -> omits 练习题 0, shows 教材 4
+    const secondSummary = host.querySelector<HTMLButtonElement>('[data-pattern-card="pat_2"] button[aria-expanded]')!
+    await act(async () => {
+      secondSummary.click()
+    })
+    expect(host.textContent).not.toContain('练习题 0')
+    expect(host.textContent).toContain('教材 4')
+    expect(host.textContent).not.toContain('真题')
+    expect(host.textContent).not.toContain('暂无可比年份')
+
+    // FolderMindmapView renders 导图 | 题型 (not 考法) for undated practice/textbook folders
+    matMocks.getFolderMindmap.mockResolvedValue({
+      ...sampleMindmap(),
+      folder_path: '小学三年级数学',
+      folder_name: '小学三年级数学',
+    })
+    qdMocks.getExamPatternMap.mockResolvedValue(undatedMap)
+
+    await act(async () => {
+      root.render(
+        <MemoryRouter>
+          <QueryClientProvider client={client}>
+            <TooltipProvider>
+              <FolderMindmapView folderPath="小学三年级数学" onBack={vi.fn()} />
+            </TooltipProvider>
+          </QueryClientProvider>
+        </MemoryRouter>,
+      )
+    })
+    await act(async () => {
+      await flush()
+    })
+
+    const radioLabels = Array.from(host.querySelectorAll<HTMLButtonElement>('button[role="radio"]')).map(
+      btn => btn.textContent?.trim(),
+    )
+    expect(radioLabels).toEqual(['导图', '题型'])
+  })
+
+  it('keeps dated multi-year exam copy (已汇总 N 份真题, 6/8 年, 真题) intact when has_year_dimension is true', async () => {
+    const datedMap: ExamPatternMapResponse = {
+      ...makePatternMap(2),
+      comparable_years: [2017, 2018, 2019, 2020, 2021, 2022, 2023, 2024],
+      total_exam_materials: 8,
+      comparable_exam_materials: 8,
+      total_practice_materials: 8,
+      has_year_dimension: true,
+      collection_mode: 'dated_exams',
+      patterns: [
+        makePattern(1, {
+          appeared_years: 6,
+          comparable_years: 8,
+          year_coverage_label: '6/8 年',
+          exam_count: 6,
+          textbook_count: 1,
+          wrong_count: 2,
+        }),
+      ],
+    }
+
+    await act(async () => {
+      root.render(
+        <ExamPatternMapPanel
+          data={datedMap}
+          onOpenMaterial={vi.fn()}
+          onPracticePattern={vi.fn()}
+        />,
+      )
+    })
+
+    expect(host.textContent).toContain('已汇总 8 份真题')
+    expect(host.textContent).toContain('6/8 年')
+    const firstSummary = host.querySelector<HTMLButtonElement>('[data-pattern-card="pat_1"] button[aria-expanded]')!
+    await act(async () => {
+      firstSummary.click()
+    })
+    expect(host.textContent).toContain('真题 6')
   })
 
   it('shows a tiny collapsed 高频考法 list inside QuestionDistillationPill popover when patterns exist', async () => {

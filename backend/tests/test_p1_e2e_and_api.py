@@ -322,6 +322,9 @@ class P1MountedRouterE2ETests(unittest.IsolatedAsyncioTestCase):
 
         # Honest year coverage: 2 comparable (2023, 2024), 1 excluded (2025 unscanned)
         self.assertEqual(sorted(body["comparable_years"]), [2023, 2024])
+        self.assertTrue(body["has_year_dimension"])
+        self.assertEqual(body["collection_mode"], "dated_exams")
+        self.assertEqual(body["total_practice_materials"], 2)
         self.assertEqual(len(body["excluded_years"]), 1)
         self.assertEqual(body["excluded_years"][0]["year"], 2025)
 
@@ -401,3 +404,103 @@ class P1MountedRouterE2ETests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(dis_res.status_code, 200, dis_res.text)
         self.assertIsNone(dis_res.json()["summary"]["proactive_suggestion"])
+
+    async def test_pattern_map_undated_elementary_workbook_contract(self):
+        async with self.factory.begin() as db:
+            m_workbook = Material(
+                user_id=1,
+                title="小学数学 / 小学数学2000题.pdf",
+                file_type="pdf",
+                doc_role="exam",
+                content="1. 鸡兔同笼问题",
+                content_status="extracted",
+            )
+            m_unit = Material(
+                user_id=1,
+                title="小学数学 / 三年级上册第3单元课后习题.pdf",
+                file_type="pdf",
+                doc_role="textbook",
+                content="1. 课后应用题",
+                content_status="extracted",
+            )
+            db.add_all([m_workbook, m_unit])
+            await db.flush()
+
+            s1 = QuestionSource(
+                user_id=1,
+                source_kind="exam",
+                source_id=m_workbook.id,
+                source_revision="v1",
+                item_revision="u1",
+                locator="q1",
+                part_path="",
+                item_no="1",
+                stem="1. 笼子里有鸡和兔共 10 只，脚共 28 只，问兔有几只？",
+                official_answer="4",
+                answer_origin="official_key",
+                usability_level="verifiable",
+                is_active=True,
+                page_no=1,
+            )
+            s2 = QuestionSource(
+                user_id=1,
+                source_kind="textbook",
+                source_id=m_unit.id,
+                source_revision="v1",
+                item_revision="u2",
+                locator="q2",
+                part_path="",
+                item_no="2",
+                stem="2. 笼子里有鸡和兔共 12 只，脚共 34 只，问兔有几只？",
+                official_answer="5",
+                answer_origin="official_key",
+                usability_level="verifiable",
+                is_active=True,
+                page_no=2,
+            )
+            db.add_all([s1, s2])
+            await db.flush()
+            db.add_all([
+                QuestionAnalysis(
+                    user_id=1,
+                    question_source_id=s1.id,
+                    item_revision="u1",
+                    tier="tier1_scan",
+                    analyzer_version="v1",
+                    status="ready",
+                    usability_level="verifiable",
+                    capability_tag="鸡兔同笼",
+                    structural_signature="已知总头数总脚数求鸡兔数量",
+                    novel_vs_sibling=False,
+                    payload_json={"key_condition": "总头数与总脚数"},
+                ),
+                QuestionAnalysis(
+                    user_id=1,
+                    question_source_id=s2.id,
+                    item_revision="u2",
+                    tier="tier1_scan",
+                    analyzer_version="v1",
+                    status="ready",
+                    usability_level="verifiable",
+                    capability_tag="鸡兔同笼",
+                    structural_signature="已知总头数总脚数求鸡兔数量",
+                    novel_vs_sibling=False,
+                    payload_json={"key_condition": "总头数与总脚数"},
+                ),
+            ])
+
+        res = await self.client.get(
+            "/api/question-distillation/p1/pattern-map",
+            params={"folder_path": "小学数学"},
+            headers={"x-user": "1"},
+        )
+        self.assertEqual(res.status_code, 200, res.text)
+        body = res.json()
+        raw_text = json.dumps(body, ensure_ascii=False)
+        self.assertEqual(body["comparable_years"], [])
+        self.assertFalse(body["has_year_dimension"])
+        self.assertEqual(body["collection_mode"], "practice_collection")
+        self.assertEqual(body["total_practice_materials"], 2)
+        self.assertEqual(len(body["patterns"]), 1)
+        self.assertEqual(body["patterns"][0]["year_coverage_label"], "")
+        self.assertNotIn("暂无可比年份", raw_text)

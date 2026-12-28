@@ -957,6 +957,7 @@ async def generate_jit_counterfactual_variant(
     learner_wrong_answer: str = "",
     goal: str = "minimal_counterfactual",
     format_hint: str = "short_answer",
+    spiral_stage: str | None = None,
 ) -> dict[str, Any]:
     """Generate and blindly re-solve a JIT minimal counterfactual or practice variant.
 
@@ -1001,7 +1002,14 @@ async def generate_jit_counterfactual_variant(
         normalized_goal = "minimal_counterfactual"
 
     raw_fmt = str(format_hint or "short_answer").strip().lower()
-    requested_format = "choice" if raw_fmt in {"choice", "mcq", "multiple_choice"} else "short_answer"
+    requested_format = (
+        "choice"
+        if raw_fmt in {"choice", "single_choice", "mcq", "multiple_choice"}
+        else "short_answer"
+    )
+    normalized_spiral = str(spiral_stage or "").strip().lower()
+    if normalized_spiral not in {"overview", "core_connect", "boundary_flip"}:
+        normalized_spiral = ""
 
     if src["needs_visual"] and _provider_lacks_visual_support(provider):
         return {
@@ -1106,11 +1114,34 @@ async def generate_jit_counterfactual_variant(
 
     format_instruction = (
         "Use `format: \"choice\"` ONLY because multiple-choice was explicitly requested: supply "
-        "4 mutually exclusive, non-equivalent options with exactly ONE correct option."
+        "4 mutually exclusive, non-equivalent options with exactly ONE correct option. "
+        "STRICT NEAR-MISS MECHANISM DISTRACTOR RULE: every distractor must be false under the current premises, "
+        "yet would become TRUE if ONE substantive condition/premise were altered "
+        "(当前前提下错误，但只需改动一个实质条件/前提就会成立，且与正确选项字数、口吻相当), "
+        "or stem from a real conceptual misconception. "
+        "Keep option length and tone balanced across all 4 choices; STRICTLY FORBID giveaway/'三观送分' choices, "
+        "obvious absurd throwaway fillers (严禁明显离谱炮灰项), and pure wordplay (严禁纯抠字眼文字游戏)."
         if requested_format == "choice"
         else "Prefer `format: \"short_answer\"` (reason-first, asking the learner for the decisive "
         "reason/step, not just a bare label). Leave `options` as an empty array []."
     )
+
+    spiral_guidance_map = {
+        "overview": (
+            "Spiral Pass Calibration (First-Pass Overview): keep the framing welcoming and focused on the core "
+            "intuition, motivation, and mainline boundary of the concept rather than stacking subtle edge-case twists "
+            "or intimidating formalism; still require genuine understanding (no common-sense giveaways).\n"
+        ),
+        "core_connect": (
+            "Spiral Pass Calibration (Core Mechanism Connection): connect core mechanisms and contrast when "
+            "approach/rule A vs B applies at moderate conceptual depth without obscure corner-case trivia.\n"
+        ),
+        "boundary_flip": (
+            "Spiral Pass Calibration (Deep Boundary Flip): probe a crisp single-condition premise flip or "
+            "near-miss boundary where a plausible misconception diverges sharply from the true mechanism.\n"
+        ),
+    }
+    spiral_rule = spiral_guidance_map.get(normalized_spiral, "")
 
     misconception_rule = (
         "5. MISCONCEPTION PRIORITY (CRITICAL): A `Learner Misconception / Wrong Answer` is given. "
@@ -1129,6 +1160,7 @@ async def generate_jit_counterfactual_variant(
         "(mathematics, computer science/408, medicine, law, humanities reading, etc.).\n"
         f"Goal: {goal_instructions}\n"
         f"Format: {format_instruction}\n"
+        f"{spiral_rule}"
         "Critical rules:\n"
         "1. Solve the NEW variant completely from scratch; NEVER blindly copy the original "
         "`official_answer` if the changed condition alters the conclusion.\n"
@@ -1138,7 +1170,8 @@ async def generate_jit_counterfactual_variant(
         "unseen '原题' and never spoil the answer). Format all formulas with standard LaTeX math "
         "(e.g. `$b^2 - a^2$`, `$f'(\\xi)=0$`) whenever formulas appear—never flatten exponents like `b2-a2`.\n"
         "3. `rubric` must give concrete, point-level reasoning checkpoints WITHOUT spoiling the answer.\n"
-        "4. Do NOT over-cue the solution strategy inside the stem; ask the learner to judge and justify.\n"
+        "4. Do NOT over-cue the solution strategy inside the stem, and NEVER telegraph the right choice "
+        "by echoing a unique caveat phrase from the stem into only the correct option; ask the learner to judge and justify.\n"
         f"{misconception_rule}"
         "Return STRICT JSON only with keys:\n"
         "{\n"
@@ -1250,7 +1283,13 @@ async def generate_jit_counterfactual_variant(
     verify_prompt = (
         "Independently solve the following question from scratch without any external hints. "
         "Verify whether the given conditions are sufficient and unambiguous"
-        + (" and whether EXACTLY ONE option is uniquely correct." if variant_format == "choice" else ".")
+        + (
+            " and whether EXACTLY ONE option is uniquely correct. Check EVERY option (A/B/C/D) "
+            "independently against the exact premises and list ALL logically valid options in "
+            "`matching_options` (including logically weaker statements that still hold unconditionally)."
+            if variant_format == "choice"
+            else "."
+        )
         + "\nReturn STRICT JSON only with keys:\n"
         "{\n"
         "  \"independent_answer\": \"your independently derived concise answer\",\n"
