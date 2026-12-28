@@ -296,12 +296,12 @@ async def build_chapter_focus_context(
                         bpayload = book_distill.get('payload') or {}
                         mm_names = [
                             f"{m.get('name', '')}（{m.get('when_to_use', '')[:64]}）"
-                            for m in (bpayload.get('mental_models') or [])[:12]
+                            for m in (bpayload.get('mental_models') or [])
                             if isinstance(m, dict) and m.get('name')
                         ]
                         if mm_names:
                             book_lines.append("核心心智模型：" + "；".join(mm_names))
-                        chains = [str(x).strip() for x in (bpayload.get('concept_chain') or [])[:16] if str(x).strip()]
+                        chains = [str(x).strip() for x in (bpayload.get('concept_chain') or []) if str(x).strip()]
                         if chains:
                             book_lines.append("跨章因果主链：\n- " + "\n- ".join(chains))
                         notes.append("\n".join(book_lines))
@@ -310,7 +310,7 @@ async def build_chapter_focus_context(
                     )
                     if ch_distill:
                         formatted_ch = format_chapter_distillation_for_prompt(
-                            ch_distill, independent=is_indep_focus, max_chars=6000,
+                            ch_distill, independent=is_indep_focus,
                         )
                         if formatted_ch:
                             notes.append(

@@ -5,32 +5,31 @@
 
 ---
 
-## 2026-12-28 全面解除蒸馏与下游链路硬性条数/字数/章节数/截断 JSON 限制（9 个后端服务全盘排查优化）
+## 2026-12-28 全面取消蒸馏与下游链路业务硬上限 + 直通模型真实输出能力 + 超窗口无损分层 Map-Reduce 归并（10 个后端服务彻底重构）
 
-- **发现来源**：站长实测走查（敏锐发现高数、AI Agent 架构、计组 CPU Cache 三个不同密度的章节在实测中都恰好生成了 5 张核心卡片且截在 2,400 字，追问是否存在写死上限并要求全盘排查类似人为限制）。
+- **发现来源**：站长实测走查与第一性原理追问（先发现 3 个不同密度章节全被压成 5 张卡与 2,400 字，进一步指出“用户传多少就该正常蒸多少，全书/文件夹、心智模型、因果链、蒸馏查询、输出 Token 都不该设人为业务上限，以免长期积累大量资料后卡脖子”）。
 - **问题现象（用户痛点）**：
-  1. **厚重章节被硬压成 5 张卡并半句拦腰斩断**：无论章节多厚，Prompt 写死“2~5 条”、清洗器砍到 6 条、上下文拼装器砍 `concepts[:5]` 并用 `[:2400]` 硬切片，导致第 5 张卡的反例与追问常被直接截断半句，后半章重点彻底丢失；
-  2. **30 章大部头教材静默丢失后半本**：上传/打开工作区自动静默队列硬传 `max_chapters=6`，后台队列函数与整书汇聚 SQL 硬限 `24` 章，像《高等数学基础 30 讲》这样 30 章的教材第 25–30 章永远不被蒸馏与汇总；
-  3. **全书/文件夹汇总 JSON 直接被 `[:10000]` 切坏**：把各章/各篇汇总拼成 JSON 后直接字符串切片 `[:10000]`，一旦超过 1 万字就直接把 JSON 拦腰砍成非法残片喂给大模型，造成后半本书/后半文件夹失明；
-  4. **下游消费链路多处隐性卡脖子**：章节出题（`distilled_knowledge` `2400` 字 / 原文 `16000` 字）、变式反例（`3000` 字）、错因精准练习（`1600` 字）、章节聚焦（仅取 6 个心智模型/5 条因果链）、工作区路线（仅读 30 条/1800 字）、笔记诊断（仅取 3 条/1200 字硬切）、以及静默知识索引 `[:400]` 甚至会截断工具调用指引本身；同时蒸馏输出预算 `base_max_tokens=1600~1800` 在密集章节产出 8–10 张卡时容易截断 JSON。
+  1. **章节卡片、全书心智模型与因果链存在多层写死条数天花板**：此前不仅有 2~5 条 / 4~8 个 / 5 卡 / 2,400 字硬切，放宽后的 16 卡 / 24 链 / 12 边界等仍属人为常数限制，厚重教材或跨年学科合集一旦超出就会静默丢弃模型已花钱生成出来的重点；
+  2. **大部头教材与长期积累文件夹会被队列与 SQL 上限截断**：上传/进工作区传 `max_chapters=6`、后台队列与全书/工具查询存在 `.limit(24/64/80/120/200)`，书一厚、重蒸次数一多或文件夹资料积累到上百篇，后半本/旧资料就会静默失明；
+  3. **超单次窗口的全书/文件夹汇总会丢弃尾部资料或直接切坏 JSON**：此前 `json.dumps(...)[:10000]` 直接切烂 JSON，即便改成单批裁剪也仍会丢掉超出窗口的尾部章节/文档；
+  4. **蒸馏输出 Token 被业务层压小、下游消费多处硬切片**：云端默认 `silent_output_budget` 压到 4096（未吃满模型真实 `max_output_tokens`），且章节测验、变式反例、错因练习、章节聚焦、工作区路线与笔记诊断均存在各类固定字数/条数切片。
 - **真实根因**：
-  早期为防小上下文模型爆 Token，在 Prompt、Pydantic Schema、Sanitizer、Formatter、后台队列、JSON 序列化及多个下游调用方叠了多层写死的小常数上限；这些历史硬限制在模型窗口大幅提升后反而成为人为扼杀模型真实理解力的瓶颈。
+  历史上把“防小窗口模型爆上下文”和“防模型抄目录”两类问题错误地用业务硬常数一刀切处理，既限制了大模型真实理解力，又给长期多学科重度学习埋下隐性天花板。
 - **解决思路与落地方式**：
-  1. **章节/全书/文件夹全面改为「按知识密度自适应」+ 动态输出空间（`material_distillation_service.py` + `folder_distillation_service.py`）**：
-     - 彻底移除 Prompt 中的“2~5 条 / 4~8 个”死数，改为“短小章节自然提 2~4 张，厚重大章自然提 6~10 张或更多；既不为凑数硬拆，也不为省名额硬揉成一团”；
-     - Schema 与 Sanitizer 安全上限放宽至章节 `16` 张卡（多段长章合并上限 `12~24`）、全书/文件夹 `16` 个心智模型 + `24` 条因果链 + `12` 条边界；
-     - 蒸馏输出 `base_max_tokens` 提至 `3200`（`silent_output_budget` 自动尊重小模型或用户自配上限，绝不越界），`read_distilled_knowledge` 工具放宽至 `16` 卡 / `120` 章。
-  2. **彻底消灭“半句/半 JSON 拦腰截断”**：
-     - `format_chapter_distillation_for_prompt` 默认完整输出全部已核验卡片（去掉 `[:5]` 与 `[:2400]`）；仅当调用方显式指定 `max_chars` 时，严格按**整张卡片边界**裁剪并在末尾附上其余卡片标题索引；
-     - 新增 `serialize_bounded_json_items` + 基于模型真实上下文窗口计算的 `_synthesis_json_char_budget`（动态范围 8k–120k），替换全书/文件夹蒸馏中危险的 `json.dumps(...)[:10000]`，保证喂给大模型的永远是合法完整 JSON；
-     - 修复 `build_distilled_knowledge_index_hint` 按整条资料裁剪（永不截断 `read_distilled_knowledge` 指引后缀）与 `get_note_diagnosis_distillation_hints` 按整行裁剪（放宽至 6 条 / 3000 字）。
-  3. **打通大部头教材全本队列与下游消费瓶颈（共改造 9 个核心服务文件）**：
-     - `queue_book_background_chapters` 默认放宽至 `120` 章并移除 `material_service.py` 与 `material_workspace_service.py` 中上传/进工作区的 `max_chapters=6` 限制；全书汇聚查询放宽至 `.limit(200)` / 每章 `[:12]` 卡片；文件夹队列放宽至 `mats[:64]` / 每篇 `[:16]` 要点；
-     - 同步放宽下游消费上下文：`chapter_quiz_ai.py`（`2400 → 8000`）、`chapter_quiz_service.py`（`16000 → 48000`）、`question_variant_service.py`（`3000 → 8000`）、`targeted_practice_service.py`（`1600 → 6000`）、`chapter_focus_service.py`（`12` 心智模型 / `16` 因果链 / 整卡 `6000` 字）、`material_workspace_service.py`（`.limit(120)` / `16` 因果链 / 整行 `5000` 字）。
-  4. **回归测试验收**：在 `test_spiral_pedagogy_and_discrimination.py` 新增自适应卡片密度、9 卡无 2400 截断、整卡边界索引、35 章合法 JSON 边界与动态预算测试；15 个关联后端测试套件 **127/127 全通过**。
+  1. **彻底取消业务条数、队列与查库硬上限（`material_distillation_service.py` + `folder_distillation_service.py` + `material_service.py` + `material_workspace_service.py`）**：
+     - 取消章节卡片 `concepts`、前提/边界、全书/文件夹 `mental_models` / `concept_chain` / `honest_limits` 以及多段合并 `max_merged` 的所有条数硬上限（保留去重、去空与 Prompt 级“只提核心、合并同类项、绝不逐节抄目录”的质量约束）；
+     - 取消 `queue_book_background_chapters` 默认章数限制（`max_chapters=None` 全本入队，并移除上传/工作区的 `max_chapters=6`）、取消 `queue_folder_distillation` 文档数上限、取消 `run_book_distillation` / `build_distilled_knowledge_index_hint` / `get_distilled_boundaries_for_topic` / `get_note_diagnosis_distillation_hints` / `execute_read_distilled_knowledge_tool` / `material_workspace_service` 的 `.limit(...)` 与切片上限。
+  2. **蒸馏输出直通模型自身/用户配置的真实最大输出能力（`silent_ai_policy.py`）**：
+     - `silent_output_budget` 与 `call_silent_chat` 新增 `use_full_provider_output=True`，所有蒸馏调用直接吃满 `provider.max_output_tokens`（不再人为压成 1800/3200/4096）；仅通过 `_clamp_output_to_physical_context` 在“输入 + 输出”真正超出物理上下文窗口时做防 HTTP 400 保护，正常模型写完合法 JSON 闭合 `}` 即自然停机，不浪费 Token。
+  3. **全书/文件夹超窗口无损分层归并（`partition_json_items_lossless` + `synthesize_items_lossless`）**：
+     - `_synthesis_json_char_budget` 取消 120k 人为封顶，完全按模型真实上下文窗口动态计算；
+     - 装得下时单次调用直接合成（零额外开销）；当大型教材或百篇论文文件夹超过单次窗口时，自动按完整条目分批消化再递归归并（Hierarchical Map-Reduce），**零章节/零资料被丢弃**。
+  4. **下游单章/单书消费链路全面改为无损完整读取**：
+     - 同步解除 `format_chapter_distillation_for_prompt`、`chapter_focus_service.py`、`chapter_quiz_ai.py`、`chapter_quiz_service.py`、`question_variant_service.py`、`targeted_practice_service.py`、`material_workspace_service.py` 中对当前章/当前书蒸馏结果与正文的人为条数/字数切片。
+  5. **自动化回归验收**：新增 22 卡/22 心智模型/35 因果链无上限、80 讲无损分批、25 篇多批 Map-Reduce 零遗漏归并、32k 原生输出直通与 8k 小窗口物理防 400 单测；**16 个后端关联测试套件 `174/174` 全通过**。
 - **可直接用于宣传推广/发版总结的用户价值亮点**：
-  - **「薄章不硬凑、厚章不硬砍」**：AI 蒸馏不再死板套用“每章 5 张卡”的模具，而是按章节真实知识密度自适应提炼，30 讲大部头教材全本完整纳入视野，不再漏掉后半本书的考点。
-  - **「拒绝拦腰斩断」**：全链路取消半句硬截断与半截残破 JSON，每一张送进备课、出题和错题复盘的知识卡片都完整无损，充分发挥你所选大模型的真实上下文能力。
+  - **「传多少蒸多少，绝不藏私砍重点」**：取消章节卡数、全书心智模型、因果链、文件夹资料数与输出 Token 的一切人为业务上限——薄章不硬凑、厚章不硬砍，30 讲教材与上百篇学科论文合集全部 100% 纳入视野。
+  - **「超长合集自动无损分层归并」**：哪怕文件夹攒了几百篇资料超过单次上下文窗口，后台也会自动分批消化再全局归并，既不撑爆模型，也不悄悄扔掉后半批资料；同时直接释放你所选大模型的真实输出与上下文能力。
 
 ---
 

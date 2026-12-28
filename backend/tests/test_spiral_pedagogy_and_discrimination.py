@@ -577,44 +577,178 @@ def test_adaptive_card_count_and_no_rigid_5_card_or_2400_char_truncation():
             assert "| 辨析追问: 探测题" in ln and ln.endswith("具体退化？")
 
     # 4. Book distillation schema/sanitizer supports 10+ mental models and 15+ concept_chain links.
+    # 4. Book distillation schema/sanitizer has ZERO arbitrary 16/24/12 ceilings (22 models, 35 chains, 18 limits).
     raw_book = {
-        "summary_index": "全书覆盖10个跨章心智模型。",
+        "summary_index": "全书覆盖22个跨章心智模型。",
         "mental_models": [
             {
                 "name": f"全书模型#{i}",
                 "mechanism": f"解释第{i}条跨章因果机制。",
-                "applies_when": f"适用场景{i}",
+                "when_to_use": f"适用场景{i}",
                 "pitfalls": [f"陷阱{i}"],
-                "chapters": [f"第{i}章"],
             }
-            for i in range(1, 11)
+            for i in range(1, 23)
         ],
-        "concept_chain": [f"第{i}章 -> 第{i + 1}章" for i in range(1, 16)],
-        "honest_limits": [f"边界{i}" for i in range(1, 8)],
+        "concept_chain": [f"第{i}章 -> 第{i + 1}章" for i in range(1, 36)],
+        "honest_limits": [f"边界{i}" for i in range(1, 19)],
     }
     validated_book = BookDistillationOutput.model_validate(_sanitize_book_raw(raw_book))
-    assert len(validated_book.mental_models) == 10
-    assert len(validated_book.concept_chain) == 15
-    assert len(validated_book.honest_limits) == 7
+    assert len(validated_book.mental_models) == 22
+    assert len(validated_book.concept_chain) == 35
+    assert len(validated_book.honest_limits) == 18
 
-    # 5. serialize_bounded_json_items ALWAYS outputs valid JSON on item boundaries (zero broken [:10000] cuts).
+    # 22 chapter concepts also survive without any 16-card cap.
+    raw_22_concepts = [
+        {
+            "title": f"独立机制#{i}",
+            "quote": f"第{i}条原文逐字引用：满足条件{i}时系统保持稳定。",
+            "supports": f"支持第{i}条结论。",
+            "requires": [f"前提{j}" for j in range(1, 13)],
+            "does_not_establish": [f"误推{j}" for j in range(1, 13)],
+        }
+        for i in range(1, 23)
+    ]
+    validated_22 = ChapterDistillationOutput.model_validate(
+        _sanitize_chapter_raw({"summary_index": "超厚重章节。", "concepts": raw_22_concepts})
+    )
+    assert len(validated_22.concepts) == 22
+    assert len(validated_22.concepts[0].requires) == 12
+    assert len(validated_22.concepts[0].does_not_establish) == 12
+
+    # 5. partition_json_items_lossless covers 100% of items across complete-item JSON batches (zero dropped).
+    from app.services.material_distillation_service import partition_json_items_lossless
+
     many_chapters = [
         {"chapter_id": i, "title": f"第{i}讲", "summary": "核心摘要" * 60, "concepts": [f"概念{i}-{j}" for j in range(6)]}
-        for i in range(1, 36)
+        for i in range(1, 81)
     ]
-    bounded_json = serialize_bounded_json_items({"book_title": "高等数学30讲"}, "chapters", many_chapters, max_chars=6000)
-    parsed_json = json.loads(bounded_json)
-    assert len(bounded_json) <= 6000
-    assert parsed_json["book_title"] == "高等数学30讲"
-    assert parsed_json["omitted_items"] > 0
-    assert len(parsed_json["chapters"]) + parsed_json["omitted_items"] == 35
+    batches = partition_json_items_lossless({"book_title": "大部头80讲"}, "chapters", many_chapters, max_chars=5000)
+    assert len(batches) > 3
+    seen_ids = [item["chapter_id"] for batch in batches for item in batch]
+    assert seen_ids == list(range(1, 81))
+    for batch in batches:
+        encoded = json.dumps({"book_title": "大部头80讲", "chapters": batch}, ensure_ascii=False)
+        assert len(encoded) <= 5000 or len(batch) == 1
+        assert json.loads(encoded)["chapters"] == batch
 
-    large_json = serialize_bounded_json_items({"book_title": "高等数学30讲"}, "chapters", many_chapters, max_chars=80000)
-    parsed_large = json.loads(large_json)
-    assert "omitted_items" not in parsed_large
-    assert len(parsed_large["chapters"]) == 35
-
-    # 6. Dynamic budget scales with provider context_window (never stuck at hardcoded 10k).
+    # 6. Dynamic budget scales cleanly with provider context_window without an artificial 120k cap.
     small_budget = _synthesis_json_char_budget(SimpleNamespace(context_window=8192, max_output_tokens=2048))
     large_budget = _synthesis_json_char_budget(SimpleNamespace(context_window=128000, max_output_tokens=8192))
-    assert 8000 <= small_budget < large_budget <= 120000
+    huge_budget = _synthesis_json_char_budget(SimpleNamespace(context_window=1_000_000, max_output_tokens=65536))
+    assert 8000 <= small_budget < large_budget < huge_budget
+
+
+@pytest.mark.asyncio
+async def test_lossless_mapreduce_synthesis_and_full_native_output_budget():
+    """Oversized books/folders use lossless Map-Reduce (0 items dropped) and full native provider output."""
+    from app.services.material_distillation_service import (
+        BOOK_SYSTEM_PROMPT,
+        synthesize_items_lossless,
+    )
+    from app.services.silent_ai_policy import call_silent_chat, silent_output_budget
+
+    # 1. Full native provider output budget: never shrinks a 32k/65k cloud model to 3200/4096.
+    big_cloud = SimpleNamespace(
+        model="gpt-5",
+        provider_name="openai",
+        base_url="https://api.openai.com/v1",
+        max_output_tokens=32768,
+        context_window=128000,
+    )
+    eff_full, _ = silent_output_budget(big_cloud, 1800, use_full_provider_output=True)
+    assert eff_full == 32768
+
+    observed_max_tokens: list[int] = []
+
+    async def fake_big_chat(messages, *, system_prompt=None, temperature=None, max_tokens=None, reasoning_effort=None):
+        observed_max_tokens.append(int(max_tokens))
+        return '{"ok": true}'
+
+    big_cloud.chat = fake_big_chat
+    await call_silent_chat(
+        big_cloud,
+        [{"role": "user", "content": "短章节内容"}],
+        system_prompt="sys",
+        use_full_provider_output=True,
+    )
+    assert observed_max_tokens[-1] == 32768
+
+    # 2. Small context window physically clamps output ONLY to avoid HTTP 400 (never below 1024).
+    tiny_ctx = SimpleNamespace(
+        model="local-8k",
+        provider_name="ollama",
+        base_url="http://localhost:11434/v1",
+        max_output_tokens=16384,
+        context_window=8192,
+    )
+    tiny_observed: list[int] = []
+
+    async def fake_tiny_chat(messages, *, system_prompt=None, temperature=None, max_tokens=None, reasoning_effort=None):
+        tiny_observed.append(int(max_tokens))
+        return '{"ok": true}'
+
+    tiny_ctx.chat = fake_tiny_chat
+    await call_silent_chat(
+        tiny_ctx,
+        [{"role": "user", "content": "x " * 4000}],
+        system_prompt="sys",
+        use_full_provider_output=True,
+    )
+    assert 1024 <= tiny_observed[-1] < 8192
+
+    # 3. Lossless Map-Reduce synthesis: 25 items forced into multiple batches -> EVERY item 1..25 reaches LLM + 1 Reduce call.
+    seen_item_ids: list[int] = []
+    reduce_seen: list[int] = []
+
+    async def mapreduce_chat(messages, *, system_prompt=None, temperature=None, max_tokens=None, reasoning_effort=None):
+        payload = json.loads(messages[0]["content"])
+        if payload.get("merge_stage"):
+            reduce_seen.append(len(payload["partial_skeletons"]))
+            merged_models = [
+                {"name": f"统一心智模型#{i}", "mechanism": f"贯穿全部批次的规律{i}", "when_to_use": "全局适用", "pitfalls": []}
+                for i in range(1, 4)
+            ]
+            return json.dumps({
+                "summary_index": "全量25篇资料无损归并骨架。",
+                "mental_models": merged_models,
+                "concept_chain": ["批次1主线 -> 批次N主线"],
+                "honest_limits": ["所有细节以原资料为准"],
+            }, ensure_ascii=False)
+        batch_ids = [item["material_id"] for item in payload["materials"]]
+        seen_item_ids.extend(batch_ids)
+        b_idx = payload.get("batch_index", 1)
+        return json.dumps({
+            "summary_index": f"批次{b_idx}覆盖{batch_ids[0]}-{batch_ids[-1]}",
+            "mental_models": [
+                {"name": f"批次{b_idx}模型", "mechanism": f"归纳资料{batch_ids[0]}到{batch_ids[-1]}", "when_to_use": "本批主题", "pitfalls": []}
+            ],
+            "concept_chain": [f"资料{batch_ids[0]} -> 资料{batch_ids[-1]}"],
+            "honest_limits": [],
+        }, ensure_ascii=False)
+
+    mr_provider = SimpleNamespace(
+        model="gpt-5",
+        provider_name="openai",
+        max_output_tokens=32768,
+        context_window=128000,
+        chat=mapreduce_chat,
+    )
+    folder_items = [
+        {"material_id": i, "title": f"论文#{i}", "summary": "核心摘要内容" * 35, "key_points": [f"要点{i}-a", f"要点{i}-b"]}
+        for i in range(1, 26)
+    ]
+    result, total_calls = await synthesize_items_lossless(
+        mr_provider,
+        envelope={"folder_path": "AI Agent 论文合集"},
+        list_key="materials",
+        items=folder_items,
+        system_prompt=BOOK_SYSTEM_PROMPT,
+        timeout=30.0,
+        reasoning_budget=4800,
+        max_chars_override=2600,
+    )
+    assert seen_item_ids == list(range(1, 26))  # ZERO items dropped!
+    assert len(reduce_seen) == 1 and reduce_seen[0] > 1
+    assert total_calls == reduce_seen[0] + 1
+    assert result["summary_index"] == "全量25篇资料无损归并骨架。"
+    assert len(result["mental_models"]) == 3

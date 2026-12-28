@@ -305,7 +305,7 @@ async def _generate_ai_dynamic_roadmap(
 
     intent_line = wrap_untrusted_context("学习者目标", user_intent, max_chars=300) if user_intent else ""
     distill_line = (
-        "\n" + wrap_untrusted_context("已蒸馏跨章因果主链与前置前提（优先参考）", distilled_context, source=f"distill:{material_id}", max_chars=5000)
+        "\n" + wrap_untrusted_context("已蒸馏跨章因果主链与前置前提（优先参考）", distilled_context, source=f"distill:{material_id}")
         if distilled_context else ""
     )
     safe_digest = wrap_untrusted_context("资料目录与抽样", digest, source=f"material:{material_id}", max_chars=5800)
@@ -640,30 +640,31 @@ async def auto_prepare_material_workspace(
                 MaterialDistillation.status.in_(("auto_verified", "human_confirmed")),
             )
             .order_by(MaterialDistillation.updated_at.desc())
-            .limit(120)
         )).all())
         d_lines: list[str] = []
-        d_len = 0
+        seen_chapters: set[int] = set()
+        seen_book = False
         for dr in d_rows:
             dp = dr.payload_json if isinstance(dr.payload_json, dict) else {}
-            next_line = ""
-            if dr.scope == "book":
-                chains = [str(x).strip() for x in (dp.get("concept_chain") or [])[:16] if str(x).strip()]
+            if dr.scope == "book" and not seen_book:
+                seen_book = True
+                chains = [str(x).strip() for x in (dp.get("concept_chain") or []) if str(x).strip()]
                 if chains:
-                    next_line = "跨章因果主链：" + "；".join(chains)
+                    d_lines.append("跨章因果主链：" + "；".join(chains))
             elif dr.scope == "chapter" and dr.chapter_id is not None:
+                cid = int(dr.chapter_id)
+                if cid in seen_chapters:
+                    continue
+                seen_chapters.add(cid)
                 reqs: list[str] = []
-                for c in (dp.get("concepts") or [])[:12]:
+                for c in (dp.get("concepts") or []):
                     if isinstance(c, dict):
                         reqs.extend(str(r).strip() for r in (c.get("requires") or []) if str(r).strip())
                 if reqs or dr.summary_index:
-                    next_line = (
-                        f"chapter_id={dr.chapter_id}：{(dr.summary_index or '')[:120]}"
-                        + (f"（前置：{'、'.join(dict.fromkeys(reqs))[:120]}）" if reqs else "")
+                    d_lines.append(
+                        f"chapter_id={cid}：{(dr.summary_index or '')[:160]}"
+                        + (f"（前置：{'、'.join(dict.fromkeys(reqs))}）" if reqs else "")
                     )
-            if next_line and (d_len + len(next_line) + 1 <= 5000 or not d_lines):
-                d_lines.append(next_line)
-                d_len += len(next_line) + 1
         distilled_context = "\n".join(d_lines)
         if str(material.content_status or "") != "scanned":
             await queue_book_background_chapters(

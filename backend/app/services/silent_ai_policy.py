@@ -101,6 +101,7 @@ def silent_output_budget(
     base_max_tokens: int,
     *,
     reasoning_max_tokens: int = 16384,
+    use_full_provider_output: bool = False,
 ) -> tuple[int, str | None]:
     """Compute a user-first ``(max_output_tokens, reasoning_effort)`` pair for silent calls.
 
@@ -108,6 +109,10 @@ def silent_output_budget(
     without artificially shrinking them, while still capping standard cloud defaults
     at the provider ceiling and giving generous headroom so JSON/reasoning outputs
     are not prematurely truncated.
+
+    When ``use_full_provider_output=True`` (used by knowledge distillation), uses the
+    provider's full configured/native ``max_output_tokens`` ceiling directly without
+    applying an artificial 4096 intermediate cap.
     """
     model = _safe_str_attr(provider, "model")
     needs_headroom = _needs_reasoning_headroom(provider)
@@ -121,7 +126,13 @@ def silent_output_budget(
         else None
     )
 
-    if ceiling is not None and (user_configured_output or is_local_provider(provider)):
+    if use_full_provider_output:
+        effective = (
+            ceiling
+            if ceiling is not None
+            else max(int(base_max_tokens), int(reasoning_max_tokens), 16384)
+        )
+    elif ceiling is not None and (user_configured_output or is_local_provider(provider)):
         effective = ceiling
     else:
         desired = (
@@ -139,6 +150,54 @@ def silent_output_budget(
     else:
         effort = None
     return effective, effort
+
+
+def _clamp_output_to_physical_context(
+    provider: Any,
+    desired_output: int,
+    *,
+    system_prompt: str | None,
+    messages: list[dict[str, Any]],
+) -> int:
+    """Prevent API HTTP 400 when ``input_tokens + max_output_tokens > context_window``.
+
+    Never applies an artificial business ceiling; only respects the provider's real
+    physical context window when that window is explicitly known on ``provider``.
+    """
+    from app.ai.model_profile import ModelProfile, compute_budget
+    from app.services.context_builder import estimate_tokens
+
+    profile = getattr(provider, "model_profile", None)
+    effective_context: int | None = None
+    safety_margin = 256
+    if isinstance(profile, ModelProfile):
+        budget = compute_budget(profile, input_tokens=0, tool_tokens=0)
+        effective_context = int(budget.effective_context)
+        safety_margin = int(budget.safety_margin)
+    else:
+        raw_ctx = getattr(provider, "context_window", None)
+        if isinstance(raw_ctx, int) and not isinstance(raw_ctx, bool) and raw_ctx > 0:
+            effective_context = raw_ctx
+            safety_margin = max(128, (effective_context * 2 + 99) // 100)
+
+    if effective_context is None or effective_context <= 0:
+        return int(desired_output)
+
+    input_tokens = estimate_tokens(system_prompt or "") + 64
+    for msg in messages:
+        if isinstance(msg, dict):
+            content = msg.get("content")
+            if isinstance(content, str):
+                input_tokens += estimate_tokens(content) + 12
+            elif content is not None:
+                input_tokens += estimate_tokens(json.dumps(content, ensure_ascii=False, default=str)) + 12
+
+    physical_remaining = effective_context - input_tokens - safety_margin
+    if physical_remaining <= 0:
+        return min(int(desired_output), max(512, effective_context // 4))
+    if desired_output > physical_remaining:
+        return max(1024, physical_remaining)
+    return int(desired_output)
 
 
 def is_local_ai_endpoint(base_url: str | None, provider_name: str | None = None) -> bool:
@@ -395,13 +454,22 @@ async def call_silent_chat(
     base_max_tokens: int = 1200,
     reasoning_max_tokens: int = 8192,
     timeout: float | None = 35.0,
+    use_full_provider_output: bool = False,
 ) -> str:
     """Invoke ``provider.chat`` with reasoning-aware output headroom and effort."""
     effective_limit, effort = silent_output_budget(
         provider,
         base_max_tokens,
         reasoning_max_tokens=reasoning_max_tokens,
+        use_full_provider_output=use_full_provider_output,
     )
+    if use_full_provider_output:
+        effective_limit = _clamp_output_to_physical_context(
+            provider,
+            effective_limit,
+            system_prompt=system_prompt,
+            messages=messages,
+        )
     chat_fn = provider.chat
     kwargs: dict[str, Any] = {}
     if system_prompt is not None or _accepts_kwarg(chat_fn, "system_prompt"):

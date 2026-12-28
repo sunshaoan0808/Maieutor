@@ -394,7 +394,7 @@ async def start_quiz(db, uid, chapter_id, attempt_id, session_id=None):
             or 0
         )
         spiral_info = resolve_spiral_pass_stage(completed_passes)
-        excerpt = body[:48000]
+        excerpt = body
         source_payload = {
             "chapter_id": chapter_id, "chapter_title": chapter.title, "content": excerpt,
             "source_hash": body_hash,
