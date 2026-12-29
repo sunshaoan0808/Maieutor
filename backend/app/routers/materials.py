@@ -2147,6 +2147,11 @@ async def get_material_distillation_overview(
             "legacy_item_count": int(upgrade_status["legacy_item_count"]),
             "protected_human_confirmed_count": int(upgrade_status["protected_human_confirmed_count"]),
             "estimated_total_tokens": int(upgrade_status["estimated_total_tokens"]),
+            "is_upgrading": bool(upgrade_status["is_upgrading"]),
+            "running_count": int(upgrade_status["running_count"]),
+            "queued_count": int(upgrade_status["queued_count"]),
+            "queued_or_running_count": int(upgrade_status["queued_or_running_count"]),
+            "upgrade_percent": int(upgrade_status["upgrade_percent"]),
         },
     }
 

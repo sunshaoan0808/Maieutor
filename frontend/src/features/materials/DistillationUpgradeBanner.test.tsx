@@ -10,6 +10,7 @@ import type {
 } from '../../services/materialApi'
 import {
   BookDistillationBar,
+  DistillationTogglePill,
   DistillationUpgradeBanner,
   formatEstimatedTokens,
 } from './DistillationProgressBar'
@@ -168,6 +169,8 @@ describe('DistillationUpgradeBanner', () => {
         legacy_material_count: 0,
         legacy_item_count: 0,
         queued_or_running_count: 0,
+        is_upgrading: false,
+        recently_completed_count: 0,
       }),
     )
 
@@ -178,12 +181,13 @@ describe('DistillationUpgradeBanner', () => {
     expect(host.querySelector('[role="region"]')).toBeNull()
   })
 
-  it('renders concise upgrade summary, estimated tokens, protected edits note, and triggers upgrade on click', async () => {
+  it('renders sidebar activity dock, opens floating glass popover with breakdown, and triggers upgrade', async () => {
     const status = makeUpgradeStatus()
     apiMocks.getDistillationUpgradeStatus.mockResolvedValue(status)
     apiMocks.triggerLegacyDistillationUpgrade.mockResolvedValue({
       status: 'queued',
       queued_jobs: 11,
+      already_queued_jobs: 0,
       material_count: 3,
       folder_count: 0,
       skipped_human_confirmed: 2,
@@ -195,15 +199,31 @@ describe('DistillationUpgradeBanner', () => {
     const invalidateSpy = vi.spyOn(qc, 'invalidateQueries')
     await flushUi()
 
-    expect(host.textContent).toContain('蒸馏机制已升级')
-    expect(host.textContent).toContain('3 份旧版资料')
-    expect(host.textContent).toContain('2 处手动修改将保留')
+    // Compact sidebar dock tile is visible without cluttering the reading room
+    expect(host.textContent).toContain('蒸馏可升级')
+    expect(host.textContent).toContain('3 份')
     expect(host.textContent).toContain('预估约 1.8 万 Token')
+    expect(host.querySelector('[role="dialog"]')).toBeNull()
 
-    const tokenPill = host.querySelector('[title*="输入约"]')
-    expect(tokenPill?.getAttribute('title')).toBe('输入约 1.4 万 · 输出约 4.2k，按字符估算')
+    const dockBtn = host.querySelector<HTMLButtonElement>('button[aria-haspopup="dialog"]')
+    expect(dockBtn).toBeTruthy()
 
-    const upgradeBtn = Array.from(host.querySelectorAll('button')).find(btn =>
+    // Clicking dock opens floating glass popover with stats, protected note, and preview list
+    act(() => {
+      dockBtn!.click()
+    })
+
+    const dialog = host.querySelector('[role="dialog"]')
+    expect(dialog).toBeTruthy()
+    expect(dialog?.textContent).toContain('蒸馏引擎升级')
+    expect(dialog?.textContent).toContain('3 份旧版资料')
+    expect(dialog?.textContent).toContain('约 1.8 万 Token')
+    expect(dialog?.textContent).toContain('2 处手动修改将保留')
+
+    const tokenCell = dialog?.querySelector('[title*="输入约"]')
+    expect(tokenCell?.getAttribute('title')).toBe('输入约 1.4 万 · 输出约 4.2k，按字符估算')
+
+    const upgradeBtn = Array.from(dialog!.querySelectorAll('button')).find(btn =>
       btn.textContent?.includes('一键全部重蒸'),
     )
     expect(upgradeBtn).toBeTruthy()
@@ -220,7 +240,7 @@ describe('DistillationUpgradeBanner', () => {
     expect(toastSpy).toHaveBeenCalledWith('已加入后台重蒸队列，手动修改的内容会自动保留')
   })
 
-  it('omits the protected manual-edit note when protected_human_confirmed_count is 0', async () => {
+  it('omits the protected manual-edit note in popover when protected_human_confirmed_count is 0', async () => {
     apiMocks.getDistillationUpgradeStatus.mockResolvedValue(
       makeUpgradeStatus({ protected_human_confirmed_count: 0 }),
     )
@@ -228,17 +248,29 @@ describe('DistillationUpgradeBanner', () => {
     renderWithQuery(<DistillationUpgradeBanner />)
     await flushUi()
 
-    expect(host.textContent).toContain('蒸馏机制已升级')
+    const dockBtn = host.querySelector<HTMLButtonElement>('button[aria-haspopup="dialog"]')
+    act(() => {
+      dockBtn!.click()
+    })
+
+    expect(host.textContent).toContain('蒸馏引擎升级')
     expect(host.textContent).not.toContain('手动修改将保留')
   })
 
-  it('hides banner on dismiss click and remembers dismissal in sessionStorage', async () => {
+  it('hides idle dock on dismiss click in popover and remembers dismissal in sessionStorage', async () => {
     apiMocks.getDistillationUpgradeStatus.mockResolvedValue(makeUpgradeStatus())
 
     renderWithQuery(<DistillationUpgradeBanner />)
     await flushUi()
 
-    const dismissBtn = host.querySelector<HTMLButtonElement>('button[aria-label="暂不提示蒸馏升级"]')
+    const dockBtn = host.querySelector<HTMLButtonElement>('button[aria-haspopup="dialog"]')
+    act(() => {
+      dockBtn!.click()
+    })
+
+    const dismissBtn = Array.from(host.querySelectorAll('button')).find(btn =>
+      btn.textContent?.trim() === '暂不提示',
+    )
     expect(dismissBtn).toBeTruthy()
 
     act(() => {
@@ -248,18 +280,81 @@ describe('DistillationUpgradeBanner', () => {
     expect(host.querySelector('[role="region"]')).toBeNull()
     expect(sessionStorage.getItem('maieutor:dismiss-distill-upgrade:v2')).toBe('1')
   })
+
+  it('shows live wave progress in dock and locked popover button even if idle prompt was dismissed', async () => {
+    sessionStorage.setItem('maieutor:dismiss-distill-upgrade:v2', '1')
+    apiMocks.getDistillationUpgradeStatus.mockResolvedValue(
+      makeUpgradeStatus({
+        is_upgrading: true,
+        queued_or_running_count: 7,
+        running_count: 1,
+        queued_count: 6,
+        upgrade_total_jobs: 10,
+        upgrade_completed_jobs: 3,
+        upgrade_percent: 35,
+        current_upgrading_titles: ['深入理解agent / 02-上下文工程.md'],
+      }),
+    )
+
+    renderWithQuery(<DistillationUpgradeBanner />)
+    await flushUi()
+
+    expect(host.textContent).toContain('蒸馏升级中')
+    expect(host.textContent).toContain('35%')
+    expect(host.textContent).toContain('正在处理：02-上下文工程')
+    const bar = host.querySelector('[role="progressbar"]')
+    expect(bar?.getAttribute('aria-valuenow')).toBe('35')
+
+    const dockBtn = host.querySelector<HTMLButtonElement>('button[aria-haspopup="dialog"]')
+    act(() => {
+      dockBtn!.click()
+    })
+
+    const dialog = host.querySelector('[role="dialog"]')
+    expect(dialog?.textContent).toContain('已完成 3 / 10 项')
+    expect(dialog?.textContent).toContain('进行中 1 · 排队 6')
+    expect(dialog?.textContent).toContain('离开此页也会在后台继续运行')
+
+    const lockedBtn = Array.from(dialog!.querySelectorAll('button')).find(btn =>
+      btn.textContent?.includes('升级进行中 35%'),
+    )
+    expect(lockedBtn?.disabled).toBe(true)
+  })
+
+  it('shows calm completion pill when recently_completed_count > 0 and dismisses cleanly', async () => {
+    apiMocks.getDistillationUpgradeStatus.mockResolvedValue(
+      makeUpgradeStatus({
+        has_legacy_upgrades: false,
+        legacy_material_count: 0,
+        legacy_item_count: 0,
+        queued_or_running_count: 0,
+        is_upgrading: false,
+        recently_completed_count: 5,
+      }),
+    )
+
+    renderWithQuery(<DistillationUpgradeBanner />)
+    await flushUi()
+
+    expect(host.textContent).toContain('蒸馏升级完成 · 5 项')
+    const closeBtn = host.querySelector<HTMLButtonElement>('button[aria-label="关闭升级完成提示"]')
+    expect(closeBtn).toBeTruthy()
+    act(() => {
+      closeBtn!.click()
+    })
+    expect(host.textContent).toBe('')
+  })
 })
 
 describe('BookDistillationBar upgrade notice', () => {
-  it('shows per-material upgrade strip with token estimate and triggers upgrade with materialId', async () => {
-    apiMocks.triggerLegacyDistillationUpgrade.mockResolvedValue({
-      status: 'queued',
-      queued_jobs: 4,
-      material_count: 1,
-      folder_count: 0,
-      skipped_human_confirmed: 1,
-      estimated_total_tokens: 4200,
-    })
+  it('shows per-material upgrade strip, locks immediately to prevent duplicate clicks, and triggers once', async () => {
+    let resolveUpgrade!: (value: unknown) => void
+    apiMocks.triggerLegacyDistillationUpgrade.mockImplementation(
+      () =>
+        new Promise(resolve => {
+          resolveUpgrade = resolve
+        }),
+    )
     const toastSpy = vi.spyOn(toast, 'info').mockImplementation(() => 'toast-id')
 
     renderWithQuery(<BookDistillationBar materialId={42} data={makeMaterialOverview()} />)
@@ -274,15 +369,106 @@ describe('BookDistillationBar upgrade notice', () => {
     )
     expect(btn).toBeTruthy()
 
+    // Click while request is still in-flight: button immediately disappears and swaps to locked strip
+    await act(async () => {
+      btn!.click()
+      await Promise.resolve()
+    })
+
+    expect(apiMocks.triggerLegacyDistillationUpgrade).toHaveBeenCalledTimes(1)
+    expect(apiMocks.triggerLegacyDistillationUpgrade).toHaveBeenCalledWith(42)
+    expect(host.textContent).toContain('正在加入后台升级队列…')
+    expect(host.textContent).toContain('升级排队中')
+    expect(host.textContent).not.toContain('升级此资料')
+
+    await act(async () => {
+      resolveUpgrade({
+        status: 'queued',
+        queued_jobs: 4,
+        already_queued_jobs: 0,
+        material_count: 1,
+        folder_count: 0,
+        skipped_human_confirmed: 1,
+        estimated_total_tokens: 4200,
+      })
+      await Promise.resolve()
+    })
+    await flushUi()
+
+    expect(toastSpy).toHaveBeenCalledWith('已加入后台重蒸队列，手动修改的内容会自动保留')
+  })
+
+  it('shows calm dedup toast when material is already queued on backend', async () => {
+    apiMocks.triggerLegacyDistillationUpgrade.mockResolvedValue({
+      status: 'up_to_date',
+      queued_jobs: 0,
+      already_queued_jobs: 1,
+      material_count: 1,
+      folder_count: 0,
+      skipped_human_confirmed: 0,
+      estimated_total_tokens: 4200,
+    })
+    const toastSpy = vi.spyOn(toast, 'info').mockImplementation(() => 'toast-id')
+
+    renderWithQuery(<BookDistillationBar materialId={42} data={makeMaterialOverview()} />)
+    await flushUi()
+
+    const btn = Array.from(host.querySelectorAll('button')).find(el =>
+      el.textContent?.includes('升级此资料'),
+    )
     await act(async () => {
       btn!.click()
       await Promise.resolve()
     })
     await flushUi()
 
-    expect(apiMocks.triggerLegacyDistillationUpgrade).toHaveBeenCalledTimes(1)
-    expect(apiMocks.triggerLegacyDistillationUpgrade).toHaveBeenCalledWith(42)
-    expect(toastSpy).toHaveBeenCalledWith('已加入后台重蒸队列，手动修改的内容会自动保留')
+    expect(toastSpy).toHaveBeenCalledWith('该资料已在后台升级队列中，无需重复点击')
+  })
+
+  it('shows live upgrade badge and progress in BookDistillationBar & DistillationTogglePill', async () => {
+    const queuedOverview = makeMaterialOverview()
+    queuedOverview.progress!.is_active = true
+    queuedOverview.progress!.book.status = 'queued'
+    queuedOverview.progress!.book.percent = 20
+    queuedOverview.progress!.book.is_upgrading = true
+    queuedOverview.progress!.book.queue_position = 2
+    queuedOverview.progress!.book.label = '已进入升级队列（前方还有 2 项）'
+    queuedOverview.upgrade_info!.is_upgrading = true
+
+    renderWithQuery(
+      <div>
+        <DistillationTogglePill materialId={42} data={queuedOverview} expanded={false} onToggle={() => {}} />
+        <BookDistillationBar materialId={42} data={queuedOverview} />
+      </div>,
+    )
+    await flushUi()
+
+    expect(host.textContent).toContain('升级排队中')
+    expect(host.textContent).toContain('已进入升级队列（前方还有 2 项）')
+    expect(host.textContent).not.toContain('可升级')
+    expect(host.textContent).not.toContain('升级此资料')
+
+    const runningOverview = makeMaterialOverview()
+    runningOverview.progress!.is_active = true
+    runningOverview.progress!.book.status = 'running'
+    runningOverview.progress!.book.percent = 55
+    runningOverview.progress!.book.is_upgrading = true
+    runningOverview.progress!.book.label = '正在升级整篇蒸馏…'
+    runningOverview.upgrade_info!.is_upgrading = true
+
+    renderWithQuery(
+      <div>
+        <DistillationTogglePill materialId={42} data={runningOverview} expanded={false} onToggle={() => {}} />
+        <BookDistillationBar materialId={42} data={runningOverview} />
+      </div>,
+    )
+    await flushUi()
+
+    expect(host.textContent).toContain('升级中 55%')
+    expect(host.textContent).toContain('升级蒸馏中')
+    expect(host.textContent).toContain('正在升级整篇蒸馏…')
+    expect(host.textContent).not.toContain('可升级')
+    expect(host.textContent).not.toContain('升级此资料')
   })
 
   it('shows subtle upgrade pill when collapsibleByDefault is collapsed and expands to full strip', async () => {

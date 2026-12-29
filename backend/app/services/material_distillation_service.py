@@ -2155,6 +2155,38 @@ async def get_material_distillation_progress(
     book_job: AgentJob | None = None
     doc_job: AgentJob | None = None
     exam_job: AgentJob | None = None
+    active_pending_jobs = [j for j in jobs if j.status == "pending"]
+
+    def _pending_queue_ahead(target_job: AgentJob) -> int:
+        t_sched = target_job.scheduled_for or target_job.created_at
+        t_created = target_job.created_at or target_job.scheduled_for
+        t_id = str(target_job.id)
+        ahead = 0
+        for other in active_pending_jobs:
+            if str(other.id) == t_id:
+                continue
+            o_sched = other.scheduled_for or other.created_at
+            o_created = other.created_at or other.scheduled_for
+            if (o_sched, o_created, str(other.id)) < (t_sched, t_created, t_id):
+                ahead += 1
+        return ahead
+
+    def _job_supersedes_row(job: AgentJob | None, row: MaterialDistillation | None) -> bool:
+        if job is None or job.status not in ("running", "pending"):
+            return False
+        if row is None or row.status not in ("auto_verified", "human_confirmed", "needs_review"):
+            return True
+        if job.status == "running":
+            return True
+        if str(row.extractor_version or "") != EXTRACTOR_VERSION:
+            return True
+        payload = job.payload if isinstance(job.payload, dict) else {}
+        if payload.get("force") is True:
+            if job.created_at is not None and row.updated_at is not None:
+                return job.created_at > row.updated_at
+            return True
+        return False
+
     for job in jobs:
         payload = job.payload or {}
         try:
@@ -2200,7 +2232,25 @@ async def get_material_distillation_progress(
             to_utc_iso(cjob.finished_at or cjob.started_at or cjob.created_at) if cjob is not None else None
         )
 
-        if drow is not None and drow.status in ("auto_verified", "human_confirmed"):
+        has_existing_ch = drow is not None and drow.status in ("auto_verified", "human_confirmed")
+        ch_job_active = _job_supersedes_row(cjob, drow)
+        if ch_job_active and cjob is not None and cjob.status == "running":
+            ch_status = "running"
+            ch_pct = 65
+            ch_label = "正在升级新版蒸馏…" if has_existing_ch else "正在蒸馏本章…"
+            can_trigger = False
+        elif ch_job_active and cjob is not None and cjob.status == "pending":
+            if job_priority == 0 or has_existing_ch:
+                ch_status = "queued_priority"
+                ch_pct = 25
+                ch_label = "已进入升级队列（即将开始）" if has_existing_ch else "优先队列中（即将开始）"
+                can_trigger = False
+            else:
+                ch_status = "queued"
+                ch_pct = 15
+                ch_label = "后台排队中"
+                can_trigger = True  # Allow promoting to Priority 0
+        elif has_existing_ch:
             ch_status = "completed"
             ch_pct = 100
             ch_label = f"已完成 · {concepts_count} 个核心知识卡" if concepts_count else "已完成蒸馏"
@@ -2210,22 +2260,6 @@ async def get_material_distillation_progress(
             ch_pct = 100
             ch_label = "已提取（待核对）"
             can_trigger = True
-        elif cjob is not None and cjob.status == "running":
-            ch_status = "running"
-            ch_pct = 65
-            ch_label = "正在蒸馏本章…"
-            can_trigger = False
-        elif cjob is not None and cjob.status == "pending":
-            if job_priority == 0:
-                ch_status = "queued_priority"
-                ch_pct = 25
-                ch_label = "优先队列中（即将开始）"
-                can_trigger = False
-            else:
-                ch_status = "queued"
-                ch_pct = 15
-                ch_label = "后台排队中"
-                can_trigger = True  # Allow promoting to Priority 0
         elif is_scanned:
             ch_status = "scanned"
             ch_pct = 0
@@ -2287,12 +2321,13 @@ async def get_material_distillation_progress(
     failed_count = sum(1 for e in distillable_entries if e["status"] == "failed")
     running_titles = [e["title"] for e in distillable_entries if e["status"] == "running"]
 
-    if book_row is not None and book_row.status in ("auto_verified", "human_confirmed"):
-        book_synth = "ready"
-    elif book_job is not None and book_job.status == "running":
+    book_job_active = _job_supersedes_row(book_job, book_row)
+    if book_job_active and book_job is not None and book_job.status == "running":
         book_synth = "running"
-    elif book_job is not None and book_job.status == "pending":
+    elif book_job_active and book_job is not None and book_job.status == "pending":
         book_synth = "queued"
+    elif book_row is not None and book_row.status in ("auto_verified", "human_confirmed"):
+        book_synth = "ready"
     elif distillable_total < BOOK_MIN_CHAPTERS:
         book_synth = "not_needed"
     elif distilled_count < BOOK_MIN_CHAPTERS:
@@ -2300,24 +2335,45 @@ async def get_material_distillation_progress(
     else:
         book_synth = "idle"
 
+    queue_position: int | None = None
+    is_upgrading_book = False
+
     if doc_role == "exam":
-        if exam_row is not None and exam_row.status != "disabled":
+        has_existing_exam = exam_row is not None and exam_row.status != "disabled"
+        exam_job_active = _job_supersedes_row(exam_job, exam_row if has_existing_exam else None)
+        if exam_job_active and exam_job is not None and exam_job.status == "running":
+            is_upgrading_book = has_existing_exam
+            book_status = "running"
+            book_pct = 55
+            book_label = "正在升级试卷蒸馏…" if has_existing_exam else "正在蒸馏试卷命题套路…"
+            book_detail = (
+                "升级期间旧版结果仍正常可用，完成后自动切换"
+                if has_existing_exam
+                else "正在按题拆解并提取高频考点与陷阱"
+            )
+            can_trigger_book = False
+        elif exam_job_active and exam_job is not None and exam_job.status == "pending":
+            is_upgrading_book = has_existing_exam
+            ahead = _pending_queue_ahead(exam_job)
+            queue_position = ahead
+            book_status = "queued"
+            book_pct = 20
+            book_label = (
+                (f"已进入升级队列（前方还有 {ahead} 项）" if ahead > 0 else "已进入升级队列，即将开始…")
+                if has_existing_exam
+                else "已加入试卷蒸馏队列…"
+            )
+            book_detail = (
+                "离开此页也会在后台继续运行，完成后自动更新"
+                if has_existing_exam
+                else "后台即将开始拆题与套路提炼"
+            )
+            can_trigger_book = False
+        elif has_existing_exam:
             book_status = "completed"
             book_pct = 100
             book_label = "试卷命题套路蒸馏已完成"
             book_detail = "已拆解整卷题型、高频考点与举一反三变式规则"
-            can_trigger_book = False
-        elif exam_job is not None and exam_job.status == "running":
-            book_status = "running"
-            book_pct = 55
-            book_label = "正在蒸馏试卷命题套路…"
-            book_detail = "正在按题拆解并提取高频考点与陷阱"
-            can_trigger_book = False
-        elif exam_job is not None and exam_job.status == "pending":
-            book_status = "queued"
-            book_pct = 20
-            book_label = "已加入试卷蒸馏队列…"
-            book_detail = "后台即将开始拆题与套路提炼"
             can_trigger_book = False
         elif exam_job is not None and exam_job.status == "failed":
             book_status = "failed"
@@ -2348,30 +2404,48 @@ async def get_material_distillation_progress(
         if distillable_total == 0:
             doc_text_len = len(str((mat.content if mat is not None else "") or "").strip())
             mat_scanned = bool(mat is not None and str(mat.content_status or "") == "scanned" and doc_text_len < 120)
+            has_existing_doc = doc_row is not None and doc_row.status in ("auto_verified", "human_confirmed")
+            doc_job_active = _job_supersedes_row(doc_job, doc_row)
             if scanned_count > 0 or mat_scanned:
                 book_status = "scanned_only"
                 book_pct = 0
                 book_label = "纯扫描版 PDF（等待按章 OCR）"
                 book_detail = f"共 {max(scanned_count, 1)} 处无可选文字层；执行 OCR 后将自动蒸馏"
                 can_trigger_book = False
-            elif doc_row is not None and doc_row.status in ("auto_verified", "human_confirmed"):
+            elif doc_job_active and doc_job is not None and doc_job.status == "running":
+                is_upgrading_book = has_existing_doc
+                book_status = "running"
+                book_pct = 55
+                book_label = "正在升级整篇蒸馏…" if has_existing_doc else "正在蒸馏整篇核心知识…"
+                book_detail = (
+                    "升级期间旧版结果仍正常可用，完成后自动切换"
+                    if has_existing_doc
+                    else "正在提取概念边界、反例与辨析题"
+                )
+                can_trigger_book = False
+            elif doc_job_active and doc_job is not None and doc_job.status == "pending":
+                is_upgrading_book = has_existing_doc
+                ahead = _pending_queue_ahead(doc_job)
+                queue_position = ahead
+                book_status = "queued"
+                book_pct = 20
+                book_label = (
+                    (f"已进入升级队列（前方还有 {ahead} 项）" if ahead > 0 else "已进入升级队列，即将开始…")
+                    if has_existing_doc
+                    else "已加入后台蒸馏队列…"
+                )
+                book_detail = (
+                    "离开此页也会在后台继续运行，完成后自动更新"
+                    if has_existing_doc
+                    else "后台即将开始整篇知识提炼"
+                )
+                can_trigger_book = False
+            elif has_existing_doc:
                 doc_concepts = len(((doc_row.payload_json or {}).get("concepts") or []))
                 book_status = "completed"
                 book_pct = 100
                 book_label = f"整篇知识蒸馏完成（{doc_concepts} 个核心知识卡）" if doc_concepts else "整篇知识蒸馏完成"
                 book_detail = "已提炼核心概念前提、适用边界与反例辨析，教练对话与导出已就绪"
-                can_trigger_book = False
-            elif doc_job is not None and doc_job.status == "running":
-                book_status = "running"
-                book_pct = 55
-                book_label = "正在蒸馏整篇核心知识…"
-                book_detail = "正在提取概念边界、反例与辨析题"
-                can_trigger_book = False
-            elif doc_job is not None and doc_job.status == "pending":
-                book_status = "queued"
-                book_pct = 20
-                book_label = "已加入后台蒸馏队列…"
-                book_detail = "后台即将开始整篇知识提炼"
                 can_trigger_book = False
             elif doc_job is not None and doc_job.status == "failed" and doc_text_len >= 120:
                 book_status = "failed"
@@ -2474,6 +2548,21 @@ async def get_material_distillation_progress(
 
             unqueued_remaining = distillable_total - distilled_count - running_count - queued_count
             can_trigger_book = unqueued_remaining > 0
+            is_upgrading_book = bool(
+                any(
+                    (
+                        (d := chapter_distill_map.get(int(e["chapter_id"]))) is not None
+                        and d.status in ("auto_verified", "human_confirmed")
+                        and e["status"] in ("running", "queued", "queued_priority")
+                    )
+                    for e in distillable_entries
+                )
+                or (
+                    book_row is not None
+                    and book_row.status in ("auto_verified", "human_confirmed")
+                    and book_synth in ("running", "queued")
+                )
+            )
 
         is_active = bool(book_status in ("running", "queued") or running_count > 0 or queued_count > 0 or book_synth in ("running", "queued"))
 
@@ -2494,6 +2583,8 @@ async def get_material_distillation_progress(
             "label": book_label,
             "detail": book_detail,
             "can_trigger": can_trigger_book,
+            "queue_position": queue_position,
+            "is_upgrading": is_upgrading_book,
         },
         "chapters": chapters_progress,
         "chapters_by_id": chapters_by_id,
@@ -4203,19 +4294,105 @@ async def _collect_legacy_upgrade_plan(
             AgentJob.status.in_(("pending", "running")),
         )
     )).all())
-    if target_mid is not None:
-        queued_or_running_count = 0
-        for job in active_jobs:
-            if job.task == "distill_folder":
-                continue
-            try:
-                jmid = int((job.payload or {}).get("material_id") or 0)
-            except (TypeError, ValueError):
-                continue
-            if jmid == target_mid:
-                queued_or_running_count += 1
-    else:
-        queued_or_running_count = len(active_jobs)
+
+    def _job_matches_scope(job: AgentJob) -> bool:
+        if target_mid is None:
+            return True
+        if job.task == "distill_folder":
+            return False
+        try:
+            jmid = int((job.payload or {}).get("material_id") or 0)
+        except (TypeError, ValueError):
+            return False
+        return jmid == target_mid
+
+    scoped_active_jobs = [job for job in active_jobs if _job_matches_scope(job)]
+    running_jobs = [job for job in scoped_active_jobs if job.status == "running"]
+    queued_jobs_list = [job for job in scoped_active_jobs if job.status == "pending"]
+    queued_or_running_count = len(scoped_active_jobs)
+
+    # Resolve short leaf titles for currently running materials
+    running_mids: list[int] = []
+    for job in running_jobs:
+        try:
+            jmid = int((job.payload or {}).get("material_id") or 0)
+        except (TypeError, ValueError):
+            jmid = 0
+        if jmid > 0 and jmid not in running_mids:
+            running_mids.append(jmid)
+    missing_running_mids = [m_id for m_id in running_mids if m_id not in mat_map]
+    if missing_running_mids:
+        extra_mats = list((await db.scalars(
+            select(Material).where(Material.user_id == uid, Material.id.in_(missing_running_mids))
+        )).all())
+        for em in extra_mats:
+            mat_map[int(em.id)] = em
+    current_upgrading_titles: list[str] = []
+    for m_id in running_mids:
+        mat_obj = mat_map.get(m_id)
+        if mat_obj is None:
+            continue
+        _, leaf, _ = parse_material_folder_parts(mat_obj.title or "")
+        short_title = (leaf or mat_obj.title or "").strip()[:40]
+        if short_title and short_title not in current_upgrading_titles:
+            current_upgrading_titles.append(short_title)
+        if len(current_upgrading_titles) >= 2:
+            break
+
+    # Wave-level live progress for active or recently completed upgrade batches
+    upgrade_total_jobs = 0
+    upgrade_completed_jobs = 0
+    upgrade_failed_jobs = 0
+    upgrade_percent = 0
+    recently_completed_count = 0
+
+    def _is_upgrade_job(job: AgentJob) -> bool:
+        if job.status in ("pending", "running"):
+            return True
+        p = job.payload if isinstance(job.payload, dict) else {}
+        if p.get("force") is True:
+            return True
+        r = job.result if isinstance(job.result, dict) else {}
+        return bool(r.get("upgraded_from_version"))
+
+    if scoped_active_jobs:
+        created_times = [j.created_at for j in scoped_active_jobs if j.created_at is not None]
+        wave_start = (min(created_times) - timedelta(seconds=10)) if created_times else (utc_now_db() - timedelta(hours=1))
+        wave_rows = list((await db.scalars(
+            select(AgentJob).where(
+                AgentJob.user_id == uid,
+                AgentJob.agent.in_((CHAPTER_DISTILL_AGENT, "exam_distill")),
+                AgentJob.task.in_(("distill_chapter", "distill_book", "distill_document", "distill_folder", "distill_exam")),
+                AgentJob.created_at >= wave_start,
+            )
+        )).all())
+        wave_jobs = [j for j in wave_rows if _job_matches_scope(j) and _is_upgrade_job(j)]
+        w_done = sum(1 for j in wave_jobs if j.status == "completed")
+        w_fail = sum(1 for j in wave_jobs if j.status == "failed")
+        w_run = sum(1 for j in wave_jobs if j.status == "running")
+        w_pend = sum(1 for j in wave_jobs if j.status == "pending")
+        upgrade_completed_jobs = w_done
+        upgrade_failed_jobs = w_fail
+        upgrade_total_jobs = max(queued_or_running_count, w_done + w_fail + w_run + w_pend)
+        raw_pct = round(((w_done + w_run * 0.45) / max(1, upgrade_total_jobs)) * 100)
+        upgrade_percent = min(99, max(4 if w_run > 0 else 2, raw_pct))
+    elif not eligible_entries:
+        recent_cutoff = utc_now_db() - timedelta(minutes=5)
+        recent_rows = list((await db.scalars(
+            select(AgentJob).where(
+                AgentJob.user_id == uid,
+                AgentJob.agent.in_((CHAPTER_DISTILL_AGENT, "exam_distill")),
+                AgentJob.task.in_(("distill_chapter", "distill_book", "distill_document", "distill_folder", "distill_exam")),
+                AgentJob.status == "completed",
+                AgentJob.finished_at >= recent_cutoff,
+            )
+        )).all())
+        recent_upgrades = [j for j in recent_rows if _job_matches_scope(j) and _is_upgrade_job(j)]
+        if recent_upgrades:
+            recently_completed_count = len(recent_upgrades)
+            upgrade_total_jobs = recently_completed_count
+            upgrade_completed_jobs = recently_completed_count
+            upgrade_percent = 100
 
     return {
         "entries": eligible_entries,
@@ -4223,6 +4400,14 @@ async def _collect_legacy_upgrade_plan(
         "chapter_map": chapter_map,
         "protected_human_confirmed_count": len(protected_human_confirmed_keys),
         "queued_or_running_count": queued_or_running_count,
+        "running_count": len(running_jobs),
+        "queued_count": len(queued_jobs_list),
+        "upgrade_total_jobs": upgrade_total_jobs,
+        "upgrade_completed_jobs": upgrade_completed_jobs,
+        "upgrade_failed_jobs": upgrade_failed_jobs,
+        "upgrade_percent": upgrade_percent,
+        "current_upgrading_titles": current_upgrading_titles,
+        "recently_completed_count": recently_completed_count,
     }
 
 
@@ -4285,6 +4470,15 @@ async def get_legacy_distillation_upgrade_status(
         "legacy_folder_count": legacy_folder_count,
         "protected_human_confirmed_count": int(plan["protected_human_confirmed_count"]),
         "queued_or_running_count": int(plan["queued_or_running_count"]),
+        "is_upgrading": int(plan["queued_or_running_count"]) > 0,
+        "running_count": int(plan["running_count"]),
+        "queued_count": int(plan["queued_count"]),
+        "upgrade_total_jobs": int(plan["upgrade_total_jobs"]),
+        "upgrade_completed_jobs": int(plan["upgrade_completed_jobs"]),
+        "upgrade_failed_jobs": int(plan["upgrade_failed_jobs"]),
+        "upgrade_percent": int(plan["upgrade_percent"]),
+        "current_upgrading_titles": list(plan["current_upgrading_titles"]),
+        "recently_completed_count": int(plan["recently_completed_count"]),
         "estimated_input_tokens": int(total_input),
         "estimated_output_tokens": int(total_output),
         "estimated_total_tokens": int(total_input + total_output),
@@ -4320,6 +4514,7 @@ async def queue_legacy_distillation_upgrades(
         return {
             "status": "up_to_date",
             "queued_jobs": 0,
+            "already_queued_jobs": int(plan["queued_or_running_count"]),
             "material_count": 0,
             "folder_count": 0,
             "skipped_human_confirmed": skipped_human,
@@ -4338,6 +4533,7 @@ async def queue_legacy_distillation_upgrades(
     )
 
     queued_jobs = 0
+    already_queued_jobs = 0
     queued_material_ids: set[int] = set()
     queued_folders: set[str] = set()
     queued_estimated_tokens = 0
@@ -4439,10 +4635,13 @@ async def queue_legacy_distillation_upgrades(
         if added:
             queued_jobs += 1
             queued_estimated_tokens += int(item["estimated_total_tokens"])
+        else:
+            already_queued_jobs += 1
 
     return {
         "status": "queued" if queued_jobs > 0 else "up_to_date",
         "queued_jobs": int(queued_jobs),
+        "already_queued_jobs": int(already_queued_jobs),
         "material_count": len(queued_material_ids),
         "folder_count": len(queued_folders),
         "skipped_human_confirmed": skipped_human,

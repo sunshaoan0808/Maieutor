@@ -614,6 +614,8 @@ export interface BookDistillationProgress {
   label: string
   detail: string
   can_trigger: boolean
+  queue_position?: number | null
+  is_upgrading?: boolean
 }
 
 export interface MaterialDistillationProgress {
@@ -630,6 +632,11 @@ export interface MaterialDistillationUpgradeInfo {
   legacy_item_count: number
   protected_human_confirmed_count: number
   estimated_total_tokens: number
+  is_upgrading?: boolean
+  running_count?: number
+  queued_count?: number
+  queued_or_running_count?: number
+  upgrade_percent?: number
 }
 
 export interface LegacyMaterialUpgradeItem {
@@ -652,11 +659,21 @@ export interface DistillationUpgradeStatus {
   estimated_output_tokens: number
   estimated_total_tokens: number
   materials: LegacyMaterialUpgradeItem[]
+  is_upgrading?: boolean
+  running_count?: number
+  queued_count?: number
+  upgrade_total_jobs?: number
+  upgrade_completed_jobs?: number
+  upgrade_failed_jobs?: number
+  upgrade_percent?: number
+  current_upgrading_titles?: string[]
+  recently_completed_count?: number
 }
 
 export interface DistillationUpgradeTriggerResult {
   status: string
   queued_jobs: number
+  already_queued_jobs?: number
   material_count: number
   folder_count: number
   skipped_human_confirmed: number

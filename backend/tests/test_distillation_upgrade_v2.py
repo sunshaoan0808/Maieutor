@@ -410,6 +410,11 @@ async def test_upgrade_status_counts_tokens_and_excludes_protected_and_disabled(
         "legacy_item_count": 3,
         "protected_human_confirmed_count": 1,
         "estimated_total_tokens": by_mid[book_mid]["estimated_total_tokens"],
+        "is_upgrading": False,
+        "running_count": 0,
+        "queued_count": 0,
+        "queued_or_running_count": 0,
+        "upgrade_percent": 0,
     }
 
     # Cross-user ownership check
@@ -698,6 +703,11 @@ async def test_upgrade_legacy_queues_idempotently_and_upgrades_rows_cleanly_to_v
         "legacy_item_count": 0,
         "protected_human_confirmed_count": 1,
         "estimated_total_tokens": 0,
+        "is_upgrading": False,
+        "running_count": 0,
+        "queued_count": 0,
+        "queued_or_running_count": 0,
+        "upgrade_percent": 0,
     }
     ch_summaries = {c["chapter_id"]: (c["extractor_version"], c["status"], c["summary_index"]) for c in final_ov["chapters"]}
     assert ch_summaries[ch1_id] == ("v2", "auto_verified", "新版v2罗尔章骨架")
@@ -770,3 +780,98 @@ async def test_v2_preferred_over_v1_when_both_coexist_with_same_timestamp(upgrad
         assert exam_ctx is not None
         assert "v2优先试卷套路" in exam_ctx["excerpt"]
         assert "v1旧试卷套路" not in exam_ctx["excerpt"]
+
+
+@pytest.mark.asyncio
+async def test_live_upgrade_progress_single_doc_queue_position_wave_and_dedup(upgrade_env):
+    """Active v1->v2 upgrade jobs immediately supersede old v1 rows in progress, report wave % and dedup clicks."""
+    sessions, client, _ = upgrade_env
+    now = utc_now_db()
+    text_a = "第一篇资料讲解 Transformer 注意力机制与 KV Cache 缓存命中的边界条件。" * 6
+    text_b = "第二篇资料讲解上下文工程、提示词前缀稳定与工具调用状态机。" * 6
+
+    async with sessions.begin() as db:
+        m_a = Material(user_id=1, title="深入理解agent / 01-注意力机制.md", file_type="md", content=text_a, content_status="ready")
+        m_b = Material(user_id=1, title="深入理解agent / 02-上下文工程.md", file_type="md", content=text_b, content_status="ready")
+        db.add_all([m_a, m_b])
+        await db.flush()
+        db.add_all([
+            MaterialDistillation(
+                user_id=1, material_id=m_a.id, chapter_id=None,
+                scope="document", scope_key="doc",
+                source_hash=content_hash(text_a), extractor_version="v1",
+                status="auto_verified", summary_index="旧v1-A",
+                payload_json={"summary_index": "旧v1-A", "concepts": [{"title": "注意力", "quote": "注意力", "supports": "ok"}]},
+                created_at=now, updated_at=now,
+            ),
+            MaterialDistillation(
+                user_id=1, material_id=m_b.id, chapter_id=None,
+                scope="document", scope_key="doc",
+                source_hash=content_hash(text_b), extractor_version="v1",
+                status="auto_verified", summary_index="旧v1-B",
+                payload_json={"summary_index": "旧v1-B", "concepts": [{"title": "上下文", "quote": "上下文", "supports": "ok"}]},
+                created_at=now, updated_at=now,
+            ),
+        ])
+        mid_a, mid_b = m_a.id, m_b.id
+
+    with patch("app.services.coach_idle_digest_worker.trigger_idle_digest_wakeup"):
+        r_all = await client.post("/api/materials/distillation/upgrade-legacy", json={})
+        assert r_all.status_code == 200
+        assert r_all.json()["queued_jobs"] == 2
+        assert r_all.json()["already_queued_jobs"] == 0
+
+        # Duplicate click on single material B MUST NOT create a duplicate job and reports already_queued_jobs=1
+        r_dup = await client.post("/api/materials/distillation/upgrade-legacy", json={"material_id": mid_b})
+        assert r_dup.status_code == 200
+        assert r_dup.json()["queued_jobs"] == 0
+        assert r_dup.json()["already_queued_jobs"] == 1
+
+    # Single-doc overview for material B MUST show queued (NOT 100% completed!), with queue_position=1
+    ov_b = (await client.get(f"/api/materials/{mid_b}/distillation")).json()
+    assert ov_b["progress"]["is_active"] is True
+    assert ov_b["progress"]["book"]["status"] == "queued"
+    assert ov_b["progress"]["book"]["is_upgrading"] is True
+    assert ov_b["progress"]["book"]["queue_position"] == 1
+    assert "前方还有 1 项" in ov_b["progress"]["book"]["label"]
+    assert ov_b["upgrade_info"]["is_upgrading"] is True
+    assert ov_b["upgrade_info"]["queued_count"] == 1
+
+    # Mark material A's job running and verify single-doc + global wave progress
+    async with sessions.begin() as db:
+        jobs = list((await db.scalars(select(AgentJob).where(AgentJob.user_id == 1).order_by(AgentJob.id.asc()))).all())
+        assert len(jobs) == 2
+        job_a = next(j for j in jobs if (j.payload or {}).get("material_id") == mid_a)
+        job_a.status = "running"
+
+    ov_a = (await client.get(f"/api/materials/{mid_a}/distillation")).json()
+    assert ov_a["progress"]["is_active"] is True
+    assert ov_a["progress"]["book"]["status"] == "running"
+    assert ov_a["progress"]["book"]["percent"] == 55
+    assert ov_a["progress"]["book"]["is_upgrading"] is True
+    assert "升级" in ov_a["progress"]["book"]["label"]
+    assert ov_a["upgrade_info"]["running_count"] == 1
+
+    st_mid = (await client.get("/api/materials/distillation/upgrade-status")).json()
+    assert st_mid["is_upgrading"] is True
+    assert st_mid["running_count"] == 1
+    assert st_mid["queued_count"] == 1
+    assert st_mid["upgrade_total_jobs"] == 2
+    assert st_mid["upgrade_completed_jobs"] == 0
+    assert 1 <= st_mid["upgrade_percent"] <= 99
+    assert "01-注意力机制.md" in st_mid["current_upgrading_titles"]
+
+    # Complete both jobs + upgrade rows to v2 -> global status shows recently_completed_count=2
+    async with sessions.begin() as db:
+        for j in (await db.scalars(select(AgentJob).where(AgentJob.user_id == 1))).all():
+            j.status = "completed"
+            j.finished_at = utc_now_db()
+            j.result = {"status": "completed", "upgraded_from_version": "v1"}
+        for r in (await db.scalars(select(MaterialDistillation).where(MaterialDistillation.user_id == 1))).all():
+            r.extractor_version = "v2"
+
+    st_done = (await client.get("/api/materials/distillation/upgrade-status")).json()
+    assert st_done["is_upgrading"] is False
+    assert st_done["has_legacy_upgrades"] is False
+    assert st_done["recently_completed_count"] == 2
+    assert st_done["upgrade_percent"] == 100

@@ -448,20 +448,6 @@
 
 /* ---------- Distillation v2 upgrade notice (Warm Paper & Charcoal Ink) ---------- */
 
-.upgradePageHost {
-  display: flex;
-  flex-direction: column;
-  height: 100%;
-  min-height: 0;
-  min-width: 0;
-}
-
-.upgradePageHost > .upgradePageGrid {
-  flex: 1 1 0%;
-  min-height: 0;
-  height: auto;
-}
-
 .upgradeBannerHost {
   flex: none;
   padding: 0.5rem 0.875rem;
@@ -650,6 +636,537 @@
   box-shadow: inset 0 1px 0 var(--mx-bezel-top);
 }
 
+.materialUpgradeStrip[data-state='upgrading'] {
+  border-color: color-mix(in srgb, var(--mx-live) 28%, var(--mx-border));
+  background: color-mix(in srgb, var(--mx-live) 5%, var(--mx-surface));
+}
+
+.upgradeLockedChip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  height: 1.5rem;
+  padding: 0 0.52rem;
+  border-radius: var(--mx-r-full);
+  border: 0.5px solid color-mix(in srgb, var(--mx-live) 26%, var(--mx-border));
+  background: color-mix(in srgb, var(--mx-live) 10%, var(--mx-surface));
+  color: var(--mx-live);
+  font-size: 11px;
+  font-weight: 550;
+  white-space: nowrap;
+}
+
+/* ---------- Sidebar Activity Dock + Floating Liquid Glass Popover ---------- */
+
+.upgradeDockRoot {
+  position: relative;
+  flex: none;
+  padding: 0.5rem 0.625rem 0.625rem;
+  border-top: 0.5px solid var(--mx-hairline);
+}
+
+.upgradeDockBtn {
+  display: flex;
+  flex-direction: column;
+  gap: 0.34rem;
+  width: 100%;
+  padding: 0.54rem 0.66rem;
+  border-radius: var(--mx-r-card);
+  border: 0.5px solid color-mix(in srgb, var(--mx-evidence) 24%, var(--mx-hairline-outer));
+  background: color-mix(in srgb, var(--mx-evidence) 5%, var(--mx-surface));
+  box-shadow: inset 0 1px 0 var(--mx-bezel-top), var(--mx-shadow-xs);
+  color: var(--mx-text);
+  text-align: left;
+  cursor: pointer;
+  transition:
+    background-color var(--mx-t-fast) var(--mx-ease),
+    border-color var(--mx-t-fast) var(--mx-ease),
+    box-shadow var(--mx-t-fast) var(--mx-ease),
+    transform 120ms var(--mx-ease-tactile);
+}
+
+.upgradeDockBtn:hover {
+  border-color: color-mix(in srgb, var(--mx-evidence) 38%, var(--mx-border-strong));
+  background: color-mix(in srgb, var(--mx-evidence) 8%, var(--mx-raised));
+  box-shadow: inset 0 1px 0 var(--mx-bezel-top), var(--mx-shadow-sm);
+}
+
+.upgradeDockBtn:active {
+  transform: scale(var(--mx-press-scale-paper));
+}
+
+.upgradeDockBtn:focus-visible {
+  outline: 2px solid var(--mx-focus-color);
+  outline-offset: 2px;
+}
+
+.upgradeDockBtn[data-open='true'] {
+  border-color: color-mix(in srgb, var(--mx-evidence) 42%, var(--mx-border-strong));
+  background: color-mix(in srgb, var(--mx-evidence) 8%, var(--mx-raised));
+  box-shadow: inset 0 1px 0 var(--mx-bezel-top), var(--mx-shadow-sm);
+}
+
+.upgradeDockBtn[data-state='upgrading'] {
+  border-color: color-mix(in srgb, var(--mx-live) 28%, var(--mx-hairline-outer));
+  background: color-mix(in srgb, var(--mx-live) 4.5%, var(--mx-surface));
+}
+
+.upgradeDockBtn[data-state='upgrading']:hover,
+.upgradeDockBtn[data-state='upgrading'][data-open='true'] {
+  border-color: color-mix(in srgb, var(--mx-live) 42%, var(--mx-border-strong));
+  background: color-mix(in srgb, var(--mx-live) 7%, var(--mx-raised));
+}
+
+.upgradeDockTop {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.45rem;
+  min-width: 0;
+  width: 100%;
+}
+
+.upgradeDockLead {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.42rem;
+  min-width: 0;
+}
+
+.upgradeDockMedallion {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 1.25rem;
+  height: 1.25rem;
+  border-radius: 6px;
+  border: 0.5px solid color-mix(in srgb, var(--mx-evidence) 28%, transparent);
+  background: color-mix(in srgb, var(--mx-evidence) 12%, var(--mx-surface));
+  box-shadow: inset 0 1px 0 var(--mx-bezel-top);
+  color: var(--mx-evidence);
+}
+
+.upgradeDockLiveIcon {
+  flex: none;
+  color: var(--mx-live);
+}
+
+.upgradeDockTitle {
+  font-size: var(--mx-type-caption);
+  font-weight: 600;
+  color: var(--mx-text);
+  letter-spacing: -0.006em;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.upgradeDockRight {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.2rem;
+  flex: none;
+}
+
+.upgradeDockBadge {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--mx-text-2);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.upgradeDockBtn[data-state='upgrading'] .upgradeDockBadge {
+  color: var(--mx-live);
+}
+
+.upgradeDockChevron {
+  color: var(--mx-text-3);
+  transition: transform var(--mx-t-fast) var(--mx-ease);
+}
+
+.upgradeDockBtn:hover .upgradeDockChevron {
+  transform: translateX(1.5px);
+  color: var(--mx-text-2);
+}
+
+.upgradeDockBtn[data-open='true'] .upgradeDockChevron {
+  transform: rotate(90deg);
+}
+
+.upgradeDockTrack {
+  position: relative;
+  display: block;
+  width: 100%;
+  height: 3px;
+  border-radius: var(--mx-r-full);
+  background: color-mix(in srgb, var(--mx-ink) 9%, var(--mx-sunken));
+  overflow: hidden;
+}
+
+.upgradeDockFill {
+  position: relative;
+  display: block;
+  height: 100%;
+  border-radius: var(--mx-r-full);
+  background: var(--mx-live);
+  transition: width 360ms var(--mx-spring-soft);
+}
+
+.upgradeDockFill::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: var(--mx-progress-sheen);
+  animation: mx-distill-shimmer 1.8s var(--mx-ease-in-out) infinite;
+}
+
+.upgradeDockSub {
+  display: block;
+  width: 100%;
+  font-size: 11px;
+  color: var(--mx-text-3);
+  line-height: 1.35;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.upgradeDockDone {
+  display: flex;
+  align-items: center;
+  gap: 0.42rem;
+  padding: 0.48rem 0.62rem;
+  border-radius: var(--mx-r-card);
+  border: 0.5px solid var(--mx-success-line);
+  background: color-mix(in srgb, var(--mx-success) 7%, var(--mx-surface));
+  box-shadow: inset 0 1px 0 var(--mx-bezel-top), var(--mx-shadow-xs);
+  animation: mx-upgrade-in var(--mx-t-enter-fast) var(--mx-ease-apple) both;
+}
+
+.upgradeDoneIcon {
+  flex: none;
+  color: var(--mx-success);
+}
+
+.upgradeDockDoneText {
+  flex: 1;
+  min-width: 0;
+  font-size: var(--mx-type-caption);
+  font-weight: 550;
+  color: var(--mx-text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.upgradeDockMiniClose {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 1.35rem;
+  height: 1.35rem;
+  border-radius: var(--mx-r-sm);
+  border: 0.5px solid transparent;
+  background: transparent;
+  color: var(--mx-text-3);
+  cursor: pointer;
+  transition: background-color var(--mx-t-fast) var(--mx-ease), color var(--mx-t-fast) var(--mx-ease);
+}
+
+.upgradeDockMiniClose:hover {
+  background: var(--mx-hover);
+  color: var(--mx-text);
+}
+
+/* Floating Liquid Glass Popover — emerges gracefully to the right of the sidebar */
+.upgradePopover {
+  position: absolute;
+  left: calc(100% + 0.625rem);
+  bottom: 0.625rem;
+  z-index: var(--mx-z-popover);
+  width: 19.5rem;
+  max-width: calc(100vw - 2rem);
+  padding: 0.85rem;
+  border-radius: var(--mx-r-card);
+  border: 0.5px solid var(--mx-glass-rim);
+  background: var(--mx-glass-thick);
+  backdrop-filter: var(--mx-blur-thick);
+  -webkit-backdrop-filter: var(--mx-blur-thick);
+  box-shadow: inset 0 1px 0 var(--mx-bezel-top), var(--mx-glass-shadow);
+  display: flex;
+  flex-direction: column;
+  gap: 0.72rem;
+  transform-origin: bottom left;
+  animation: mx-upgrade-popover-in var(--mx-t-spring-snap) var(--mx-spring-soft) both;
+}
+
+.upgradePopoverHead {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.upgradePopoverTitleRow {
+  display: flex;
+  align-items: center;
+  gap: 0.52rem;
+  min-width: 0;
+}
+
+.upgradeMedallion[data-tone='live'] {
+  border-color: color-mix(in srgb, var(--mx-live) 28%, transparent);
+  background: color-mix(in srgb, var(--mx-live) 11%, var(--mx-surface));
+  color: var(--mx-live);
+}
+
+.upgradePopoverTitleBlock {
+  display: flex;
+  flex-direction: column;
+  gap: 0.06rem;
+  min-width: 0;
+}
+
+.upgradePopoverTitle {
+  font-size: var(--mx-type-meta);
+  font-weight: 600;
+  color: var(--mx-text);
+  letter-spacing: -0.008em;
+  line-height: 1.3;
+}
+
+.upgradePopoverSubtitle {
+  font-size: 11px;
+  color: var(--mx-text-3);
+  line-height: 1.3;
+}
+
+.upgradePopoverBody {
+  display: flex;
+  flex-direction: column;
+  gap: 0.62rem;
+}
+
+.upgradePopoverProgressRow {
+  display: flex;
+  align-items: center;
+  gap: 0.55rem;
+}
+
+.upgradePopoverProgressRow > .track {
+  flex: 1;
+}
+
+.upgradePopoverPct {
+  flex: none;
+  font-size: var(--mx-type-caption);
+  font-weight: 600;
+  color: var(--mx-live);
+  font-family: var(--mx-font-mono);
+}
+
+.upgradeStatGrid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.45rem;
+}
+
+.upgradeStatCell {
+  display: flex;
+  flex-direction: column;
+  gap: 0.14rem;
+  padding: 0.46rem 0.58rem;
+  border-radius: var(--mx-r-sm);
+  border: 0.5px solid var(--mx-hairline);
+  background: color-mix(in srgb, var(--mx-sunken) 72%, transparent);
+  box-shadow: inset 0 1px 0 var(--mx-bezel-top);
+  min-width: 0;
+}
+
+.upgradeStatLabel {
+  font-size: 10.5px;
+  font-weight: 500;
+  color: var(--mx-text-3);
+  line-height: 1.25;
+}
+
+.upgradeStatValue {
+  font-size: var(--mx-type-caption);
+  font-weight: 600;
+  color: var(--mx-text);
+  line-height: 1.3;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.upgradeProtectedRow {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.34rem;
+  padding: 0.36rem 0.54rem;
+  border-radius: var(--mx-r-sm);
+  border: 0.5px solid var(--mx-success-line);
+  background: color-mix(in srgb, var(--mx-success) 7%, var(--mx-surface));
+  color: var(--mx-success);
+  font-size: 11px;
+  font-weight: 500;
+}
+
+.upgradePreviewList {
+  list-style: none;
+  margin: 0;
+  padding: 0.25rem 0;
+  border-top: 0.5px solid var(--mx-hairline);
+  border-bottom: 0.5px solid var(--mx-hairline);
+  display: flex;
+  flex-direction: column;
+  gap: 0.1rem;
+}
+
+.upgradePreviewItem {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding: 0.24rem 0.3rem;
+  border-radius: 6px;
+  font-size: 11.5px;
+}
+
+.upgradePreviewItem:nth-child(even) {
+  background: var(--mx-table-stripe);
+}
+
+.upgradePreviewTitle {
+  min-width: 0;
+  flex: 1;
+  color: var(--mx-text-2);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.upgradePreviewTokens {
+  flex: none;
+  font-size: 11px;
+  color: var(--mx-text-3);
+  font-family: var(--mx-font-mono);
+}
+
+.upgradePreviewMore {
+  padding: 0.18rem 0.3rem 0.04rem;
+  font-size: 11px;
+  color: var(--mx-text-3);
+}
+
+.upgradeActiveBox {
+  display: flex;
+  flex-direction: column;
+  gap: 0.28rem;
+  padding: 0.45rem 0.56rem;
+  border-radius: var(--mx-r-sm);
+  border: 0.5px solid color-mix(in srgb, var(--mx-live) 22%, var(--mx-hairline));
+  background: color-mix(in srgb, var(--mx-live) 5%, var(--mx-surface));
+}
+
+.upgradeActiveItem {
+  display: flex;
+  align-items: center;
+  gap: 0.36rem;
+  min-width: 0;
+}
+
+.upgradeActiveTitle {
+  min-width: 0;
+  flex: 1;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--mx-text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.upgradePopoverHint {
+  margin: 0;
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--mx-text-3);
+}
+
+.upgradePopoverFoot {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 0.45rem;
+  padding-top: 0.1rem;
+}
+
+.upgradePopoverPrimary {
+  flex: 1;
+  height: 1.875rem;
+}
+
+.upgradeGhostBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 1.875rem;
+  padding: 0 0.62rem;
+  border-radius: var(--mx-r-full);
+  border: 0.5px solid transparent;
+  background: transparent;
+  color: var(--mx-text-3);
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background-color var(--mx-t-fast) var(--mx-ease),
+    color var(--mx-t-fast) var(--mx-ease),
+    transform 120ms ease-out;
+}
+
+.upgradeGhostBtn:hover {
+  background: var(--mx-hover);
+  color: var(--mx-text);
+}
+
+.upgradeGhostBtn:active {
+  transform: scale(0.96);
+}
+
+.upgradeGhostBtn:focus-visible,
+.upgradeDockMiniClose:focus-visible {
+  outline: 2px solid var(--mx-focus-color);
+  outline-offset: 2px;
+}
+
+@keyframes mx-upgrade-popover-in {
+  from {
+    opacity: 0;
+    transform: translate3d(-6px, 4px, 0) scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@media (max-width: 820px) {
+  .upgradePopover {
+    left: 0.625rem;
+    right: 0.625rem;
+    bottom: calc(100% + 0.5rem);
+    width: auto;
+    transform-origin: bottom center;
+  }
+}
+
 .materialUpgradeInfo {
   display: inline-flex;
   align-items: center;
@@ -765,6 +1282,10 @@
 @media (prefers-reduced-motion: reduce) {
   .fill,
   .fill[data-active='true']::after,
+  .upgradeDockFill,
+  .upgradeDockFill::after,
+  .upgradePopover,
+  .upgradeDockDone,
   .spin,
   .upgradeBanner {
     animation: none;

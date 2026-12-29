@@ -65,7 +65,6 @@ import { FolderProjectDialog } from './FolderProjectDialog'
 import { AutoFilingBar } from './AutoFilingBar'
 import { DistillationUpgradeBanner } from './DistillationProgressBar'
 import s from './materials.module.css'
-import distillStyles from './distillationProgress.module.css'
 
 type ProjectFilter = 'all' | 'none' | number
 
@@ -1412,12 +1411,10 @@ export function MaterialsPage() {
   }
 
   return (
-    <div className={distillStyles.upgradePageHost}>
-      <DistillationUpgradeBanner />
-      <div
-        ref={rootRef}
-        className={`${s.root} ${distillStyles.upgradePageGrid}`}
-        style={{ '--shelf-width': `${shelfWidth}px` } as CSSProperties}
+    <div
+      ref={rootRef}
+      className={s.root}
+      style={{ '--shelf-width': `${shelfWidth}px` } as CSSProperties}
       data-open={(selected || activeFolderMindmap) ? true : undefined}
       data-shelf-collapsed={shelfCollapsed ? 'true' : undefined}
       data-file-dragging={dragging ? 'true' : undefined}
@@ -2253,6 +2250,7 @@ export function MaterialsPage() {
             )}
           </div>
         </div>
+        <DistillationUpgradeBanner variant="sidebar-dock" />
         <div
           className={s.shelfResizeHandle}
           role="separator"
@@ -2779,7 +2777,6 @@ export function MaterialsPage() {
           </Field>
         </div>
       </Dialog>
-      </div>
     </div>
   )
 }
