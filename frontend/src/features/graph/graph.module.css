@@ -339,6 +339,39 @@
   border-color: var(--mx-evidence);
   color: var(--mx-on-live);
 }
+.focusChip[data-tone='triage'] {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  border-color: color-mix(in srgb, var(--mx-live) 34%, var(--mx-border));
+  background: color-mix(in srgb, var(--mx-live) 9%, var(--mx-raised));
+  color: var(--mx-text);
+  font-variant-numeric: tabular-nums;
+  box-shadow: inset 0 1px 0 var(--mx-bezel-top);
+}
+.focusChip[data-tone='triage']:hover:not(:disabled) {
+  border-color: color-mix(in srgb, var(--mx-live) 48%, var(--mx-border-strong));
+  background: color-mix(in srgb, var(--mx-live) 14%, var(--mx-raised));
+}
+.triagePulseDot {
+  flex: none;
+  width: 0.4375rem;
+  height: 0.4375rem;
+  border-radius: 50%;
+  background: var(--mx-live);
+  box-shadow: 0 0 0 0 var(--mx-live-soft);
+  animation: triagePulse 1.8s var(--mx-ease) infinite;
+}
+@keyframes triagePulse {
+  0%, 100% {
+    opacity: 1;
+    box-shadow: 0 0 0 0 var(--mx-live-soft);
+  }
+  50% {
+    opacity: 0.6;
+    box-shadow: 0 0 0 4px transparent;
+  }
+}
 
 /* ---------- Toolbar ---------- */
 
@@ -995,10 +1028,12 @@
 
 .batchPanel {
   width: min(340px, 86vw);
+  max-width: 100%;
   display: flex;
   flex-direction: column;
   gap: 8px;
   padding: 2px;
+  overflow-x: hidden;
 }
 
 .batchHead {
@@ -1012,15 +1047,20 @@
 .batchSelectAll {
   border: none;
   background: transparent;
-  color: var(--accent);
+  color: var(--mx-ink-text);
   font-size: 12px;
   cursor: pointer;
   padding: 2px 4px;
-  border-radius: 6px;
+  border-radius: var(--mx-r-xs);
 }
 
 .batchSelectAll:hover:not(:disabled) {
-  background: var(--surface-hover);
+  background: var(--mx-hover);
+}
+
+.batchSelectAll:disabled {
+  opacity: 0.45;
+  cursor: default;
 }
 
 .batchAiCard {
@@ -1029,10 +1069,19 @@
   justify-content: space-between;
   gap: 10px;
   padding: 9px 10px;
-  border-radius: 10px;
-  background: color-mix(in srgb, var(--mx-live) 7%, var(--mx-raised));
+  border-radius: var(--mx-r-control);
+  background: color-mix(in srgb, var(--mx-live) 6%, var(--mx-raised));
   border: 0.5px solid color-mix(in srgb, var(--mx-live) 22%, var(--mx-border));
-  box-shadow: inset 0 1px 0 0 rgba(255, 255, 255, 0.35);
+  box-shadow: inset 0 1px 0 var(--mx-bezel-top);
+}
+
+.batchAiCard[data-active='true'] {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 7px;
+  padding: 10px 11px;
+  background: color-mix(in srgb, var(--mx-evidence) 6%, var(--mx-raised));
+  border-color: color-mix(in srgb, var(--mx-evidence) 28%, var(--mx-border));
 }
 
 .batchAiCard button {
@@ -1059,9 +1108,150 @@
   line-height: 1.35;
 }
 
+.triageHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.triageTitleWrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.triageHeaderRight {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.triagePercent {
+  font-size: var(--mx-type-caption);
+  font-weight: 640;
+  color: var(--mx-text);
+  font-variant-numeric: tabular-nums;
+}
+
+.triageStopBtn {
+  border: 0.5px solid var(--mx-border);
+  border-radius: var(--mx-r-xs);
+  background: transparent;
+  color: var(--mx-text-2);
+  font: inherit;
+  font-size: var(--mx-type-xs);
+  font-weight: 560;
+  line-height: 1;
+  padding: 4px 8px;
+  cursor: pointer;
+  transition:
+    background-color var(--mx-t-fast) var(--mx-ease),
+    border-color var(--mx-t-fast) var(--mx-ease),
+    color var(--mx-t-fast) var(--mx-ease);
+}
+
+.triageStopBtn:hover:not(:disabled) {
+  background: var(--mx-hover);
+  border-color: var(--mx-border-strong);
+  color: var(--mx-danger);
+}
+
+.triageStopBtn:focus-visible {
+  outline: 2px solid var(--mx-focus-color);
+  outline-offset: 1px;
+}
+
+.triageStopBtn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.triageTrack {
+  position: relative;
+  width: 100%;
+  height: 5px;
+  border-radius: var(--mx-r-full);
+  background: var(--mx-surface-2);
+  overflow: hidden;
+}
+
+.triageFill {
+  position: relative;
+  height: 100%;
+  border-radius: var(--mx-r-full);
+  background: var(--mx-ink);
+  transition: width var(--mx-t-base) var(--mx-ease-apple);
+  overflow: hidden;
+}
+
+.triageFill::after {
+  position: absolute;
+  inset: 0;
+  background: var(--mx-progress-sheen);
+  transform: translateX(-100%);
+  animation: triageSheen 1.8s var(--mx-ease) infinite;
+  content: '';
+}
+
+@keyframes triageSheen {
+  to {
+    transform: translateX(100%);
+  }
+}
+
+.triageMeta {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: var(--mx-type-xs);
+  color: var(--mx-text-2);
+  font-variant-numeric: tabular-nums;
+  line-height: 1.4;
+}
+
+.triageEta {
+  color: var(--mx-text-3);
+  white-space: nowrap;
+}
+
+.triageTallies {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 6px;
+  font-size: var(--mx-type-xs);
+  color: var(--mx-text-3);
+  font-variant-numeric: tabular-nums;
+  line-height: 1.35;
+}
+
+.triageTallyConfirmed {
+  color: var(--mx-m5);
+  font-weight: 560;
+}
+
+.triageTallySep {
+  color: var(--mx-text-4);
+}
+
+.triageHint {
+  margin: 0;
+  padding-top: 6px;
+  border-top: 1px solid var(--mx-hairline);
+  font-size: var(--mx-type-xs);
+  color: var(--mx-text-3);
+  line-height: 1.4;
+}
+
 .batchList {
   max-height: 220px;
   overflow-y: auto;
+  overflow-x: hidden;
   display: flex;
   flex-direction: column;
   gap: 2px;
@@ -1073,9 +1263,10 @@
 .batchRow {
   display: flex;
   align-items: center;
+  min-width: 0;
   gap: 8px;
   padding: 5px 6px;
-  border-radius: 6px;
+  border-radius: var(--mx-r-xs);
   font-size: 13px;
   cursor: pointer;
 }
@@ -1084,7 +1275,15 @@
   background: var(--mx-hover);
 }
 
+.batchRow > label {
+  display: flex;
+  width: 100%;
+  min-width: 0;
+}
+
 .batchName {
+  flex: 1;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -1125,16 +1324,21 @@
 .batchClearAllBtn {
   border: none;
   background: transparent;
-  color: var(--danger);
+  color: var(--mx-danger);
   font-size: 12px;
   text-align: left;
   cursor: pointer;
   padding: 4px 2px;
-  border-radius: 6px;
+  border-radius: var(--mx-r-xs);
 }
 
 .batchClearAllBtn:hover:not(:disabled) {
   text-decoration: underline;
+}
+
+.batchClearAllBtn:disabled {
+  opacity: 0.45;
+  cursor: default;
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -1143,13 +1347,17 @@
   .legend,
   .zoom,
   .hint,
-  .panel {
+  .panel,
+  .triagePulseDot,
+  .triageFill::after {
     animation: none;
   }
   .zoom,
   .zoom button,
   .topRight button,
   .focusChip,
+  .triageFill,
+  .triageStopBtn,
   .evidenceBox summary svg {
     transition: none;
   }

@@ -1,15 +1,33 @@
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
-import { MemoryRouter } from 'react-router-dom'
+import { MemoryRouter, useLocation } from 'react-router-dom'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { TooltipProvider } from '../../ui'
-import type { ConceptGraph } from '../../services/graphApi'
+import { TooltipProvider, toast } from '../../ui'
+import { ApiRequestError } from '../../services/apiClient'
+import type { ConceptAITriageStatus, ConceptGraph, GraphQuery } from '../../services/graphApi'
 import type { Insets } from './GraphCanvas'
 import { GraphPage } from './GraphPage'
 import s from './graph.module.css'
 
-const mocks = vi.hoisted(() => ({ canvas: vi.fn(), compact: true }))
+const mocks = vi.hoisted(() => ({
+  canvas: vi.fn(),
+  compact: true,
+  getConceptGraph: vi.fn<(q?: GraphQuery) => Promise<ConceptGraph>>(),
+  getConceptAiTriageStatus: vi.fn<(materialId?: number | null) => Promise<ConceptAITriageStatus>>(),
+  startConceptAiTriage: vi.fn<(body?: { material_id?: number | null }) => Promise<ConceptAITriageStatus>>(),
+  cancelConceptAiTriage: vi.fn<() => Promise<ConceptAITriageStatus>>(),
+}))
+vi.mock('../../services/graphApi', async importOriginal => {
+  const actual = await importOriginal<typeof import('../../services/graphApi')>()
+  return {
+    ...actual,
+    getConceptGraph: (q?: GraphQuery) => mocks.getConceptGraph(q),
+    getConceptAiTriageStatus: (materialId?: number | null) => mocks.getConceptAiTriageStatus(materialId),
+    startConceptAiTriage: (body?: { material_id?: number | null }) => mocks.startConceptAiTriage(body),
+    cancelConceptAiTriage: () => mocks.cancelConceptAiTriage(),
+  }
+})
 vi.mock('./GraphCanvas', async () => {
   const { forwardRef } = await import('react')
   return { GraphCanvas: forwardRef(function Canvas(props, _ref) {
@@ -43,18 +61,63 @@ const data: ConceptGraph = {
   edges: [], materials: [], focus_id: null, depth: null, material_id: null,
   total_concepts: 8, truncated: false,
 }
+
+function idleTriageStatus(): ConceptAITriageStatus {
+  return {
+    status: 'idle',
+    job_id: null,
+    phase: 'idle',
+    total_pending_initial: 0,
+    total_ai_targets: 0,
+    processed_ai: 0,
+    percent: 0,
+    completed_batches: 0,
+    total_batches: 0,
+    rule_rejected: 0,
+    ai_confirmed: 0,
+    ai_rejected: 0,
+    uncertain: 0,
+    remaining_pending: 0,
+    estimated_seconds_remaining: null,
+  }
+}
+
 let host: HTMLDivElement
 let root: Root
 let client: QueryClient
 let resizeMap: (() => void) | undefined
+let latestSearch = ''
+
+function LocationSpy() {
+  const loc = useLocation()
+  latestSearch = loc.search
+  return null
+}
+
 function canvasProps() {
   return mocks.canvas.mock.lastCall![0] as { insets: Insets; onSelect: (id: number) => void }
+}
+
+async function flushUi(rounds = 4) {
+  for (let i = 0; i < rounds; i += 1) {
+    await act(async () => {
+      await Promise.resolve()
+      await new Promise(resolve => setTimeout(resolve, 0))
+    })
+  }
 }
 
 beforeEach(() => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
   mocks.compact = true
   mocks.canvas.mockClear()
+  mocks.getConceptGraph.mockReset()
+  mocks.getConceptGraph.mockResolvedValue(data)
+  mocks.getConceptAiTriageStatus.mockReset()
+  mocks.getConceptAiTriageStatus.mockResolvedValue(idleTriageStatus())
+  mocks.startConceptAiTriage.mockReset()
+  mocks.cancelConceptAiTriage.mockReset()
+  latestSearch = ''
   localStorage.clear()
   vi.stubGlobal('ResizeObserver', class {
     constructor(private callback: ResizeObserverCallback) {}
@@ -76,12 +139,20 @@ afterEach(() => {
   act(() => root.unmount())
   client.clear()
   host.remove()
+  vi.restoreAllMocks()
   vi.unstubAllGlobals()
 })
-function render() {
-  act(() => root.render(<QueryClientProvider client={client}><TooltipProvider><MemoryRouter>
-    <GraphPage />
-  </MemoryRouter></TooltipProvider></QueryClientProvider>))
+function render(initialEntry = '/graph') {
+  act(() => root.render(
+    <QueryClientProvider client={client}>
+      <TooltipProvider>
+        <MemoryRouter initialEntries={[initialEntry]}>
+          <LocationSpy />
+          <GraphPage />
+        </MemoryRouter>
+      </TooltipProvider>
+    </QueryClientProvider>,
+  ))
 }
 
 describe('graph flow layout', () => {
@@ -114,5 +185,148 @@ describe('graph flow layout', () => {
     expect(canvasProps().insets.bottom).toBe(216)
     expect(host.querySelector(`.${s.mapArea}`)!.contains(host.querySelector('[data-testid="inspector"]'))).toBe(true)
     expect(host.querySelector('[role="status"]')).toBeNull()
+  })
+
+  it('prevents horizontal overflow in BatchCleanupPopover list rows', () => {
+    expect(css).toMatch(/\.batchList\s*\{[^}]*overflow-x: hidden;/)
+    expect(css).toMatch(/\.batchRow > label\s*\{[^}]*min-width: 0;/)
+    expect(css).toMatch(/\.batchName\s*\{[^}]*min-width: 0;[^}]*text-overflow: ellipsis;/)
+  })
+})
+
+describe('missing concept local fallback & background AI triage', () => {
+  it('clears concept & mode without looping when truncated global graph falls back to missing local concept (404)', async () => {
+    const infoSpy = vi.spyOn(toast, 'info').mockImplementation(() => '')
+    const errorSpy = vi.spyOn(toast, 'error').mockImplementation(() => '')
+    const truncatedGraph: ConceptGraph = { ...data, truncated: true, total_concepts: 900 }
+    client.setQueryData(['concepts', 'graph', 'global'], truncatedGraph)
+    mocks.getConceptGraph.mockImplementation(async (q?: GraphQuery) => {
+      if (q?.focusId === 999) {
+        throw new ApiRequestError('概念不存在', { status: 404 })
+      }
+      return truncatedGraph
+    })
+
+    render('/graph?concept=999')
+    await flushUi(6)
+
+    const localCalls = mocks.getConceptGraph.mock.calls.filter(([q]) => q?.focusId === 999)
+    expect(localCalls).toHaveLength(1)
+    const settled = new URLSearchParams(latestSearch)
+    expect(settled.get('mode')).toBeNull()
+    expect(settled.get('concept')).toBeNull()
+    expect(host.querySelector('[aria-label="局部图谱的层数"]')).toBeNull()
+    expect(host.querySelector('[aria-label="视图"] [role="radio"][aria-checked="true"]')?.textContent).toContain('全局')
+    expect(errorSpy).not.toHaveBeenCalled()
+    expect(infoSpy).toHaveBeenCalledTimes(1)
+    expect(infoSpy).toHaveBeenCalledWith('该知识点已被清理或不在当前图谱中')
+  })
+
+  it('starts background AI triage with live progress bar, ETA, reassurance hint, and stop action', async () => {
+    const pendingGraph: ConceptGraph = {
+      ...data,
+      nodes: data.nodes.map((node, index) => (
+        index < 3 ? { ...node, review_status: 'pending' as const } : node
+      )),
+    }
+    client.setQueryData(['concepts', 'graph', 'global'], pendingGraph)
+    mocks.getConceptGraph.mockResolvedValue(pendingGraph)
+
+    const runningStatus: ConceptAITriageStatus = {
+      status: 'running',
+      job_id: 'triage-job-1',
+      phase: 'ai_review',
+      total_pending_initial: 105,
+      total_ai_targets: 100,
+      processed_ai: 35,
+      percent: 35,
+      completed_batches: 1,
+      total_batches: 3,
+      rule_rejected: 5,
+      ai_confirmed: 20,
+      ai_rejected: 15,
+      uncertain: 0,
+      remaining_pending: 65,
+      estimated_seconds_remaining: 20,
+    }
+    const cancelledStatus: ConceptAITriageStatus = {
+      ...runningStatus,
+      status: 'cancelled',
+      phase: 'cancelled',
+      estimated_seconds_remaining: null,
+      finished_at: '2026-12-29T06:20:00Z',
+    }
+    mocks.startConceptAiTriage.mockResolvedValue(runningStatus)
+    mocks.cancelConceptAiTriage.mockResolvedValue(cancelledStatus)
+
+    render('/graph')
+    await flushUi()
+
+    const cleanupTrigger = Array.from(host.querySelectorAll('button')).find(btn => btn.textContent?.includes('批量整理'))
+    expect(cleanupTrigger).toBeTruthy()
+    act(() => cleanupTrigger!.click())
+    await flushUi()
+
+    const startBtn = Array.from(document.body.querySelectorAll('button')).find(btn => btn.textContent?.includes('AI 智能筛查'))
+    expect(startBtn).toBeTruthy()
+    act(() => startBtn!.click())
+    await flushUi()
+
+    expect(mocks.startConceptAiTriage).toHaveBeenCalledWith({ material_id: null })
+    const progressbar = document.body.querySelector('[role="progressbar"]')
+    expect(progressbar).toBeTruthy()
+    expect(progressbar?.getAttribute('aria-valuenow')).toBe('35')
+    expect(document.body.textContent).toContain('35%')
+    expect(document.body.textContent).toContain('已处理 35 / 100（第 1/3 批）')
+    expect(document.body.textContent).toContain('约剩 20 秒')
+    expect(document.body.textContent).toContain('离开此页或关闭窗口也会在后台继续运行')
+    expect(host.querySelector('button[data-tone="triage"]')?.textContent).toContain('AI 筛查中 35%')
+
+    const stopBtn = Array.from(document.body.querySelectorAll('button')).find(btn => btn.textContent?.trim() === '停止')
+    expect(stopBtn).toBeTruthy()
+    act(() => stopBtn!.click())
+    await flushUi()
+
+    expect(mocks.cancelConceptAiTriage).toHaveBeenCalledTimes(1)
+    expect(document.body.querySelector('[role="progressbar"]')).toBeNull()
+  })
+
+  it('automatically restores live progress UI when re-entering graph while triage is already running', async () => {
+    const runningStatus: ConceptAITriageStatus = {
+      status: 'running',
+      job_id: 'triage-job-existing',
+      phase: 'ai_review',
+      total_pending_initial: 50,
+      total_ai_targets: 50,
+      processed_ai: 30,
+      percent: 60,
+      completed_batches: 2,
+      total_batches: 3,
+      rule_rejected: 0,
+      ai_confirmed: 18,
+      ai_rejected: 12,
+      uncertain: 0,
+      remaining_pending: 20,
+      estimated_seconds_remaining: 15,
+    }
+    mocks.getConceptAiTriageStatus.mockResolvedValue(runningStatus)
+
+    render('/graph')
+    await flushUi()
+
+    const triagePill = host.querySelector<HTMLButtonElement>('button[data-tone="triage"]')
+    expect(triagePill).toBeTruthy()
+    expect(triagePill?.textContent).toContain('AI 筛查中 60%')
+
+    act(() => triagePill!.click())
+    await flushUi()
+
+    const progressbar = document.body.querySelector('[role="progressbar"]')
+    expect(progressbar).toBeTruthy()
+    expect(progressbar?.getAttribute('aria-valuenow')).toBe('60')
+    expect(document.body.textContent).toContain('60%')
+    expect(document.body.textContent).toContain('已处理 30 / 50（第 2/3 批）')
+    expect(document.body.textContent).toContain('约剩 15 秒')
+    expect(document.body.textContent).toContain('离开此页或关闭窗口也会在后台继续运行')
   })
 })

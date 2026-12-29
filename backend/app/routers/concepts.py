@@ -145,6 +145,56 @@ async def ai_triage_pending_concepts(
     )
 
 
+@router.post("/ai-triage/start")
+async def start_ai_triage_background(
+    body: ConceptAITriageRequest,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """启动持久化后台 AI 知识点智能筛查任务（支持离开页面后继续运行与实时进度轮询）。"""
+    from app.services.coach_idle_digest_worker import trigger_idle_digest_wakeup
+    from app.services.concept_ai_triage_service import start_background_concept_triage
+
+    res = await start_background_concept_triage(
+        db,
+        int(current_user.id),
+        material_id=body.material_id,
+    )
+    await db.commit()
+    if res.get("status") == "queued":
+        trigger_idle_digest_wakeup("concept_triage_manual")
+    return res
+
+
+@router.get("/ai-triage/status")
+async def get_ai_triage_background_status(
+    material_id: int | None = Query(None, gt=0),
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """查询当前用户的后台 AI 知识点筛查实时进度与近期结果。"""
+    from app.services.concept_ai_triage_service import get_concept_triage_status
+
+    return await get_concept_triage_status(
+        db,
+        int(current_user.id),
+        material_id=material_id,
+    )
+
+
+@router.post("/ai-triage/cancel")
+async def cancel_ai_triage_background(
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """取消当前用户排队中或运行中的后台 AI 知识点筛查任务（已完成批次结果保留）。"""
+    from app.services.concept_ai_triage_service import cancel_concept_triage
+
+    res = await cancel_concept_triage(db, int(current_user.id))
+    await db.commit()
+    return res
+
+
 @router.get("/{concept_id}/neighborhood")
 async def get_neighborhood(
     concept_id: int,

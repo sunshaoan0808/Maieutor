@@ -3,8 +3,18 @@ import { useNavigate, useSearchParams } from 'react-router-dom'
 import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query'
 import { CheckCheck, Library, Maximize, Palette, Search, Shuffle, SlidersHorizontal, Sparkles, Trash2, Waypoints, X, ZoomIn, ZoomOut } from 'lucide-react'
 import { Button, Checkbox, Empty, IconButton, Input, Notice, Popover, Segmented, Select, Spinner, toast } from '../../ui'
-import { getApiErrorMessage } from '../../services/apiClient'
-import { aiTriageConcepts, batchReviewConcepts, getConceptGraph, type GraphEdge, type GraphNode } from '../../services/graphApi'
+import { ApiRequestError, getApiErrorMessage } from '../../services/apiClient'
+import {
+  batchReviewConcepts,
+  cancelConceptAiTriage,
+  getConceptAiTriageStatus,
+  getConceptGraph,
+  startConceptAiTriage,
+  type ConceptAITriageStatus,
+  type GraphEdge,
+  type GraphNode,
+} from '../../services/graphApi'
+import { qk } from '../../app/queryClient'
 import { usePageChrome } from '../../app/shell/shellStore'
 import { useIsCompact, usePrefersReducedMotion } from '../../app/useMediaQuery'
 import { LEVEL_LABEL, pct } from '../mastery/masteryModel'
@@ -60,6 +70,99 @@ function writeStored(key: string, value: string) {
 function isEditable(t: EventTarget | null) {
   const el = t as HTMLElement | null
   return !!el && (el.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName))
+}
+
+function isConceptNotFoundError(error: unknown): boolean {
+  if (!error) return false
+  if (error instanceof ApiRequestError && error.status === 404) return true
+  if (typeof error === 'object' && 'status' in error && (error as { status?: unknown }).status === 404) return true
+  const msg = error instanceof Error ? error.message : typeof error === 'string' ? error : ''
+  return /概念不存在|知识点不存在|not found|404/i.test(msg)
+}
+
+function triageStatusQueryKey(materialId: number | null) {
+  return ['concepts', 'ai-triage-status', materialId ?? 'all'] as const
+}
+
+function isTriageStatusActive(status?: ConceptAITriageStatus['status'] | null): boolean {
+  return status === 'queued' || status === 'running'
+}
+
+function clampPercent(value?: number | null): number {
+  if (value == null || !Number.isFinite(value)) return 0
+  return Math.max(0, Math.min(100, Math.round(value)))
+}
+
+function formatEta(seconds: number | null | undefined): string | null {
+  if (seconds == null || !Number.isFinite(seconds) || seconds <= 0) return null
+  const rounded = Math.max(1, Math.round(seconds))
+  if (rounded < 60) return `${rounded} 秒`
+  const mins = Math.floor(rounded / 60)
+  const secs = rounded % 60
+  if (secs === 0) return `${mins} 分钟`
+  return `${mins} 分 ${secs} 秒`
+}
+
+function triagePhaseLabel(status: ConceptAITriageStatus): string {
+  if (status.status === 'queued') return '已进入后台排队'
+  if (status.phase === 'rule_sweep') return '正在快速过滤规则项'
+  return '正在后台辨别知识点'
+}
+
+function triageProgressSummary(status: ConceptAITriageStatus): string {
+  if (status.total_ai_targets > 0) {
+    if (status.total_batches > 0) {
+      return `已处理 ${status.processed_ai} / ${status.total_ai_targets}（第 ${status.completed_batches}/${status.total_batches} 批）`
+    }
+    return `已处理 ${status.processed_ai} / ${status.total_ai_targets}`
+  }
+  if (status.total_pending_initial > 0) {
+    return `待筛查 ${status.total_pending_initial} 项`
+  }
+  return '正在准备筛查任务…'
+}
+
+function triageTerminalKey(res: ConceptAITriageStatus): string {
+  return `${res.job_id ?? 'anon'}:${res.status}:${res.finished_at ?? res.updated_at ?? ''}`
+}
+
+function notifyTriageTerminal(res: ConceptAITriageStatus) {
+  const totalRejected = (res.rule_rejected || 0) + (res.ai_rejected || 0)
+  if (res.status === 'rule_only') {
+    toast.info(
+      res.rule_rejected > 0
+        ? `已通过规则清理 ${res.rule_rejected} 条非知识点（配置 AI 模型后可做语义判别）`
+        : (res.message || '暂未配置可用 AI 模型，未能执行语义筛查'),
+    )
+    return
+  }
+  if (res.status === 'failed') {
+    toast.error(res.message || 'AI 筛查暂时失败，请检查模型配置或稍后重试')
+    return
+  }
+  if (res.status === 'cancelled') {
+    toast.info('已停止 AI 筛查，已完成批次的结果已保留')
+    return
+  }
+  if (res.status === 'completed' || res.status === 'partial') {
+    const parts: string[] = []
+    if (res.ai_confirmed > 0) parts.push(`确认 ${res.ai_confirmed} 个知识点`)
+    if (totalRejected > 0) parts.push(`过滤 ${totalRejected} 条非知识点`)
+    if (res.remaining_pending > 0) parts.push(`剩余 ${res.remaining_pending} 项待确认`)
+    toast.success(parts.length > 0 ? `AI 筛查完成：${parts.join('，')}` : 'AI 筛查完成，暂无需要调整的条目')
+  }
+}
+
+function useConceptTriageStatus(materialId: number | null) {
+  const canPoll = typeof getConceptAiTriageStatus === 'function'
+  return useQuery<ConceptAITriageStatus | null>({
+    queryKey: triageStatusQueryKey(materialId),
+    queryFn: () => (canPoll ? getConceptAiTriageStatus(materialId) : Promise.resolve(null)),
+    enabled: canPoll,
+    staleTime: 0,
+    retry: false,
+    refetchInterval: query => (isTriageStatusActive(query.state.data?.status) ? 2500 : false),
+  })
 }
 
 function SearchBox({
@@ -290,20 +393,40 @@ function Legend({
 }
 
 function BatchCleanupPopover({
+  open,
+  onOpenChange,
   pendingNodes,
   materialId,
+  triageStatus,
+  startingAi,
+  cancellingAi,
+  onStartAiTriage,
+  onCancelAiTriage,
   onDone,
 }: {
+  open: boolean
+  onOpenChange: (next: boolean) => void
   pendingNodes: GraphNode[]
   materialId: number | null
+  triageStatus: ConceptAITriageStatus | null
+  startingAi: boolean
+  cancellingAi: boolean
+  onStartAiTriage: () => Promise<void>
+  onCancelAiTriage: () => Promise<void>
   onDone: () => void
 }) {
-  const [open, setOpen] = useState(false)
   const [filter, setFilter] = useState('')
   const [selectedIds, setSelectedIds] = useState<Set<number>>(new Set())
   const [busy, setBusy] = useState(false)
-  const [aiBusy, setAiBusy] = useState(false)
   const [confirmClearAll, setConfirmClearAll] = useState(false)
+
+  const isTriageActive = isTriageStatusActive(triageStatus?.status)
+  const percent = clampPercent(triageStatus?.percent)
+  const etaText = formatEta(triageStatus?.estimated_seconds_remaining)
+  const ruleRejected = triageStatus?.rule_rejected ?? 0
+  const aiConfirmed = triageStatus?.ai_confirmed ?? 0
+  const aiRejected = triageStatus?.ai_rejected ?? 0
+  const hasTallies = ruleRejected > 0 || aiConfirmed > 0 || aiRejected > 0
 
   const filtered = useMemo(() => {
     const q = filter.trim().toLowerCase()
@@ -335,7 +458,7 @@ function BatchCleanupPopover({
   }
 
   const runBatch = async (action: 'reject' | 'confirm', scope: 'selected' | 'all_pending') => {
-    if (busy || aiBusy) return
+    if (busy || startingAi || isTriageActive) return
     const ids = scope === 'selected' ? [...selectedIds] : []
     if (scope === 'selected' && ids.length === 0) return
     setBusy(true)
@@ -353,7 +476,7 @@ function BatchCleanupPopover({
       )
       setSelectedIds(new Set())
       setConfirmClearAll(false)
-      setOpen(false)
+      onOpenChange(false)
       onDone()
     } catch (err) {
       toast.error(getApiErrorMessage(err, '批量处理失败，请稍后重试'))
@@ -362,56 +485,46 @@ function BatchCleanupPopover({
     }
   }
 
-  const runAiTriage = async () => {
-    if (busy || aiBusy || pendingNodes.length === 0) return
-    setAiBusy(true)
-    try {
-      const res = await aiTriageConcepts({ material_id: materialId })
-      const totalRejected = (res.rule_rejected || 0) + (res.ai_rejected || 0)
-      if (res.status === 'rule_only') {
-        toast.info(
-          res.rule_rejected > 0
-            ? `已通过规则清理 ${res.rule_rejected} 条非知识点（配置 AI 模型后可做语义判别）`
-            : (res.message || '暂未配置可用 AI 模型，未能执行语义筛查'),
-        )
-      } else if (res.status === 'failed') {
-        toast.error('AI 筛查暂时失败，请检查模型配置或稍后重试')
-      } else {
-        const parts: string[] = []
-        if (res.ai_confirmed > 0) parts.push(`确认 ${res.ai_confirmed} 个知识点`)
-        if (totalRejected > 0) parts.push(`过滤 ${totalRejected} 条非知识点`)
-        if (res.remaining_pending > 0) parts.push(`剩余 ${res.remaining_pending} 项待确认`)
-        toast.success(parts.length > 0 ? `AI 筛查完成：${parts.join('，')}` : 'AI 筛查完成，暂无需要调整的条目')
-      }
-      setSelectedIds(new Set())
-      setConfirmClearAll(false)
-      if (res.remaining_pending === 0) setOpen(false)
-      onDone()
-    } catch (err) {
-      toast.error(getApiErrorMessage(err, 'AI 智能筛查失败，请稍后重试'))
-    } finally {
-      setAiBusy(false)
-    }
+  const handleStart = async () => {
+    if (busy || startingAi || isTriageActive || pendingNodes.length === 0) return
+    setSelectedIds(new Set())
+    setConfirmClearAll(false)
+    await onStartAiTriage()
   }
+
+  const fillWidth = `${Math.max(percent, triageStatus?.status === 'queued' ? 4 : 6)}%`
 
   return (
     <Popover
       open={open}
       onOpenChange={next => {
-        setOpen(next)
+        onOpenChange(next)
         if (!next) setConfirmClearAll(false)
       }}
       align="start"
       trigger={
-        <button
-          type="button"
-          className={s.focusChip}
-          data-tone="cleanup"
-          aria-expanded={open}
-          title="批量勾选清理非知识点，或一键清空待确认"
-        >
-          批量整理
-        </button>
+        isTriageActive ? (
+          <button
+            type="button"
+            className={s.focusChip}
+            data-tone="triage"
+            aria-expanded={open}
+            title="后台正在进行 AI 智能筛查，点击查看进度或停止"
+          >
+            <i className={s.triagePulseDot} aria-hidden />
+            {triageStatus?.status === 'queued' && percent === 0 ? 'AI 筛查排队中' : `AI 筛查中 ${percent}%`}
+          </button>
+        ) : (
+          <button
+            type="button"
+            className={s.focusChip}
+            data-tone="cleanup"
+            aria-expanded={open}
+            title="批量勾选清理非知识点，或一键清空待确认"
+          >
+            批量整理
+          </button>
+        )
       }
     >
       <div className={s.batchPanel}>
@@ -421,25 +534,80 @@ function BatchCleanupPopover({
             type="button"
             className={s.batchSelectAll}
             onClick={toggleAllFiltered}
-            disabled={filtered.length === 0 || aiBusy}
+            disabled={filtered.length === 0 || startingAi || isTriageActive}
           >
             {allFilteredSelected ? '取消全选' : `全选 (${filtered.length})`}
           </button>
         </div>
-        <div className={s.batchAiCard}>
-          <div className={s.batchAiCopy}>
-            <span className={s.batchAiTitle}>AI 自动辨别知识点</span>
-            <span className={s.batchAiDesc}>新资料上传后会自动筛查，也可立即清理当前待确认项</span>
-          </div>
-          <Button
-            size="sm"
-            variant="primary"
-            icon={<Sparkles size={13} />}
-            disabled={busy || aiBusy || pendingNodes.length === 0}
-            onClick={() => void runAiTriage()}
-          >
-            {aiBusy ? '筛查中…' : 'AI 智能筛查'}
-          </Button>
+        <div className={s.batchAiCard} data-active={isTriageActive || undefined}>
+          {isTriageActive && triageStatus ? (
+            <>
+              <div className={s.triageHeader}>
+                <span className={s.triageTitleWrap}>
+                  <i className={s.triagePulseDot} aria-hidden />
+                  <span className={s.batchAiTitle}>{triagePhaseLabel(triageStatus)}</span>
+                </span>
+                <span className={s.triageHeaderRight}>
+                  <span className={s.triagePercent}>{percent}%</span>
+                  <button
+                    type="button"
+                    className={s.triageStopBtn}
+                    disabled={cancellingAi}
+                    onClick={() => void onCancelAiTriage()}
+                  >
+                    {cancellingAi ? '停止中…' : '停止'}
+                  </button>
+                </span>
+              </div>
+              <div
+                className={s.triageTrack}
+                role="progressbar"
+                aria-label="AI 智能筛查进度"
+                aria-valuemin={0}
+                aria-valuemax={100}
+                aria-valuenow={percent}
+              >
+                <div className={s.triageFill} style={{ width: fillWidth }} />
+              </div>
+              <div className={s.triageMeta}>
+                <span>{triageProgressSummary(triageStatus)}</span>
+                <span className={s.triageEta}>
+                  {etaText ? `约剩 ${etaText}` : '正在估算剩余时间…'}
+                </span>
+              </div>
+              {hasTallies && (
+                <div className={s.triageTallies}>
+                  {ruleRejected > 0 && <span>{`规则过滤 ${ruleRejected}`}</span>}
+                  {ruleRejected > 0 && (aiConfirmed > 0 || aiRejected > 0) && (
+                    <span className={s.triageTallySep} aria-hidden>·</span>
+                  )}
+                  {aiConfirmed > 0 && <span className={s.triageTallyConfirmed}>{`确认 ${aiConfirmed}`}</span>}
+                  {aiConfirmed > 0 && aiRejected > 0 && (
+                    <span className={s.triageTallySep} aria-hidden>·</span>
+                  )}
+                  {aiRejected > 0 && <span>{`剔除 ${aiRejected}`}</span>}
+                </div>
+              )}
+              <p className={s.triageHint}>离开此页或关闭窗口也会在后台继续运行</p>
+            </>
+          ) : (
+            <>
+              <div className={s.batchAiCopy}>
+                <span className={s.batchAiTitle}>AI 自动辨别知识点</span>
+                <span className={s.batchAiDesc}>新资料上传后会自动筛查，也可立即清理当前待确认项</span>
+              </div>
+              <Button
+                size="sm"
+                variant="primary"
+                icon={<Sparkles size={13} />}
+                disabled={busy || startingAi || pendingNodes.length === 0}
+                loading={startingAi}
+                onClick={() => void handleStart()}
+              >
+                {startingAi ? '筛查中…' : 'AI 智能筛查'}
+              </Button>
+            </>
+          )}
         </div>
         <Input
           size="sm"
@@ -457,6 +625,7 @@ function BatchCleanupPopover({
                 <Checkbox
                   checked={selectedIds.has(node.id)}
                   onCheckedChange={() => toggleOne(node.id)}
+                  disabled={isTriageActive}
                   label={<span className={s.batchName} title={node.name}>{node.name}</span>}
                 />
               </div>
@@ -468,7 +637,7 @@ function BatchCleanupPopover({
             size="sm"
             variant="secondary"
             icon={<Trash2 size={13} />}
-            disabled={busy || selectedIds.size === 0}
+            disabled={busy || isTriageActive || selectedIds.size === 0}
             onClick={() => void runBatch('reject', 'selected')}
           >
             不是知识点{selectedIds.size > 0 ? ` (${selectedIds.size})` : ''}
@@ -477,7 +646,7 @@ function BatchCleanupPopover({
             size="sm"
             variant="ghost"
             icon={<CheckCheck size={13} />}
-            disabled={busy || selectedIds.size === 0}
+            disabled={busy || isTriageActive || selectedIds.size === 0}
             onClick={() => void runBatch('confirm', 'selected')}
           >
             确认{selectedIds.size > 0 ? ` (${selectedIds.size})` : ''}
@@ -488,7 +657,7 @@ function BatchCleanupPopover({
             <>
               <span className={s.batchDangerHint}>将全部 {pendingNodes.length} 项待确认标为非知识点？</span>
               <div className={s.batchDangerBtns}>
-                <Button size="sm" variant="danger" disabled={busy} onClick={() => void runBatch('reject', 'all_pending')}>
+                <Button size="sm" variant="danger" disabled={busy || isTriageActive} onClick={() => void runBatch('reject', 'all_pending')}>
                   确认清空
                 </Button>
                 <Button size="sm" variant="ghost" disabled={busy} onClick={() => setConfirmClearAll(false)}>
@@ -500,7 +669,7 @@ function BatchCleanupPopover({
             <button
               type="button"
               className={s.batchClearAllBtn}
-              disabled={busy || pendingNodes.length === 0}
+              disabled={busy || isTriageActive || pendingNodes.length === 0}
               onClick={() => setConfirmClearAll(true)}
             >
               一键清空全部待确认 ({pendingNodes.length})
@@ -531,6 +700,9 @@ export function GraphPage() {
   }
   const [sparseDismissed, setSparseDismissed] = useState(() => readStored(SPARSE_KEY) === '1')
   const [highlightEdge, setHighlightEdge] = useState<number | null>(null)
+  const [batchOpen, setBatchOpen] = useState(false)
+  const [startingAi, setStartingAi] = useState(false)
+  const [cancellingAi, setCancellingAi] = useState(false)
   const reduced = usePrefersReducedMotion()
   const compact = useIsCompact()
   const [mapHeight, setMapHeight] = useState(0)
@@ -538,8 +710,33 @@ export function GraphPage() {
   const canvas = useRef<GraphCanvasHandle>(null)
   const searchRef = useRef<HTMLInputElement>(null)
   const pendingFocus = useRef<number | null>(null)
+  const autoLocalAttemptedRef = useRef<number | null>(null)
+  const localErrorHandledRef = useRef<{ focusId: number; error: unknown } | null>(null)
+  const missingConceptToastRef = useRef<number | null>(null)
+  const prevTriageRef = useRef<{
+    jobId: string | null
+    status: ConceptAITriageStatus['status'] | null
+    completedBatches: number
+    ruleRejected: number
+  }>({
+    jobId: null,
+    status: null,
+    completedBatches: 0,
+    ruleRejected: 0,
+  })
+  const announcedTerminalJobRef = useRef<string | null>(null)
 
   usePageChrome({ title: '知识星图', bare: true })
+
+  const triageQ = useConceptTriageStatus(materialId)
+  const triageStatus = triageQ.data ?? null
+  const isTriageActive = isTriageStatusActive(triageStatus?.status)
+
+  const invalidateGraphQueries = () => {
+    void queryClient.invalidateQueries({ queryKey: GRAPH_QUERY_ROOT })
+    void queryClient.invalidateQueries({ queryKey: ['learner'] })
+    void queryClient.invalidateQueries({ queryKey: qk.masteryMap })
+  }
 
   const globalQ = useQuery({
     queryKey: [...GRAPH_QUERY_ROOT, 'global'],
@@ -576,21 +773,24 @@ export function GraphPage() {
     () => visible.nodes.filter(n => n.has_evidence && n.mastery < 55).length,
     [visible.nodes],
   )
-  const pendingVisibleCount = useMemo(
-    () => visible.nodes.filter(n => n.review_status === 'pending').length,
+  const pendingVisibleNodes = useMemo(
+    () => visible.nodes.filter(n => n.review_status === 'pending'),
     [visible.nodes],
   )
+  const pendingVisibleCount = pendingVisibleNodes.length
   const slots = useMemo(() => materialSlots(globalQ.data?.materials ?? []), [globalQ.data])
   const selected = (selectedId !== null ? (data?.nodes.find(n => n.id === selectedId) ?? allNodes.find(n => n.id === selectedId)) : undefined) ?? null
   const panelOpen = selected !== null
 
   const setParam = (patch: Record<string, string | null>) => {
-    const next = new URLSearchParams(params)
-    for (const [k, v] of Object.entries(patch)) {
-      if (v === null) next.delete(k)
-      else next.set(k, v)
-    }
-    setParams(next, { replace: true })
+    setParams(prev => {
+      const next = new URLSearchParams(prev)
+      for (const [k, v] of Object.entries(patch)) {
+        if (v === null) next.delete(k)
+        else next.set(k, v)
+      }
+      return next
+    }, { replace: true })
   }
   const select = (id: number | null) => {
     setHighlightEdge(null)
@@ -602,22 +802,138 @@ export function GraphPage() {
     else toast.info('先点选一个知识点，再看它周围的局部图谱')
   }
 
-  // A deep-linked concept outside the loaded graph: show it locally, or say it's gone.
+  const handleStartAiTriage = async () => {
+    if (startingAi || isTriageActive) return
+    setStartingAi(true)
+    try {
+      const res = await startConceptAiTriage({ material_id: materialId })
+      queryClient.setQueryData(triageStatusQueryKey(materialId), res)
+      if (res.rule_rejected > 0 || res.ai_confirmed > 0 || res.ai_rejected > 0 || !isTriageStatusActive(res.status)) {
+        invalidateGraphQueries()
+      }
+      prevTriageRef.current = {
+        jobId: res.job_id,
+        status: res.status,
+        completedBatches: res.completed_batches,
+        ruleRejected: res.rule_rejected,
+      }
+      if (!isTriageStatusActive(res.status)) {
+        announcedTerminalJobRef.current = triageTerminalKey(res)
+        notifyTriageTerminal(res)
+        if (res.remaining_pending === 0) setBatchOpen(false)
+      }
+    } catch (err) {
+      toast.error(getApiErrorMessage(err, 'AI 智能筛查失败，请稍后重试'))
+    } finally {
+      setStartingAi(false)
+    }
+  }
+
+  const handleCancelAiTriage = async () => {
+    if (cancellingAi) return
+    setCancellingAi(true)
+    try {
+      const res = await cancelConceptAiTriage()
+      queryClient.setQueryData(triageStatusQueryKey(materialId), res)
+      invalidateGraphQueries()
+      prevTriageRef.current = {
+        jobId: res.job_id,
+        status: res.status,
+        completedBatches: res.completed_batches,
+        ruleRejected: res.rule_rejected,
+      }
+      if (res.status === 'cancelled') {
+        announcedTerminalJobRef.current = triageTerminalKey(res)
+        toast.info('已停止 AI 筛查，已完成批次的结果已保留')
+      } else {
+        toast.info('正在停止当前批次…')
+      }
+    } catch (err) {
+      toast.error(getApiErrorMessage(err, '停止 AI 筛查失败，请稍后重试'))
+    } finally {
+      setCancellingAi(false)
+    }
+  }
+
+  // Keep the graph fresh batch-by-batch while background AI triage runs and announce completion once.
   useEffect(() => {
-    if (selectedId === null || !globalQ.data || mode === 'local') return
-    if (globalQ.data.nodes.some(n => n.id === selectedId)) return
-    if (globalQ.data.truncated) setParam({ mode: 'local' })
-    else {
-      toast.info('这个知识点已不在图谱里')
+    if (!triageStatus) return
+    const prev = prevTriageRef.current
+    const wasActive = isTriageStatusActive(prev.status)
+    const nowActive = isTriageStatusActive(triageStatus.status)
+    const sameJob = prev.jobId === null || prev.jobId === triageStatus.job_id
+    const batchAdvanced = sameJob && triageStatus.completed_batches > prev.completedBatches
+    const ruleAdvanced = sameJob && triageStatus.rule_rejected > prev.ruleRejected
+
+    if (nowActive && (batchAdvanced || ruleAdvanced)) {
+      invalidateGraphQueries()
+    }
+
+    if (wasActive && !nowActive) {
+      invalidateGraphQueries()
+      const key = triageTerminalKey(triageStatus)
+      if (announcedTerminalJobRef.current !== key) {
+        announcedTerminalJobRef.current = key
+        notifyTriageTerminal(triageStatus)
+      }
+      if (triageStatus.remaining_pending === 0 && (triageStatus.status === 'completed' || triageStatus.status === 'partial')) {
+        setBatchOpen(false)
+      }
+    }
+
+    prevTriageRef.current = {
+      jobId: triageStatus.job_id,
+      status: triageStatus.status,
+      completedBatches: triageStatus.completed_batches,
+      ruleRejected: triageStatus.rule_rejected,
+    }
+  }, [triageStatus])
+
+  // A deep-linked concept outside the loaded graph: show it locally once, or clear it if gone.
+  useEffect(() => {
+    if (selectedId === null) {
+      autoLocalAttemptedRef.current = null
+      missingConceptToastRef.current = null
+      return
+    }
+    if (!globalQ.data) return
+    if (globalQ.data.nodes.some(n => n.id === selectedId)) {
+      if (autoLocalAttemptedRef.current === selectedId) autoLocalAttemptedRef.current = null
+      if (missingConceptToastRef.current === selectedId) missingConceptToastRef.current = null
+      return
+    }
+    if (mode === 'local') return
+    if (globalQ.data.truncated) {
+      if (autoLocalAttemptedRef.current === selectedId) return
+      autoLocalAttemptedRef.current = selectedId
+      setParam({ mode: 'local' })
+    } else {
+      if (missingConceptToastRef.current !== selectedId) {
+        missingConceptToastRef.current = selectedId
+        if (!isTriageActive) toast.info('这个知识点已不在图谱里')
+      }
       select(null)
     }
-  }, [selectedId, globalQ.data, mode])
+  }, [selectedId, globalQ.data, mode, isTriageActive])
 
   useEffect(() => {
-    if (!localQ.error || focusId === null) return
-    toast.error(getApiErrorMessage(localQ.error, '局部图谱没能加载'))
-    setParam({ mode: null })
-  }, [localQ.error])
+    if (!localQ.error || focusId === null) {
+      if (focusId === null) localErrorHandledRef.current = null
+      return
+    }
+    const prev = localErrorHandledRef.current
+    if (prev && prev.focusId === focusId && prev.error === localQ.error) return
+    localErrorHandledRef.current = { focusId, error: localQ.error }
+    if (isConceptNotFoundError(localQ.error)) {
+      if (!isTriageActive) {
+        toast.info('该知识点已被清理或不在当前图谱中')
+      }
+    } else {
+      toast.error(getApiErrorMessage(localQ.error, '局部图谱没能加载'))
+    }
+    setHighlightEdge(null)
+    setParam({ mode: null, concept: null })
+  }, [localQ.error, focusId, isTriageActive])
 
   // Search may pick a concept that only becomes visible on the next render.
   useEffect(() => {
@@ -750,13 +1066,18 @@ export function GraphPage() {
                 >
                   待确认{pendingVisibleCount > 0 ? ` ${pendingVisibleCount}` : ''}
                 </button>
-                {pendingVisibleCount > 0 && (
+                {(pendingVisibleCount > 0 || isTriageActive) && (
                   <BatchCleanupPopover
-                    pendingNodes={visible.nodes.filter(n => n.review_status === 'pending')}
+                    open={batchOpen}
+                    onOpenChange={setBatchOpen}
+                    pendingNodes={pendingVisibleNodes}
                     materialId={materialId}
-                    onDone={() => {
-                      void queryClient.invalidateQueries({ queryKey: [GRAPH_QUERY_ROOT] })
-                    }}
+                    triageStatus={triageStatus}
+                    startingAi={startingAi}
+                    cancellingAi={cancellingAi}
+                    onStartAiTriage={handleStartAiTriage}
+                    onCancelAiTriage={handleCancelAiTriage}
+                    onDone={invalidateGraphQueries}
                   />
                 )}
               </div>
