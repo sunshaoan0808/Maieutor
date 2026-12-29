@@ -656,6 +656,78 @@
   white-space: nowrap;
 }
 
+/* ---------- Library Header Pill + Portal Liquid Glass Popover ---------- */
+
+.upgradeHeaderPill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.28rem;
+  height: 1.5rem;
+  padding: 0 0.52rem;
+  border-radius: var(--mx-r-full);
+  border: 0.5px solid color-mix(in srgb, var(--mx-evidence) 34%, var(--mx-hairline-outer));
+  background: color-mix(in srgb, var(--mx-evidence) 10%, var(--mx-surface));
+  box-shadow: inset 0 1px 0 var(--mx-bezel-top), var(--mx-shadow-xs);
+  color: var(--mx-evidence);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background-color var(--mx-t-fast) var(--mx-ease),
+    border-color var(--mx-t-fast) var(--mx-ease),
+    box-shadow var(--mx-t-fast) var(--mx-ease),
+    transform 120ms var(--mx-ease-tactile);
+}
+
+.upgradeHeaderPill:hover,
+.upgradeHeaderPill[data-open='true'] {
+  border-color: color-mix(in srgb, var(--mx-evidence) 52%, var(--mx-border-strong));
+  background: color-mix(in srgb, var(--mx-evidence) 16%, var(--mx-raised));
+  box-shadow: inset 0 1px 0 var(--mx-bezel-top), var(--mx-shadow-sm);
+}
+
+.upgradeHeaderPill:active {
+  transform: scale(var(--mx-press-scale-sm));
+}
+
+.upgradeHeaderPill:focus-visible {
+  outline: 2px solid var(--mx-focus-color);
+  outline-offset: 2px;
+}
+
+.upgradeHeaderPill[data-state='upgrading'] {
+  border-color: color-mix(in srgb, var(--mx-live) 34%, var(--mx-hairline-outer));
+  background: color-mix(in srgb, var(--mx-live) 9%, var(--mx-surface));
+  color: var(--mx-live);
+}
+
+.upgradeHeaderPill[data-state='upgrading']:hover,
+.upgradeHeaderPill[data-state='upgrading'][data-open='true'] {
+  border-color: color-mix(in srgb, var(--mx-live) 52%, var(--mx-border-strong));
+  background: color-mix(in srgb, var(--mx-live) 15%, var(--mx-raised));
+}
+
+.upgradeHeaderPopover {
+  position: fixed;
+  bottom: auto;
+  z-index: var(--mx-z-dropdown);
+  transform-origin: top left;
+  animation: mx-upgrade-header-popover-in var(--mx-t-spring-snap) var(--mx-spring-soft) both;
+}
+
+@keyframes mx-upgrade-header-popover-in {
+  from {
+    opacity: 0;
+    transform: translate3d(0, -4px, 0) scale(0.975);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
 /* ---------- Sidebar Activity Dock + Floating Liquid Glass Popover ---------- */
 
 .upgradeDockRoot {
@@ -1285,6 +1357,7 @@
   .upgradeDockFill,
   .upgradeDockFill::after,
   .upgradePopover,
+  .upgradeHeaderPopover,
   .upgradeDockDone,
   .spin,
   .upgradeBanner {

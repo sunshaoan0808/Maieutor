@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   Ban,
@@ -105,10 +106,10 @@ export function useDistillationUpgradeStatus() {
 }
 
 export function DistillationUpgradeBanner({
-  variant = 'sidebar-dock',
+  variant = 'header-pill',
   className,
 }: {
-  variant?: 'sidebar-dock' | 'page-strip' | 'inline'
+  variant?: 'header-pill' | 'sidebar-dock' | 'page-strip' | 'inline'
   className?: string
 }) {
   const qc = useQueryClient()
@@ -116,8 +117,11 @@ export function DistillationUpgradeBanner({
   const status = query.data
   const [submitting, setSubmitting] = useState(false)
   const [popoverOpen, setPopoverOpen] = useState(false)
+  const [popoverPos, setPopoverPos] = useState<{ top: number; left: number; width: number } | null>(null)
   const [dismissedVersion, setDismissedVersion] = useState<string | null>(null)
   const dockRef = useRef<HTMLDivElement | null>(null)
+  const triggerRef = useRef<HTMLButtonElement | null>(null)
+  const popoverRef = useRef<HTMLDivElement | null>(null)
   const prevUpgradingRef = useRef(false)
   const prevCompletedRef = useRef(0)
 
@@ -126,6 +130,16 @@ export function DistillationUpgradeBanner({
   )
   const completedJobs = status?.upgrade_completed_jobs ?? 0
   const hasLegacyUpgrades = Boolean(status?.has_legacy_upgrades)
+
+  const updatePopoverPosition = useCallback(() => {
+    const el = triggerRef.current
+    if (!el || typeof window === 'undefined') return
+    const rect = el.getBoundingClientRect()
+    const width = Math.min(312, Math.max(248, window.innerWidth - 24))
+    const left = Math.max(12, Math.min(rect.left, window.innerWidth - width - 12))
+    const top = Math.max(12, Math.min(rect.bottom + 8, window.innerHeight - 24))
+    setPopoverPos({ top, left, width })
+  }, [])
 
   // Live-refresh active material views as upgrade jobs finish, and notify once when done.
   useEffect(() => {
@@ -146,37 +160,50 @@ export function DistillationUpgradeBanner({
     prevCompletedRef.current = completedJobs
   }, [status, isUpgrading, completedJobs, hasLegacyUpgrades, qc])
 
-  // Close floating glass popover on outside click or Escape.
+  // Close floating glass popover on outside click or Escape, and keep portal anchored on resize/scroll.
   useEffect(() => {
     if (!popoverOpen) return
+    if (variant === 'header-pill') {
+      updatePopoverPosition()
+    }
     const onPointerDown = (e: MouseEvent) => {
-      if (dockRef.current && !dockRef.current.contains(e.target as Node)) {
-        setPopoverOpen(false)
-      }
+      const target = e.target as Node
+      if (dockRef.current?.contains(target)) return
+      if (triggerRef.current?.contains(target)) return
+      if (popoverRef.current?.contains(target)) return
+      setPopoverOpen(false)
     }
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') setPopoverOpen(false)
     }
     document.addEventListener('mousedown', onPointerDown)
     document.addEventListener('keydown', onKeyDown)
+    if (variant === 'header-pill') {
+      window.addEventListener('resize', updatePopoverPosition)
+      window.addEventListener('scroll', updatePopoverPosition, true)
+    }
     return () => {
       document.removeEventListener('mousedown', onPointerDown)
       document.removeEventListener('keydown', onKeyDown)
+      if (variant === 'header-pill') {
+        window.removeEventListener('resize', updatePopoverPosition)
+        window.removeEventListener('scroll', updatePopoverPosition, true)
+      }
     }
-  }, [popoverOpen])
+  }, [popoverOpen, variant, updatePopoverPosition])
 
   if (!status) return null
 
   const version = status.current_version || 'current'
   const busy = submitting || isUpgrading
 
-  // Sidebar dock only surfaces idle legacy upgrades so we never duplicate the reading-pane progress bar.
+  // Legacy sidebar-dock only surfaces idle upgrades; header-pill shows both idle upgrade & compact live wave counter.
   if (variant === 'sidebar-dock') {
     if (busy || !hasLegacyUpgrades) return null
     if (dismissedVersion === version || readUpgradeDismissed(version)) return null
   } else {
-    if (!hasLegacyUpgrades && !isUpgrading) return null
-    if (!isUpgrading && (dismissedVersion === version || readUpgradeDismissed(version))) {
+    if (!hasLegacyUpgrades && !busy) return null
+    if (!busy && (dismissedVersion === version || readUpgradeDismissed(version))) {
       return null
     }
   }
@@ -194,6 +221,7 @@ export function DistillationUpgradeBanner({
       : totalJobs > 0
         ? Math.max(8, Math.min(99, Math.round(((completedJobs + runningCount * 0.5) / totalJobs) * 100)))
         : 12
+  const activeTitles = (status.current_upgrading_titles ?? []).filter(Boolean)
 
   const formattedTotal = formatEstimatedTokens(status.estimated_total_tokens)
   const tokenTooltip = trf('输入约 {0} · 输出约 {1}，按字符估算', [
@@ -238,7 +266,9 @@ export function DistillationUpgradeBanner({
     setSubmitting(true)
     try {
       const res = await triggerLegacyDistillationUpgrade()
-      setPopoverOpen(false)
+      if (variant !== 'header-pill') {
+        setPopoverOpen(false)
+      }
       const queuedNow = Math.max(res.queued_jobs, res.already_queued_jobs ?? 0)
       if (queuedNow > 0) {
         qc.setQueryData<DistillationUpgradeStatus | null>(
@@ -278,6 +308,236 @@ export function DistillationUpgradeBanner({
     writeUpgradeDismissed(version)
     setDismissedVersion(version)
     setPopoverOpen(false)
+  }
+
+  if (variant === 'header-pill') {
+    const previewItems = (status.materials ?? []).slice(0, 4)
+    const remainingPreviewCount = Math.max(0, status.legacy_material_count - previewItems.length)
+    const liveStatusMeta =
+      runningCount > 0
+        ? trf('进行中 {0} · 排队 {1}', [runningCount, queuedCount])
+        : trf('排队 {0} 项', [Math.max(queuedCount, status.queued_or_running_count)])
+
+    const pillLabel = busy
+      ? totalJobs > 1
+        ? trf('总 {0}/{1}', [completedJobs, totalJobs])
+        : tr('升级中')
+      : status.legacy_material_count > 0
+        ? trf('升级 {0}', [status.legacy_material_count])
+        : tr('可升级')
+
+    const pillTitle = busy
+      ? totalJobs > 0
+        ? trf('全库升级总进度：已完成 {0}/{1} 项（{2}%），点击查看详情', [completedJobs, totalJobs, pct])
+        : tr('正在后台升级蒸馏，点击查看详情')
+      : `${scopeText} · ${trf('预估约 {0} Token', [formattedTotal])}`
+
+    const popoverNode =
+      popoverOpen && typeof document !== 'undefined'
+        ? createPortal(
+            <div
+              ref={popoverRef}
+              className={`${s.upgradePopover} ${s.upgradeHeaderPopover}`}
+              style={
+                popoverPos
+                  ? { top: popoverPos.top, left: popoverPos.left, width: popoverPos.width }
+                  : undefined
+              }
+              role="dialog"
+              aria-label={busy ? tr('全库升级总进度') : tr('蒸馏引擎升级')}
+            >
+              <div className={s.upgradePopoverHead}>
+                <div className={s.upgradePopoverTitleRow}>
+                  <span
+                    className={s.upgradeMedallion}
+                    data-tone={busy ? 'live' : 'evidence'}
+                    aria-hidden
+                  >
+                    {busy ? (
+                      <Loader2 size={13} strokeWidth={1.7} className={s.spin} />
+                    ) : (
+                      <Sparkles size={13} strokeWidth={1.5} />
+                    )}
+                  </span>
+                  <div className={s.upgradePopoverTitleBlock}>
+                    <span className={s.upgradePopoverTitle}>
+                      {busy ? tr('全库升级总进度') : tr('蒸馏引擎升级')}
+                    </span>
+                    <span className={`${s.upgradePopoverSubtitle} mx-num`}>
+                      {busy && totalJobs > 0
+                        ? trf('已完成 {0} / {1} 项', [completedJobs, totalJobs])
+                        : extraFolderText
+                          ? `${scopeText} · ${extraFolderText}`
+                          : scopeText}
+                    </span>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  className={s.upgradeCloseBtn}
+                  onClick={() => setPopoverOpen(false)}
+                  aria-label={tr('收起升级详情')}
+                >
+                  <X size={13} strokeWidth={1.6} aria-hidden />
+                </button>
+              </div>
+
+              {busy ? (
+                <div className={s.upgradePopoverBody}>
+                  <div className={s.upgradePopoverProgressRow}>
+                    <div
+                      className={s.track}
+                      role="progressbar"
+                      aria-label={tr('全库升级总进度')}
+                      aria-valuemin={0}
+                      aria-valuemax={100}
+                      aria-valuenow={pct}
+                    >
+                      <div
+                        className={s.fill}
+                        data-tone="active"
+                        data-active="true"
+                        style={{ width: `${Math.max(pct, 8)}%` }}
+                      />
+                    </div>
+                    <span className={`${s.upgradePopoverPct} mx-num`}>{pct}%</span>
+                  </div>
+
+                  <div className={s.upgradeStatGrid}>
+                    <div className={s.upgradeStatCell}>
+                      <span className={s.upgradeStatLabel}>{tr('已完成')}</span>
+                      <span className={`${s.upgradeStatValue} mx-num`}>
+                        {totalJobs > 0 ? `${completedJobs}/${totalJobs}` : '0'}
+                      </span>
+                    </div>
+                    <div className={s.upgradeStatCell}>
+                      <span className={s.upgradeStatLabel}>{tr('当前状态')}</span>
+                      <span className={`${s.upgradeStatValue} mx-num`}>{liveStatusMeta}</span>
+                    </div>
+                  </div>
+
+                  {activeTitles.length > 0 && (
+                    <div className={s.upgradeActiveBox}>
+                      {activeTitles.slice(0, 2).map((title, idx) => (
+                        <div key={`${title}-${idx}`} className={s.upgradeActiveItem}>
+                          <Loader2
+                            size={11}
+                            strokeWidth={1.8}
+                            className={`${s.spin} ${s.upgradeDockLiveIcon}`}
+                            aria-hidden
+                          />
+                          <span className={s.upgradeActiveTitle}>{shortLeafTitle(title)}</span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  <p className={s.upgradePopoverHint}>
+                    {tr('离开此页也会在后台继续运行，完成后自动刷新')}
+                  </p>
+
+                  <div className={s.upgradePopoverFoot}>
+                    <button
+                      type="button"
+                      className={`${s.upgradePrimaryBtn} ${s.upgradePopoverPrimary}`}
+                      disabled
+                    >
+                      <Loader2 size={12} strokeWidth={1.7} className={s.spin} aria-hidden />
+                      <span className="mx-num">{trf('升级进行中 {0}%', [pct])}</span>
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <div className={s.upgradePopoverBody}>
+                  <div className={s.upgradeStatGrid}>
+                    <div className={s.upgradeStatCell}>
+                      <span className={s.upgradeStatLabel}>{tr('待升级')}</span>
+                      <span className={`${s.upgradeStatValue} mx-num`}>{scopeText}</span>
+                    </div>
+                    <div className={s.upgradeStatCell} title={tokenTooltip}>
+                      <span className={s.upgradeStatLabel}>{tr('预估消耗')}</span>
+                      <span className={`${s.upgradeStatValue} mx-num`}>
+                        {trf('约 {0} Token', [formattedTotal])}
+                      </span>
+                    </div>
+                  </div>
+
+                  {protectedText && (
+                    <div className={s.upgradeProtectedRow}>
+                      <ShieldCheck size={12} strokeWidth={1.6} aria-hidden />
+                      <span className="mx-num">{protectedText}</span>
+                    </div>
+                  )}
+
+                  {previewItems.length > 0 && (
+                    <ul className={s.upgradePreviewList}>
+                      {previewItems.map(item => (
+                        <li key={item.material_id} className={s.upgradePreviewItem}>
+                          <span className={s.upgradePreviewTitle}>
+                            {shortLeafTitle(item.title)}
+                          </span>
+                          <span className={`${s.upgradePreviewTokens} mx-num`}>
+                            ~{formatEstimatedTokens(item.estimated_total_tokens)}
+                          </span>
+                        </li>
+                      ))}
+                      {remainingPreviewCount > 0 && (
+                        <li className={s.upgradePreviewMore}>
+                          {trf('其余 {0} 份资料', [remainingPreviewCount])}
+                        </li>
+                      )}
+                    </ul>
+                  )}
+
+                  <div className={s.upgradePopoverFoot}>
+                    <button
+                      type="button"
+                      className={s.upgradeGhostBtn}
+                      onClick={handleDismiss}
+                    >
+                      {tr('暂不提示')}
+                    </button>
+                    <button
+                      type="button"
+                      className={`${s.upgradePrimaryBtn} ${s.upgradePopoverPrimary}`}
+                      disabled={busy}
+                      onClick={() => void handleUpgradeAll()}
+                    >
+                      <RotateCw size={12} strokeWidth={1.7} aria-hidden />
+                      <span>{tr('一键全部重蒸')}</span>
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>,
+            document.body,
+          )
+        : null
+
+    return (
+      <>
+        <button
+          ref={triggerRef}
+          type="button"
+          className={className ? `${s.upgradeHeaderPill} ${className}` : s.upgradeHeaderPill}
+          data-state={busy ? 'upgrading' : 'available'}
+          data-open={popoverOpen ? 'true' : undefined}
+          aria-expanded={popoverOpen}
+          aria-haspopup="dialog"
+          aria-label={tr('蒸馏引擎升级提示')}
+          title={pillTitle}
+          onClick={() => setPopoverOpen(v => !v)}
+        >
+          {busy ? (
+            <Loader2 size={11} strokeWidth={1.8} className={s.spin} aria-hidden />
+          ) : (
+            <Sparkles size={11} strokeWidth={1.65} aria-hidden />
+          )}
+          <span className="mx-num">{pillLabel}</span>
+        </button>
+        {popoverNode}
+      </>
+    )
   }
 
   if (variant === 'sidebar-dock') {
@@ -982,15 +1242,13 @@ export function BookDistillationBar({
     docRole === 'exam' || isSingleDoc
       ? `${pct}%`
       : book.total_chapters > 0
-        ? `${book.distilled_chapters}/${book.total_chapters} ${tr('章')} · ${pct}%`
+        ? `${book.distilled_chapters}/${book.total_chapters} ${tr('节')} · ${pct}%`
         : `${pct}%`
 
   const barTitle =
     docRole === 'exam'
       ? tr('试卷套路蒸馏进度')
-      : isSingleDoc
-        ? tr('整篇知识蒸馏进度')
-        : tr('整本书知识蒸馏进度')
+      : tr('本篇知识蒸馏进度')
 
   const isOpen = collapsibleByDefault ? (manualOpen ?? isActive) : true
   if (collapsibleByDefault && !isOpen) {
@@ -1094,10 +1352,8 @@ export function BookDistillationBar({
                     : book.status === 'skipped_low_value'
                       ? tr('仍要蒸馏')
                       : book.distilled_chapters > 0
-                        ? tr('补全其余章节')
-                        : isSingleDoc
-                          ? tr('开始整篇蒸馏')
-                          : tr('开始全书蒸馏')}
+                        ? tr('补全其余分节')
+                        : tr('蒸馏本篇')}
               </span>
             </button>
           )}
@@ -1449,7 +1705,7 @@ export function ChapterDistillationBar({
                 ? tr('扫描页待 OCR')
                 : tr('本章待蒸馏')
     const tooltip = book && book.total_chapters > 0
-      ? `${tr('本章')}：${chapter.label}｜${tr('全书')}：${book.distilled_chapters}/${book.total_chapters} ${tr('章')}（${book.percent}%）`
+      ? `${tr('本章')}：${chapter.label}｜${tr('本篇')}：${book.distilled_chapters}/${book.total_chapters} ${tr('节')}（${book.percent}%）`
       : `${tr('本章')}：${chapter.label}`
 
     return (
@@ -1540,7 +1796,7 @@ export function ChapterDistillationBar({
         {showBookSummary && book && book.total_chapters > 0 && (
           <div className={s.bookSubLine}>
             <span>
-              {tr('整本书进度')}：{book.distilled_chapters}/{book.total_chapters} {tr('章')}（
+              {tr('本篇进度')}：{book.distilled_chapters}/{book.total_chapters} {tr('节')}（
               <span className="mx-num">{book.percent}%</span>）
             </span>
             <span>{book.detail || book.label}</span>

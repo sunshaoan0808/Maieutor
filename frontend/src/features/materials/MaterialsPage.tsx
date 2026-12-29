@@ -1492,6 +1492,7 @@ export function MaterialsPage() {
             <h1 className={s.shelfTitle}>资料库</h1>
             <span className={s.shelfCount}>{items.length + offlineNotes.notes.length}</span>
             <span className={s.shelfTitleEnd}>
+              <DistillationUpgradeBanner variant="header-pill" />
               <IconButton label={mode === 'title' ? '改为搜正文' : '改为搜标题'} size="sm" active={mode === 'content'} onClick={() => setMode(m => (m === 'title' ? 'content' : 'title'))}>
                 {mode === 'content' ? <TextSearch /> : <FileSearch />}
               </IconButton>
@@ -2250,7 +2251,6 @@ export function MaterialsPage() {
             )}
           </div>
         </div>
-        <DistillationUpgradeBanner variant="sidebar-dock" />
         <div
           className={s.shelfResizeHandle}
           role="separator"

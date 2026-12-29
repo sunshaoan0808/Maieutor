@@ -2468,7 +2468,7 @@ async def get_material_distillation_progress(
             elif book_row is not None and book_row.status in ("auto_verified", "human_confirmed"):
                 book_status = "completed"
                 book_pct = 100
-                book_label = "全书知识蒸馏已完成"
+                book_label = "本篇知识蒸馏已完成"
                 book_detail = "已提炼核心认知骨架"
                 can_trigger_book = False
             else:
@@ -2508,43 +2508,43 @@ async def get_material_distillation_progress(
 
             if book_pct >= 100:
                 book_status = "completed"
-                book_label = f"全书蒸馏完成（{distilled_count}/{distillable_total} 章）"
+                book_label = f"本篇蒸馏完成（{distilled_count}/{distillable_total} 节）"
             elif running_count > 0 or book_synth == "running":
                 book_status = "running"
                 if book_synth == "running":
-                    book_label = f"正在合成全书认知骨架…（{distilled_count}/{distillable_total} 章）"
+                    book_label = f"正在汇总本篇认知骨架…（{distilled_count}/{distillable_total} 节）"
                 else:
-                    active_name = running_titles[0][:18] if running_titles else "当前章节"
-                    book_label = f"正在蒸馏「{active_name}」…（已完成 {distilled_count}/{distillable_total} 章）"
+                    active_name = running_titles[0][:18] if running_titles else "当前分节"
+                    book_label = f"正在蒸馏「{active_name}」…（已完成 {distilled_count}/{distillable_total} 节）"
             elif queued_count > 0 or book_synth == "queued":
                 book_status = "queued"
-                book_label = f"后台蒸馏排队中（已完成 {distilled_count}/{distillable_total} 章 · 队列 {queued_count} 章）"
+                book_label = f"后台蒸馏排队中（已完成 {distilled_count}/{distillable_total} 节 · 队列 {queued_count} 节）"
             elif distilled_count > 0:
                 book_status = "partial"
-                book_label = f"已蒸馏 {distilled_count}/{distillable_total} 章"
+                book_label = f"已蒸馏 {distilled_count}/{distillable_total} 节"
             elif failed_count > 0:
                 book_status = "failed"
-                book_label = "部分章节蒸馏未成功"
+                book_label = "部分分节蒸馏未成功"
             else:
                 book_status = "idle"
-                book_label = f"尚未开始全书蒸馏（共 {distillable_total} 章）"
+                book_label = f"尚未蒸馏本篇（共 {distillable_total} 节）"
 
             detail_parts: list[str] = []
             if book_synth == "ready":
                 mm_count = len(((book_row.payload_json or {}).get("mental_models") or [])) if book_row is not None else 0
-                detail_parts.append(f"全书骨架已合成（{mm_count} 个心智模型）" if mm_count else "全书骨架已合成")
+                detail_parts.append(f"本篇总纲已汇总（{mm_count} 个心智模型）" if mm_count else "本篇总纲已汇总")
             elif book_synth == "running":
-                detail_parts.append("全书心智模型骨架合成中")
+                detail_parts.append("本篇总纲汇总中")
             elif book_synth == "queued":
-                detail_parts.append("全书心智模型骨架已排队")
+                detail_parts.append("本篇总纲已排队")
             elif book_synth == "pending_chapters":
                 need_more = max(1, BOOK_MIN_CHAPTERS - distilled_count)
-                detail_parts.append(f"再完成 {need_more} 章将自动合成全书总纲")
+                detail_parts.append(f"再完成 {need_more} 节将自动汇总本篇总纲")
             if needs_review_count > 0:
-                detail_parts.append(f"{needs_review_count} 章待核对")
+                detail_parts.append(f"{needs_review_count} 节待核对")
             if scanned_count > 0:
-                detail_parts.append(f"已跳过 {scanned_count} 章纯扫描页")
-            book_detail = " · ".join(detail_parts) if detail_parts else "点开任意章节会自动优先蒸馏该章，其余章节后台静默补全"
+                detail_parts.append(f"已跳过 {scanned_count} 节纯扫描页")
+            book_detail = " · ".join(detail_parts) if detail_parts else "点开任意分节会自动优先蒸馏该节，其余分节后台静默补全"
 
             unqueued_remaining = distillable_total - distilled_count - running_count - queued_count
             can_trigger_book = unqueued_remaining > 0

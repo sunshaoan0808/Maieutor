@@ -361,8 +361,8 @@
 }
 .shelfTitleRow {
   display: flex;
-  align-items: baseline;
-  gap: 0.5rem;
+  align-items: center;
+  gap: 0.45rem;
 }
 .shelfTitle {
   margin: 0;
@@ -378,6 +378,7 @@
 }
 .shelfTitleEnd {
   display: flex;
+  align-items: center;
   gap: 0.25rem;
   margin-left: auto;
 }

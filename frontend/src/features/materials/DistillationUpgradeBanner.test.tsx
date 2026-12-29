@@ -181,7 +181,7 @@ describe('DistillationUpgradeBanner', () => {
     expect(host.querySelector('[role="region"]')).toBeNull()
   })
 
-  it('renders sidebar activity dock, opens floating glass popover with breakdown, and triggers upgrade', async () => {
+  it('renders header pill in library top bar, opens portal glass popover with breakdown, and triggers upgrade', async () => {
     const status = makeUpgradeStatus()
     apiMocks.getDistillationUpgradeStatus.mockResolvedValue(status)
     apiMocks.triggerLegacyDistillationUpgrade.mockResolvedValue({
@@ -199,21 +199,18 @@ describe('DistillationUpgradeBanner', () => {
     const invalidateSpy = vi.spyOn(qc, 'invalidateQueries')
     await flushUi()
 
-    // Compact sidebar dock tile is visible without cluttering the reading room
-    expect(host.textContent).toContain('蒸馏可升级')
-    expect(host.textContent).toContain('3 份')
-    expect(host.textContent).toContain('预估约 1.8 万 Token')
-    expect(host.querySelector('[role="dialog"]')).toBeNull()
+    // Compact pill lives right in the 资料库 header row without taking extra layout height
+    const pillBtn = host.querySelector<HTMLButtonElement>('button[aria-haspopup="dialog"]')
+    expect(pillBtn).toBeTruthy()
+    expect(pillBtn?.textContent).toContain('升级 3')
+    expect(document.body.querySelector('[role="dialog"]')).toBeNull()
 
-    const dockBtn = host.querySelector<HTMLButtonElement>('button[aria-haspopup="dialog"]')
-    expect(dockBtn).toBeTruthy()
-
-    // Clicking dock opens floating glass popover with stats, protected note, and preview list
+    // Clicking opens floating Liquid Glass Popover via document.body portal
     act(() => {
-      dockBtn!.click()
+      pillBtn!.click()
     })
 
-    const dialog = host.querySelector('[role="dialog"]')
+    const dialog = document.body.querySelector('[role="dialog"]')
     expect(dialog).toBeTruthy()
     expect(dialog?.textContent).toContain('蒸馏引擎升级')
     expect(dialog?.textContent).toContain('3 份旧版资料')
@@ -248,27 +245,29 @@ describe('DistillationUpgradeBanner', () => {
     renderWithQuery(<DistillationUpgradeBanner />)
     await flushUi()
 
-    const dockBtn = host.querySelector<HTMLButtonElement>('button[aria-haspopup="dialog"]')
+    const pillBtn = host.querySelector<HTMLButtonElement>('button[aria-haspopup="dialog"]')
     act(() => {
-      dockBtn!.click()
+      pillBtn!.click()
     })
 
-    expect(host.textContent).toContain('蒸馏引擎升级')
-    expect(host.textContent).not.toContain('手动修改将保留')
+    const dialog = document.body.querySelector('[role="dialog"]')
+    expect(dialog?.textContent).toContain('蒸馏引擎升级')
+    expect(dialog?.textContent).not.toContain('手动修改将保留')
   })
 
-  it('hides idle dock on dismiss click in popover and remembers dismissal in sessionStorage', async () => {
+  it('hides idle header pill on dismiss click in popover and remembers dismissal in sessionStorage', async () => {
     apiMocks.getDistillationUpgradeStatus.mockResolvedValue(makeUpgradeStatus())
 
     renderWithQuery(<DistillationUpgradeBanner />)
     await flushUi()
 
-    const dockBtn = host.querySelector<HTMLButtonElement>('button[aria-haspopup="dialog"]')
+    const pillBtn = host.querySelector<HTMLButtonElement>('button[aria-haspopup="dialog"]')
     act(() => {
-      dockBtn!.click()
+      pillBtn!.click()
     })
 
-    const dismissBtn = Array.from(host.querySelectorAll('button')).find(btn =>
+    const dialog = document.body.querySelector('[role="dialog"]')
+    const dismissBtn = Array.from(dialog!.querySelectorAll('button')).find(btn =>
       btn.textContent?.trim() === '暂不提示',
     )
     expect(dismissBtn).toBeTruthy()
@@ -277,11 +276,13 @@ describe('DistillationUpgradeBanner', () => {
       dismissBtn!.click()
     })
 
-    expect(host.querySelector('[role="region"]')).toBeNull()
+    expect(host.querySelector('button[aria-haspopup="dialog"]')).toBeNull()
+    expect(document.body.querySelector('[role="dialog"]')).toBeNull()
     expect(sessionStorage.getItem('maieutor:dismiss-distill-upgrade:v2')).toBe('1')
   })
 
-  it('hides the bottom-left sidebar dock while upgrading so progress is only shown once in the reading pane', async () => {
+  it('shows count-based total progress pill in header while upgrading and full wave progress bar inside popover', async () => {
+    sessionStorage.setItem('maieutor:dismiss-distill-upgrade:v2', '1')
     apiMocks.getDistillationUpgradeStatus.mockResolvedValue(
       makeUpgradeStatus({
         is_upgrading: true,
@@ -298,9 +299,28 @@ describe('DistillationUpgradeBanner', () => {
     renderWithQuery(<DistillationUpgradeBanner />)
     await flushUi()
 
-    expect(host.textContent).toBe('')
-    expect(host.querySelector('[role="region"]')).toBeNull()
+    // Compact header pill shows count (总 3/10) instead of a competing percentage bar
+    const pillBtn = host.querySelector<HTMLButtonElement>('button[aria-haspopup="dialog"]')
+    expect(pillBtn).toBeTruthy()
+    expect(pillBtn?.textContent).toContain('总 3/10')
     expect(host.querySelector('[role="progressbar"]')).toBeNull()
+
+    // Clicking pill opens portal popover with labeled 全库升级总进度 bar & locked button
+    act(() => {
+      pillBtn!.click()
+    })
+
+    const dialog = document.body.querySelector('[role="dialog"]')
+    expect(dialog?.textContent).toContain('全库升级总进度')
+    expect(dialog?.textContent).toContain('已完成 3 / 10 项')
+    expect(dialog?.textContent).toContain('进行中 1 · 排队 6')
+    expect(dialog?.textContent).toContain('02-上下文工程')
+    const bar = dialog?.querySelector('[role="progressbar"]')
+    expect(bar?.getAttribute('aria-valuenow')).toBe('35')
+    const lockedBtn = Array.from(dialog!.querySelectorAll('button')).find(btn =>
+      btn.textContent?.includes('升级进行中 35%'),
+    )
+    expect(lockedBtn?.disabled).toBe(true)
   })
 
   it('stays hidden after completion when no legacy upgrades remain', async () => {
@@ -319,7 +339,7 @@ describe('DistillationUpgradeBanner', () => {
     await flushUi()
 
     expect(host.textContent).toBe('')
-    expect(host.querySelector('[role="region"]')).toBeNull()
+    expect(host.querySelector('button[aria-haspopup="dialog"]')).toBeNull()
   })
 })
 
