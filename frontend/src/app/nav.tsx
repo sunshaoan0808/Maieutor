@@ -6,7 +6,6 @@ import {
   CalendarRange,
   ChartNoAxesColumn,
   CircleX,
-  Compass,
   Dna,
   FileText,
   Layers,
@@ -14,7 +13,6 @@ import {
   Lightbulb,
   MessageSquareText,
   Route,
-  NotebookPen,
   Sunrise,
   Target,
   Timer,
@@ -113,10 +111,8 @@ export const PAGE_DESTINATIONS: Array<{ path: string; label: string; icon: React
 
 /** Secondary destinations reachable from pages and the command palette. */
 export const EXTRA_DESTINATIONS: Array<{ path: string; label: string; icon: ReactNode; keywords?: string }> = [
-  { path: '/agent', get label() { return tr('教练工作台') }, icon: <Compass />, keywords: 'agent 自主 建议 kernel' },
   { path: '/eda#profile', get label() { return tr('学习画像') }, icon: <ChartNoAxesColumn />, keywords: 'profile 画像 能力 薄弱' },
   { path: '/eda?tab=intervention', get label() { return tr('今天的状态检查') }, icon: <ChartNoAxesColumn />, keywords: 'intervention 干预 提醒 风险' },
-  { path: '/knowledge-lab', label: 'Knowledge Lab', icon: <NotebookPen />, keywords: 'claim 知识 图谱 lab' },
 ]
 
 function matches(pathname: string, prefix: string): boolean {

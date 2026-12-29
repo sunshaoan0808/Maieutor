@@ -81,9 +81,15 @@ async def get_graph(
     current_user: User = Depends(get_current_user),
 ):
     """知识图谱：全局图，或以 focus_id 为中心的局部图；可按资料限定范围。"""
+    from app.services.concept_ai_triage_service import sweep_invalid_pending_concepts
+
     try:
+        uid = int(current_user.id)
+        swept_ids = await sweep_invalid_pending_concepts(db, uid)
+        if swept_ids:
+            await db.commit()
         return await get_concept_graph(
-            db, int(current_user.id), limit=limit, include_rejected=include_rejected,
+            db, uid, limit=limit, include_rejected=include_rejected,
             focus_id=focus_id, depth=depth, material_id=material_id,
         )
     except LookupError as exc:

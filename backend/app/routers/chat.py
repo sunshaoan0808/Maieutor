@@ -1182,6 +1182,7 @@ class _ChatPromptParts:
     persona_prompt: str = ""
     learner_dna_block: str = ""
     distilled_index_hint: str = ""
+    behavior_focus_block: str = ""
     conversation_digest: str = ""
     constraints: TurnIntent | None = None
     session_state_revision: int | None = None
@@ -2141,6 +2142,23 @@ def assemble_chat_prompt_with_budget(
             )
         )
 
+    if (
+        parts.behavior_focus_block
+        and parts.behavior_focus_block.strip()
+        and effective_move not in ("pause", "independent_check", "independent_evidence_check")
+    ):
+        fragments.append(
+            PromptFragment(
+                name="coach_behavior_and_focus",
+                tier=2,
+                source="coach:behavior_focus_bridge",
+                content=parts.behavior_focus_block.strip(),
+                truncatable=True,
+                required=False,
+                min_tokens=20,
+            )
+        )
+
     if (effective_move == 'exploratory_discussion' and not inferred['explanation_scope'] and parts.chat_mode in ('coach', 'normal')
             and parts.project_id is None and not parts.skill_appendix and not parts.is_custom_mode_prompt):
         fragments.append(PromptFragment(
@@ -3036,6 +3054,25 @@ async def chat_send(
             or (last_assistant_reply and learner_turn_used(last_assistant_reply))
         ):
             contextual_tools.append("record_practice_result")
+        if (
+            use_tools_for_turn
+            and runtime_route.use_tools
+            and not independent
+            and not body._resume_source_turn_id
+            and not deferred_card
+            and move['teaching_move'] not in ('independent_check', 'independent_evidence_check', 'pause')
+            and not move.get('self_directed')
+        ):
+            try:
+                from app.services.mcp_client_service import build_external_mcp_tool_specs
+
+                external_mcp_bundle = await build_external_mcp_tool_specs(db, user_id)
+                if external_mcp_bundle.tool_specs:
+                    enabled_tools.update(external_mcp_bundle.tool_specs)
+                    if len(external_mcp_bundle.tool_specs) <= 8:
+                        contextual_tools.extend(external_mcp_bundle.tool_specs.keys())
+            except Exception as _ext_mcp_exc:
+                logger.warning("外部 MCP 工具加载失败（已降级忽略）: %s", safe_exception_summary(_ext_mcp_exc))
         tool_review = await get_user_tool_review(db, user_id) if (use_tools_for_turn and enabled_tools) else None
         tool_surface = build_progressive_tool_surface(
             enabled_tools,
@@ -3082,6 +3119,16 @@ async def chat_send(
                     prompt_parts.distilled_index_hint = await build_distilled_knowledge_index_hint(db, user_id)
                 except Exception:
                     prompt_parts.distilled_index_hint = ""
+                try:
+                    from app.services.coach_behavior_bridge import build_coach_behavior_and_focus_prompt_block
+                    prompt_parts.behavior_focus_block = await build_coach_behavior_and_focus_prompt_block(
+                        db,
+                        user_id,
+                        teaching_move="independent_check" if is_indep_turn else move["teaching_move"],
+                        locale=request_locale(request),
+                    )
+                except Exception:
+                    prompt_parts.behavior_focus_block = ""
             assembled_prompt_text, messages, context_bundle, budget_plan, compacted_messages = await _assemble_coach_window(
                 db, user_id, body.conversation_id, history_rows, messages[-1], provider, prompt_parts,
                 context_builder, independent=independent, declarations=declarations,
@@ -3815,6 +3862,16 @@ async def chat_send_sync(
                     prompt_parts_sync.distilled_index_hint = await build_distilled_knowledge_index_hint(db, user_id)
                 except Exception:
                     prompt_parts_sync.distilled_index_hint = ""
+                try:
+                    from app.services.coach_behavior_bridge import build_coach_behavior_and_focus_prompt_block
+                    prompt_parts_sync.behavior_focus_block = await build_coach_behavior_and_focus_prompt_block(
+                        db,
+                        user_id,
+                        teaching_move="independent_check" if (question or independent) else move["teaching_move"],
+                        locale=request_locale(request),
+                    )
+                except Exception:
+                    prompt_parts_sync.behavior_focus_block = ""
             assembled_sync_prompt, messages, context_bundle, budget_plan, compacted_messages = await _assemble_coach_window(
                 db, user_id, body.conversation_id, history_rows, messages[-1], provider, prompt_parts_sync,
                 context_builder, independent=independent,

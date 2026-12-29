@@ -62,6 +62,9 @@ const titleZh: Record<ChatActionDraft['intent'], string> = {
   update_review_card: '准备精修复习卡',
   update_wrong_question: '准备补充错题复盘',
   update_task: '准备调整学习任务',
+  update_material_distillation: '准备修订资料蒸馏',
+  report_question_dispute: '准备标记争议题纠错',
+  update_goal: '准备调整学习目标',
 }
 
 const titleEn: Record<ChatActionDraft['intent'], string> = {
@@ -82,6 +85,9 @@ const titleEn: Record<ChatActionDraft['intent'], string> = {
   update_review_card: 'Update review card',
   update_wrong_question: 'Update mistake analysis',
   update_task: 'Update learning task',
+  update_material_distillation: 'Update material distillation',
+  report_question_dispute: 'Report question dispute',
+  update_goal: 'Update learning goal',
 }
 
 const CONFIRM_LABEL_ZH: Partial<Record<ChatActionDraft['intent'], string>> = {
@@ -96,6 +102,9 @@ const CONFIRM_LABEL_ZH: Partial<Record<ChatActionDraft['intent'], string>> = {
   update_review_card: '确认修订卡片',
   update_wrong_question: '确认补充复盘',
   update_task: '确认调整任务',
+  update_material_distillation: '确认更新蒸馏',
+  report_question_dispute: '确认标记纠错',
+  update_goal: '确认调整目标',
 }
 
 const CONFIRM_LABEL_EN: Partial<Record<ChatActionDraft['intent'], string>> = {
@@ -110,6 +119,9 @@ const CONFIRM_LABEL_EN: Partial<Record<ChatActionDraft['intent'], string>> = {
   update_review_card: 'Update card',
   update_wrong_question: 'Save analysis',
   update_task: 'Update task',
+  update_material_distillation: 'Save distillation',
+  report_question_dispute: 'Submit dispute',
+  update_goal: 'Update goal',
 }
 
 const MEMORY_OP_META: Record<string, { zh: string; en: string; tone: BadgeTone }> = {
@@ -613,6 +625,12 @@ function draftIcon(intent: ChatActionDraft['intent']) {
       return <ClipboardCheck aria-hidden />
     case 'update_task':
       return <CalendarClock aria-hidden />
+    case 'update_material_distillation':
+      return <FilePenLine aria-hidden />
+    case 'report_question_dispute':
+      return <TriangleAlert aria-hidden />
+    case 'update_goal':
+      return <Target aria-hidden />
     default:
       return <FileText aria-hidden />
   }
@@ -711,6 +729,21 @@ function invalidateForIntent(qc: QueryClient, intent: ChatActionDraft['intent'])
     case 'update_task':
       void qc.invalidateQueries({ queryKey: qk.goals })
       void qc.invalidateQueries({ queryKey: ['plans'] })
+      void qc.invalidateQueries({ queryKey: ['today'] })
+      void qc.invalidateQueries({ queryKey: ['agent', 'goal-context'] })
+      void qc.invalidateQueries({ queryKey: ['coach', 'focus'] })
+      break
+    case 'update_material_distillation':
+      void qc.invalidateQueries({ queryKey: qk.materials })
+      void qc.invalidateQueries({ queryKey: ['distillation'] })
+      break
+    case 'report_question_dispute':
+      void qc.invalidateQueries({ queryKey: qk.wrongQuestions })
+      void qc.invalidateQueries({ queryKey: ['question-distillation'] })
+      void qc.invalidateQueries({ queryKey: ['review'] })
+      break
+    case 'update_goal':
+      void qc.invalidateQueries({ queryKey: qk.goals })
       void qc.invalidateQueries({ queryKey: ['today'] })
       void qc.invalidateQueries({ queryKey: ['agent', 'goal-context'] })
       void qc.invalidateQueries({ queryKey: ['coach', 'focus'] })
@@ -1463,6 +1496,143 @@ function DraftPreview({ draft, en }: { draft: ChatActionDraft; en: boolean }) {
     )
   }
 
+  if (draft.intent === 'update_material_distillation') {
+    const action = asString(payload.action) || 'edit'
+    const materialId = payload.material_id
+    const chapterId = payload.chapter_id
+    const summaryIndex = asString(payload.summary_index)
+    const conceptUpdates = Array.isArray(payload.concept_updates) ? payload.concept_updates : []
+    const removedTitles = asStringList(payload.remove_concept_titles)
+    const reason = asString(payload.reason)
+    const actionLabel =
+      action === 'revert'
+        ? (en ? 'Revert to previous snapshot' : '回退到上一版蒸馏快照')
+        : action === 'redistill'
+          ? (en ? 'Re-distill this chapter/material' : '按需重新蒸馏该章/资料')
+          : (en ? 'Edit & lock as human-confirmed' : '修订知识卡并锁定防自动覆盖')
+    return (
+      <div className={s.preview}>
+        <div className={s.previewTitleRow}>
+          <p className={s.previewHeading}>{actionLabel}</p>
+          <Badge tone={action === 'redistill' ? 'warning' : 'evidence'}>
+            {chapterId != null
+              ? (en ? `Material #${materialId} · Ch #${chapterId}` : `资料 #${materialId} · 章节 #${chapterId}`)
+              : (en ? `Material #${materialId}` : `资料 #${materialId}`)}
+          </Badge>
+        </div>
+        {summaryIndex && <p className={s.previewBody}>{summaryIndex}</p>}
+        {conceptUpdates.length > 0 && (
+          <p className={s.previewMeta}>
+            {en
+              ? `Updating ${conceptUpdates.length} concept card(s)`
+              : `将更新/补充 ${conceptUpdates.length} 张概念知识卡`}
+          </p>
+        )}
+        {removedTitles.length > 0 && (
+          <p className={s.previewMeta}>
+            {en
+              ? `Removing: ${removedTitles.join(', ')}`
+              : `移出概念：${removedTitles.join('、')}`}
+          </p>
+        )}
+        {reason && <p className={s.previewMeta}>{reason}</p>}
+        <p className={s.calmNote}>
+          <ShieldCheck aria-hidden />
+          <span>
+            {en
+              ? 'Manual edits are locked against silent overwrites and can be reverted anytime.'
+              : '人工确认版不会被后台静默覆盖，且自动保留上一版快照可随时回退'}
+          </span>
+        </p>
+      </div>
+    )
+  }
+
+  if (draft.intent === 'report_question_dispute') {
+    const sourceId = payload.question_source_id
+    const reasonCode = asString(payload.reason_code) || 'wrong_answer'
+    const note = asString(payload.note)
+    const correctedAnswer = asString(payload.corrected_answer)
+    const alternativeSolution = asString(payload.alternative_solution)
+    const reasonMapZh: Record<string, string> = {
+      wrong_answer: '答案有误',
+      ambiguous_stem: '题干歧义/残缺',
+      missing_image: '配图缺失',
+      out_of_scope: '超纲/不适用',
+      solution_error: '解析有误',
+      other: '其他问题',
+    }
+    return (
+      <div className={s.preview}>
+        <div className={s.previewTitleRow}>
+          <p className={s.previewHeading}>
+            {en ? `Question source #${sourceId}` : `题源 #${sourceId} 纠错标记`}
+          </p>
+          <Badge tone="warning">{en ? reasonCode : (reasonMapZh[reasonCode] || reasonCode)}</Badge>
+        </div>
+        {note && <p className={s.previewBody}>{note}</p>}
+        {correctedAnswer && (
+          <p className={s.previewMeta}>
+            {en ? `Corrected answer: ${correctedAnswer}` : `修正答案：${correctedAnswer}`}
+          </p>
+        )}
+        {alternativeSolution && (
+          <p className={s.previewMeta}>
+            {en ? `Alternative solution: ${alternativeSolution}` : `补充有效新解法：${alternativeSolution}`}
+          </p>
+        )}
+        <p className={s.calmNote}>
+          <ShieldCheck aria-hidden />
+          <span>
+            {en
+              ? 'Isolates flawed analysis & retracts linked mistakes without erasing quiz history.'
+              : '将隔离问题解析并撤回受污染错题，绝不删除历史测验流水'}
+          </span>
+        </p>
+      </div>
+    )
+  }
+
+  if (draft.intent === 'update_goal') {
+    const goalId = payload.goal_id
+    const goalTitle =
+      asString(payload.title) ||
+      (goalId !== undefined && String(goalId).trim()
+        ? (en ? `Goal #${goalId}` : `学习目标 #${goalId}`)
+        : (en ? 'Learning goal' : '学习目标'))
+    const deadline = asString(payload.deadline)
+    const goalStatus = asString(payload.status)
+    const targetLevel = asString(payload.target_level)
+    const description = asString(payload.description)
+    const reason = asString(payload.reason)
+    return (
+      <div className={s.preview}>
+        <div className={s.previewTitleRow}>
+          <p className={s.previewHeading}>{goalTitle}</p>
+          {goalStatus && <Badge tone="evidence">{goalStatus}</Badge>}
+        </div>
+        {(deadline || targetLevel) && (
+          <div className={s.metaRow}>
+            {deadline && (
+              <span className={s.metaPill}>
+                <Calendar size={11} aria-hidden />
+                {en ? `Deadline ${deadline}` : `截止 ${deadline}`}
+              </span>
+            )}
+            {targetLevel && (
+              <span className={s.metaPill}>
+                <Target size={11} aria-hidden />
+                {targetLevel}
+              </span>
+            )}
+          </div>
+        )}
+        {description && <p className={s.previewBody}>{description}</p>}
+        {reason && <p className={s.previewMeta}>{reason}</p>}
+      </div>
+    )
+  }
+
   return (
     <div className={s.preview}>
       <p className={s.previewMeta}>
@@ -1803,6 +1973,74 @@ function DraftConfirmedResult({ draft, en }: { draft: ChatActionDraft; en: boole
           onClick={() => navigateApp('/today')}
         >
           {en ? 'View Today' : '查看今日计划'}
+          <ArrowUpRight size={13} aria-hidden />
+        </Button>
+      </div>
+    )
+  }
+
+  if (draft.intent === 'update_material_distillation') {
+    const mid = (draft.result?.material_id ?? draft.payload?.material_id) as number | string | undefined
+    const route = mid ? `/materials/${mid}` : '/materials'
+    return (
+      <div className={s.confirmedBanner}>
+        <div className={s.confirmedMeta}>
+          <span className={s.confirmedText}>
+            <Check size={13} aria-hidden />
+            {en ? 'Material distillation updated & protected' : '资料蒸馏已更新并锁定保护'}
+          </span>
+        </div>
+        <Button
+          size="sm"
+          variant="ghost"
+          className={s.confirmedLinkBtn}
+          onClick={() => navigateApp(route)}
+        >
+          {en ? 'Open Material' : '查看资料'}
+          <ArrowUpRight size={13} aria-hidden />
+        </Button>
+      </div>
+    )
+  }
+
+  if (draft.intent === 'report_question_dispute') {
+    return (
+      <div className={s.confirmedBanner}>
+        <div className={s.confirmedMeta}>
+          <span className={s.confirmedText}>
+            <Check size={13} aria-hidden />
+            {en ? 'Question dispute recorded' : '已记录争议题纠错并隔离污染'}
+          </span>
+        </div>
+        <Button
+          size="sm"
+          variant="ghost"
+          className={s.confirmedLinkBtn}
+          onClick={() => navigateApp('/wrong-questions')}
+        >
+          {en ? 'Open Mistakes' : '查看错题本'}
+          <ArrowUpRight size={13} aria-hidden />
+        </Button>
+      </div>
+    )
+  }
+
+  if (draft.intent === 'update_goal') {
+    return (
+      <div className={s.confirmedBanner}>
+        <div className={s.confirmedMeta}>
+          <span className={s.confirmedText}>
+            <Check size={13} aria-hidden />
+            {en ? 'Learning goal updated' : '学习目标已调整'}
+          </span>
+        </div>
+        <Button
+          size="sm"
+          variant="ghost"
+          className={s.confirmedLinkBtn}
+          onClick={() => navigateApp('/goals')}
+        >
+          {en ? 'View Goals' : '查看学习目标'}
           <ArrowUpRight size={13} aria-hidden />
         </Button>
       </div>

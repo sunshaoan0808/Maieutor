@@ -14,6 +14,7 @@ from app.models.external_chat import (  # noqa: F401
     ExternalChatTurn,
 )
 from app.models.external_connector import ConnectorConnection, ExternalEventInbox  # noqa: F401
+from app.models.external_mcp import ExternalMcpServer  # noqa: F401
 from app.models.oauth import OAuthAuthorization, OAuthGrant, OAuthToken  # noqa: F401
 from app.models.personal_access_token import PersonalAccessToken  # noqa: F401
 from app.models.notification import UserNotification  # noqa: F401
@@ -109,7 +110,7 @@ OWNER_REQUIRED_MODELS = (
     LearningAvailability, LearningDayOverride, ManualStudyTimeEntry, ChatSkillDefinition,
     ConnectorConnection, ExternalEventInbox, ObsidianSyncSchedule, ChatUIBlock, ChatSideThread,
     AnchorCase, AnchorCaseRevision, MaterialDistillation, MaterialSortPreference, MaterialFilingBatch,
-    QuestionSource, QuestionAnalysis,
+    QuestionSource, QuestionAnalysis, ExternalMcpServer,
 )
 
 

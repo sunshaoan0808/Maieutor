@@ -184,6 +184,12 @@ def build_coach_tool_dispatcher(
         nonlocal session_state_revision
         if allowed is not None and name not in allowed:
             raise ValueError('unsupported_tool')
+        if name.startswith("mcp__"):
+            from app.database import async_session_maker
+            from app.services.mcp_client_service import execute_external_mcp_tool
+
+            async with async_session_maker() as db:
+                return await execute_external_mcp_tool(db, int(user_id), name, args)
         if name == "load_skill":
             from app.services.chat_skill_registry import BUILTIN_CHAT_SKILLS
 

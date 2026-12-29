@@ -42,7 +42,24 @@ Real learning takes effort, yet most study apps and generic AI chats fail in fou
 
 ## Core Capabilities & Differentiators
 
-### Latest Highlights (Silent Distillation Engine & Intelligent UI)
+### Recent Major Upgrades (Since Dec 24, 2026: v2.5.1 → v2.5.3 → `main` latest)
+
+- **3-Tier Question Distillation & Lossless Long-Form Distillation Engine (v2):** Lands the three-tier question pipeline (original problem archive → painless item-by-item breakdown → high-frequency exam pattern map) with automatic visual OCR fallback for PDF custom-font/garbled pages; removes all arbitrary item/character/chapter truncation caps to unlock each model's native output window with **lossless Map-Reduce aggregation**; keeps legacy `v1` records 100% backward-compatible while adding transparent **v2 upgrade notices, deterministic local token cost estimation, and one-click/per-material re-distillation** — strictly locking user-confirmed edits (`human_confirmed`) and disabled materials so nothing is ever silently overwritten or re-billed.
+- **End-to-End Coach Integration & Bidirectional MCP Ecosystem:** Equips the main coach with progressive, on-demand read/write tools for 3-tier question sources and material distillation (inspect exam pattern maps, edit/revert/re-distill chapter cards, isolate disputed questions and auto-retract tainted wrong-question entries, and update goal metadata with zero prompt bloat); enables **positive-feedback Learner DNA evolution** (mastered mistakes, passed 48h independent retests, retired study habits, and growing focus endurance automatically retire stale blind spots) with field-level protection for manual user edits; bridges behavioral coaching and Pomodoro active-rest/endurance pacing straight into chat; adds an outbound **External MCP Client** (Streamable HTTP / SSE with encrypted credentials) for true two-way MCP integration.
+- **Anti-Shortcut Pedagogy Loop (P1 Hardening):** Ships a 5-level fading scaffold (hints recede as mastery rises until invisible), exact 48-hour variant retests, spiral motivation distillation, and anti-spoiler / anti-giveaway item verification rules so the coach truly teaches transferable methods instead of solving problems for you.
+- **Knowledge Graph v2 Deep Purification & Reader Upgrades:** Two-stage purification (0-token strict rules + AI semantic judge) thoroughly weeds out non-concept noise — chapter outlines, interview/self-test template headings, verb-object operational tasks, bare code keywords, and long declarative prose fragments — automatically sweeping legacy pending junk on graph load at zero token cost while strictly protecting confirmed concepts; adds 1:1 fidelity Word preview with MathType/OMML formula & image extraction, natural & per-folder persisted sorting, and unthrottled local-model (Ollama / thinking models) ergonomics.
+- **Desktop App & Onboarding Polish (v2.5.1–v2.5.3):** Fixes Windows first-launch UTF-8 startup, upgrades to a frameless native titlebar with refreshed Maieutor icons and silent background hot-updates with live progress; adds a 6-step spotlight onboarding tour, standalone Learner DNA profile page, Anki answer-recall mask, and live streaming thinking/tool-call visualization with multi-variant retry switching.
+
+**Updated Documentation in This Cycle:**
+- [README.md](README.md) · [README.en.md](README.en.md) (Project overview & upgrades since Dec 24, 2026)
+- [Distillation v2 Upgrade Banner & Knowledge Graph v2 Purification (2026-12-29, Chinese)](docs/updates/2026/2026-12-29-distillation-v2-upgrade-banner-and-graph-hygiene.md)
+- [Manual-Edit Protection, Learner DNA Evolution & Coach Distillation Tools (2026-12-29, Chinese)](docs/updates/2026/2026-12-29-dna-evolution-manual-edit-protection-and-coach-distillation-tools.md)
+- [Coach Native Integration: Bidirectional MCP Client, Fading Scaffolds & Focus Endurance (2026-12-29, Chinese)](docs/updates/2026/2026-12-29-coach-native-integration-mcp-client-and-lean-core.md)
+- [Knowledge Graph Strict Hygiene & AI Triage Baseline (2026-12-27, Chinese)](docs/updates/2026/2026-12-27-concept-graph-strict-hygiene-and-ai-triage.md)
+- [3-Tier Progressive Question Distillation & Learning Coach Architecture (2026-12-27, Chinese)](docs/updates/2026/2026-12-27-question-distillation-and-learning-coach.md)
+- [2026 Issue Investigation, Engineering Notes & Promo Ledger (Chinese)](docs/updates/2026/PROMO_AND_ISSUE_LOG.md)
+
+### Core Engine Foundation (Silent Distillation & Intelligent UI)
 
 - **Full-Loop Silent Knowledge & Learner DNA Distillation (`SKILL.md` Export):** Import a textbook, standalone doc, or entire folder to distill your current chapter first while the full book and cross-doc folder synthesize silently in the background (with dual book/chapter progress bars and an inline cognitive skeleton drawer). Simultaneously distills your conversations, mistakes, and bottlenecks into a transparent, editable, revertible **Learner DNA** profile — and exports any chapter, book, or folder skeleton as portable **`SKILL.md`** for Claude, ChatGPT, Cursor, or Obsidian. Dynamically wired into 7 core modules (verified blind live-model A/B score jumped from **6.4 → 9.3, +2.9**).
 - **Universal Interactive Learning Cards (Intelligent UI):** Moves far beyond fixed single-subject demos — from profit-margin simulators and calculus secants to algorithms, the coach generates interactive sandbox cards on demand with live sliders, real-time calculations, and charts, plus one-click **"Quote this step"** follow-ups carrying exact parameter snapshots.
@@ -328,7 +345,7 @@ Maieutor/
 
 ## Docs, Community & License
 
-- **Docs**: [Docs Index](docs/README.md) · [Technical Baseline](docs/technical.md) · [Deployment](docs/deployment.md) · [Backup & Restore](docs/daily-backup.md) · [Security](docs/security.md) · [Contributing](CONTRIBUTING.md)
+- **Docs**: [Docs Index](docs/README.md) · [Issue & Upgrade Ledger (Chinese)](docs/updates/2026/PROMO_AND_ISSUE_LOG.md) · [Technical Baseline](docs/technical.md) · [Deployment](docs/deployment.md) · [Backup & Restore](docs/daily-backup.md) · [Security](docs/security.md) · [Contributing](CONTRIBUTING.md)
 - **Community**: [LINUX DO](https://linux.do/)
 - **License**: [MIT License](LICENSE)
 

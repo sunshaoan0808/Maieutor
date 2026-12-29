@@ -201,6 +201,7 @@ it('opens directly into Appearance without an Overview page or noisy scope badge
   await render()
   const text = document.body.textContent ?? ''
   expect(text).toContain('外观')
+  expect(text).not.toContain('激励语录')
   expect(text).not.toContain('概览')
   expect(text).not.toContain('常用设置')
   expect(text).not.toContain('当前账号')

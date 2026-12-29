@@ -108,6 +108,20 @@ export function MasteryRedirect() {
   return <Navigate to="/roadmap?tab=materials" replace />
 }
 
+/** Internal Agent debug workbench redirects to /today unless ?dev=1 is passed. */
+export function AgentRouteGate() {
+  const { search } = useLocation()
+  if (new URLSearchParams(search).get('dev') === '1') return <AgentPage />
+  return <Navigate to="/today" replace />
+}
+
+/** Dogfooding Knowledge Lab redirects to /graph unless ?dev=1 is passed. */
+export function KnowledgeLabRouteGate() {
+  const { search } = useLocation()
+  if (new URLSearchParams(search).get('dev') === '1') return <KnowledgeLabPage />
+  return <Navigate to="/graph" replace />
+}
+
 function AppBootFallback() {
   return (
     <div
@@ -223,10 +237,10 @@ function App() {
                 <Route path="/prompts" element={<SettingsRedirect section="prompts" />} />
                 <Route path="/eda" element={<ReportPage />} />
                 <Route path="/intervention" element={<Navigate to="/eda?tab=intervention" replace />} />
-                <Route path="/agent" element={<AgentPage />} />
+                <Route path="/agent" element={<AgentRouteGate />} />
                 <Route path="/anki" element={<CardsPage />} />
                 <Route path="/plans" element={<PlansPage />} />
-                <Route path="/knowledge-lab" element={<KnowledgeLabPage />} />
+                <Route path="/knowledge-lab" element={<KnowledgeLabRouteGate />} />
               </Route>
               <Route path="*" element={<Navigate to="/today" replace />} />
             </Routes>

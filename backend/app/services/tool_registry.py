@@ -519,6 +519,23 @@ class BrowseReviewCardsArguments(ToolArguments):
     limit: int = Field(default=40, ge=1, le=100)
 
 
+class InspectQuestionDistillationArguments(ToolArguments):
+    mode: Literal['pattern_map', 'sources', 'detail'] = 'pattern_map'
+    folder_path: str | None = Field(default=None, max_length=240)
+    material_id: int | None = Field(default=None, gt=0)
+    chapter_id: int | None = Field(default=None, gt=0)
+    question_source_id: int | None = Field(default=None, gt=0)
+    capability_tag: str | None = Field(default=None, max_length=120)
+    only_disputed: bool = Field(default=False)
+    limit: int = Field(default=20, ge=1, le=40)
+
+    @model_validator(mode='after')
+    def _validate_mode_args(self) -> 'InspectQuestionDistillationArguments':
+        if self.mode == 'detail' and self.question_source_id is None:
+            raise ValueError('mode=detail 时必须提供 question_source_id')
+        return self
+
+
 COACH_READ_TOOLS['inspect_memory_system'] = ToolSpec(
     'inspect_memory_system',
     '全景只读体检用户的长期记忆库：返回各分类/状态统计、已确认记忆、已锁定记忆、静默观察池（黄灯）摘要、待合并建议、真正冲突列表与教练实际看到的指令预览。',
@@ -578,6 +595,16 @@ COACH_READ_TOOLS['browse_review_cards'] = ToolSpec(
     kind='read',
     parallel_safe=True,
     label='浏览复习卡与易忘卡',
+)
+COACH_READ_TOOLS['inspect_question_distillation'] = ToolSpec(
+    'inspect_question_distillation',
+    '只读查看三层题目蒸馏进度、跨卷/跨练习册高频考法图谱（pattern_map）、单资料题源列表（sources）或单道非保留题的题眼精析（detail）；严格隔离隐藏 48h 独立复测保留题。',
+    InspectQuestionDistillationArguments,
+    permission='owner_read',
+    risk_level='read_only',
+    kind='read',
+    parallel_safe=True,
+    label='查看考法图谱与三层题源',
 )
 
 _MINDMAP_LABEL_ALIASES = ('title', 'name', 'text', 'topic')
@@ -1152,6 +1179,76 @@ class UpdateTaskArguments(ToolArguments):
         return self
 
 
+class DistillationConceptPatchArg(ToolArguments):
+    title: str = Field(min_length=1, max_length=240)
+    problem_motivation: str | None = Field(default=None, max_length=500)
+    core_intuition: str | None = Field(default=None, max_length=400)
+    requires: list[str] | None = Field(default=None, max_length=12)
+    supports: str | None = Field(default=None, max_length=600)
+    does_not_establish: list[str] | None = Field(default=None, max_length=12)
+    quote: str | None = Field(default=None, max_length=500)
+    counterexample: str | None = Field(default=None, max_length=600)
+    probe: str | None = Field(default=None, max_length=500)
+    rubric: str | None = Field(default=None, max_length=600)
+
+
+class UpdateMaterialDistillationArguments(ToolArguments):
+    action: Literal['edit', 'revert', 'redistill'] = 'edit'
+    material_id: int = Field(gt=0)
+    chapter_id: int | None = Field(default=None, gt=0)
+    scope: Literal['chapter', 'document', 'book', 'exam'] | None = None
+    summary_index: str | None = Field(default=None, max_length=1200)
+    concept_updates: list[DistillationConceptPatchArg] | None = Field(default=None, max_length=12)
+    remove_concept_titles: list[str] | None = Field(default=None, max_length=12)
+    override_human_confirmed: bool = Field(default=False)
+    reason: str | None = Field(default=None, max_length=240)
+
+    @model_validator(mode='after')
+    def _validate_distill_change(self) -> 'UpdateMaterialDistillationArguments':
+        if self.action == 'edit' and (
+            self.summary_index is None
+            and not self.concept_updates
+            and not self.remove_concept_titles
+        ):
+            raise ValueError('action=edit 时至少提供 summary_index、concept_updates 或 remove_concept_titles 之一')
+        return self
+
+
+class ReportQuestionDisputeArguments(ToolArguments):
+    question_source_id: int = Field(gt=0)
+    reason_code: Literal[
+        'wrong_answer', 'ambiguous_stem', 'missing_image',
+        'out_of_scope', 'solution_error', 'other',
+    ] = 'wrong_answer'
+    note: str = Field(default='', max_length=1000)
+    corrected_answer: str | None = Field(default=None, max_length=1000)
+    alternative_solution: str | None = Field(default=None, max_length=2000)
+
+
+class UpdateGoalArguments(ToolArguments):
+    goal_id: int = Field(gt=0)
+    title: str | None = Field(default=None, max_length=200)
+    description: str | None = Field(default=None, max_length=2000)
+    target_level: str | None = Field(default=None, max_length=50)
+    deadline: str | None = Field(default=None, max_length=20)
+    status: Literal['active', 'paused', 'completed'] | None = None
+    plan_study_days_per_week: int | None = Field(default=None, ge=1, le=7)
+    reason: str | None = Field(default=None, max_length=240)
+
+    @model_validator(mode='after')
+    def _require_goal_change(self) -> 'UpdateGoalArguments':
+        if (
+            self.title is None
+            and self.description is None
+            and self.target_level is None
+            and self.deadline is None
+            and self.status is None
+            and self.plan_study_days_per_week is None
+        ):
+            raise ValueError('至少提供一项学习目标更新字段')
+        return self
+
+
 COACH_DRAFT_TOOLS: dict[str, ToolSpec] = {
     spec.name: spec for spec in [
         ToolSpec('create_note', '创建一条待用户确认的学习笔记草案',
@@ -1205,6 +1302,15 @@ COACH_DRAFT_TOOLS: dict[str, ToolSpec] = {
         ToolSpec('update_task', '准备调整未完成任务的标题、截止日期、优先级、预计耗时或说明草案；严禁修改已完成任务',
                  UpdateTaskArguments, kind='write_draft', risk_level='pending_write',
                  requires_confirmation=True, parallel_safe=False, label='准备调整任务草案'),
+        ToolSpec('update_material_distillation', '准备修订资料/章节蒸馏知识卡（自动锁定为人工确认版防静默覆盖）、回退上一版快照或按需触发单章重蒸草案，用户确认后生效',
+                 UpdateMaterialDistillationArguments, kind='write_draft', risk_level='pending_write',
+                 requires_confirmation=True, parallel_safe=False, label='准备修订资料蒸馏草案'),
+        ToolSpec('report_question_dispute', '准备标记有误题源/答案错误/缺图争议题或记录用户有效新解法草案；用户确认后隔离问题分析并自动撤回受污染错题，不删历史测验流水',
+                 ReportQuestionDisputeArguments, kind='write_draft', risk_level='pending_write',
+                 requires_confirmation=True, parallel_safe=False, label='准备争议题纠错草案'),
+        ToolSpec('update_goal', '准备调整学习目标的标题、描述、目标水平、截止日期、每周学习天数或状态草案；严禁修改已完成任务历史',
+                 UpdateGoalArguments, kind='write_draft', risk_level='pending_write',
+                 requires_confirmation=True, parallel_safe=False, label='准备调整学习目标草案'),
     ]
 }
 
@@ -1404,6 +1510,10 @@ _CONTEXTUAL_TOOL_HINTS: tuple[tuple[re.Pattern[str], tuple[str, ...]], ...] = (
     (re.compile(r"(?:易忘卡|顽固卡|leech|全部闪卡|所有闪卡|复习卡(?:列表|清单)|修改.{0,4}(?:闪卡|复习卡)|改.{0,4}(?:闪卡|复习卡))", re.I), ("browse_review_cards", "update_review_card")),
     (re.compile(r"(?:补充|修改|更新|整理).{0,6}错题|错题(?:复盘|错因|笔记)"), ("search_wrong_questions", "update_wrong_question")),
     (re.compile(r"(?:修改|调整|改一下|推迟|延期).{0,6}任务|任务(?:优先级|截止|日期|时间)"), ("get_today_tasks", "update_task")),
+    (re.compile(r"(?:修改|调整|改一下|推迟|延期|暂停|完成).{0,6}(?:学习)?目标|目标(?:截止|期限|状态|节奏)"), ("get_goals_and_plans", "update_goal")),
+    (re.compile(r"(?:这|那)道?题(?:有错|错了|缺图|歧义|答案错|解析错)|标记争议|争议题|纠正答案|另一种解法|新解法"), ("report_question_dispute", "inspect_question_distillation")),
+    (re.compile(r"考法图谱|高频考法|题型分布|题型图谱|题目蒸馏|三层蒸馏|题源|真题规律|哪些题.*扫描"), ("inspect_question_distillation", "plan_targeted_practice")),
+    (re.compile(r"(?:修改|修订|改正|补充|编辑|回退|撤回|重蒸|重新蒸馏).{0,8}(?:蒸馏|知识卡|骨架)|蒸馏(?:漏了|错了|不准)"), ("read_distilled_knowledge", "update_material_distillation")),
     (re.compile(r"(?:导入|收入|保存|存进|存到|放入|放到|加入|加到|收录).{0,6}资料库?|找.{0,6}资料|网址导入|没有资料.{0,12}(?:查|搜|找)"), ("import_material", "fetch_url", "web_search")),
     (re.compile(r"番茄钟|专注.{0,8}分钟|开始计时|(?:开始)?学(?:习)?.{0,6}\d+\s*分钟|定时.{0,6}分钟|倒计时.{0,6}分钟|开启专注|pomodoro", re.I), ("start_pomodoro",)),
     (re.compile(r"知识星图|(?:加入|连到|写入|收录到?).{0,4}(?:星图|知识图谱)|收录概念|概念关系|关联概念"), ("add_concept_links", "trace_concept_graph", "concept_neighborhood")),

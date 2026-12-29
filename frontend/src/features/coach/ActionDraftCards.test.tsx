@@ -1181,4 +1181,84 @@ describe('ActionDraftCards', () => {
     })
     expect(navSpy).toHaveBeenCalledWith('/today')
   })
+
+  it('renders and confirms update_material_distillation, report_question_dispute, and update_goal drafts', async () => {
+    const navSpy = vi.fn()
+    setAppNavigate(navSpy)
+    const invalidateSpy = vi.spyOn(qc, 'invalidateQueries')
+
+    const drafts: ChatActionDraft[] = [
+      {
+        id: 901,
+        conversation_id: 1,
+        tool_call_id: 'tc-update-distill',
+        intent: 'update_material_distillation',
+        payload: {
+          action: 'edit',
+          material_id: 42,
+          chapter_id: 7,
+          summary_index: '人工补充端点连续性边界条件',
+          concept_updates: [{ title: '罗尔定理' }],
+          reason: '修正自动蒸馏遗漏的前提说明',
+        },
+        status: 'pending',
+      },
+      {
+        id: 902,
+        conversation_id: 1,
+        tool_call_id: 'tc-dispute-q',
+        intent: 'report_question_dispute',
+        payload: {
+          question_source_id: 88,
+          reason_code: 'wrong_answer',
+          note: '原解析漏了端点分类',
+          alternative_solution: '构造辅助函数一步证出',
+        },
+        status: 'pending',
+      },
+      {
+        id: 903,
+        conversation_id: 1,
+        tool_call_id: 'tc-update-goal',
+        intent: 'update_goal',
+        payload: {
+          goal_id: 12,
+          title: '高数冲刺复盘',
+          deadline: '2027-01-15',
+          status: 'active',
+        },
+        status: 'pending',
+      },
+    ]
+
+    mocks.apiFetch
+      .mockResolvedValueOnce({ ...drafts[0], status: 'confirmed', result: { material_id: 42 } })
+      .mockResolvedValueOnce({ ...drafts[1], status: 'confirmed', result: { question_source_id: 88 } })
+      .mockResolvedValueOnce({ ...drafts[2], status: 'confirmed', result: { id: 12 } })
+
+    await renderCards(drafts)
+    const text = host.textContent || ''
+    expect(text).toContain('准备修订资料蒸馏')
+    expect(text).toContain('人工补充端点连续性边界条件')
+    expect(text).toContain('准备标记争议题纠错')
+    expect(text).toContain('答案有误')
+    expect(text).toContain('准备调整学习目标')
+    expect(text).toContain('截止 2027-01-15')
+
+    await act(async () => {
+      findButtons('确认更新蒸馏')[0].click()
+      findButtons('确认标记纠错')[0].click()
+      findButtons('确认调整目标')[0].click()
+    })
+    await flush()
+
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: qk.materials })
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['distillation'] })
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: qk.wrongQuestions })
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['question-distillation'] })
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: qk.goals })
+    expect(host.textContent).toContain('资料蒸馏已更新并锁定保护')
+    expect(host.textContent).toContain('已记录争议题纠错并隔离污染')
+    expect(host.textContent).toContain('学习目标已调整')
+  })
 })

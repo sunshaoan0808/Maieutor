@@ -113,6 +113,7 @@ def test_knowledge_v2_flags_are_declared_off_and_limits_are_bounded():
     assert fields["KNOWLEDGE_LLM_MAX_CALLS_PER_RUN"].default == 64
     assert fields["KNOWLEDGE_LLM_MAX_ESTIMATED_TOKENS_PER_RUN"].default == 64_000
     assert fields["KNOWLEDGE_LLM_DAILY_ESTIMATED_TOKENS_PER_USER"].default == 256_000
+    assert fields["KNOWLEDGE_EXTRACTION_WORKER_ENABLED"].default is False
     assert fields["KNOWLEDGE_EXTRACTION_WORKER_POLL_INTERVAL_SECONDS"].default == 2.0
     assert fields["KNOWLEDGE_EXTRACTION_WORKER_BATCH_SIZE"].default == 4
     assert fields["KNOWLEDGE_EXTRACTION_MAX_ATTEMPTS"].default == 5
@@ -123,6 +124,7 @@ def test_knowledge_v2_flags_are_declared_off_and_limits_are_bounded():
     assert fields["KNOWLEDGE_RESOLUTION_TOP_K"].default == 5
     assert fields["KNOWLEDGE_RESOLUTION_LEXICAL_THRESHOLD"].default == 0.45
     assert fields["KNOWLEDGE_RESOLUTION_MAX_MENTIONS_PER_CLAIM"].default == 8
+    assert fields["KNOWLEDGE_PROJECTION_WORKER_ENABLED"].default is False
     assert fields["KNOWLEDGE_PROJECTION_WORKER_POLL_INTERVAL_SECONDS"].default == 2.0
     assert fields["KNOWLEDGE_PROJECTION_WORKER_BATCH_SIZE"].default == 20
     assert fields["KNOWLEDGE_PROJECTION_MAX_ATTEMPTS"].default == 5

@@ -84,6 +84,7 @@ OMNISCIENT_READ_TOOL_NAMES = frozenset({
     "browse_workspace_catalog",
     "read_note",
     "browse_review_cards",
+    "inspect_question_distillation",
 })
 
 OMNISCIENT_WRITE_DRAFT_INTENTS = frozenset({
@@ -94,6 +95,9 @@ OMNISCIENT_WRITE_DRAFT_INTENTS = frozenset({
     "update_review_card",
     "update_wrong_question",
     "update_task",
+    "update_material_distillation",
+    "report_question_dispute",
+    "update_goal",
 })
 
 _ILLEGAL_FOLDER_CHARS_RE = re.compile(r'[\x00-\x1f<>:"\\|?*]+')
@@ -382,6 +386,8 @@ async def execute_inspect_learner_dna(
         "has_dna": dna_data is not None,
         "version": version,
         "updated_at": (dna_data or {}).get("updated_at"),
+        "edited_by_user_at": (dna_data or {}).get("edited_by_user_at"),
+        "user_edited_fields": list((dna_data or {}).get("user_edited_fields") or []),
         "confirmed_by": (dna_data or {}).get("confirmed_by"),
         "can_revert": bool((dna_data or {}).get("can_revert", False)),
         "source_turn_count": int((dna_data or {}).get("source_turn_count") or 0),
@@ -1039,13 +1045,207 @@ async def execute_browse_review_cards(
     }
 
 
+async def execute_inspect_question_distillation(
+    db: AsyncSession,
+    user_id: int,
+    args: dict[str, Any],
+) -> dict[str, Any]:
+    """Read-only inspection of 3-tier question distillation & cross-material pattern map.
+
+    Hard guardrails:
+    - Strict owner isolation (``user_id``).
+    - NEVER exposes ``usability_level == "reserved"`` questions (zero leak).
+    - Never exposes raw answer keys unless explicitly allowed on non-reserved items.
+    """
+    from app.models.question_distillation import QuestionAnalysis, QuestionSource
+    from app.services.exam_pattern_map_service import build_exam_pattern_map
+
+    uid = int(user_id)
+    mode = str(args.get("mode") or "pattern_map").strip().lower()
+    folder_path = _collapse_text(args.get("folder_path"), 240) or None
+    capability_tag = _collapse_text(args.get("capability_tag"), 120) or None
+    material_id = args.get("material_id")
+    chapter_id = args.get("chapter_id")
+    question_source_id = args.get("question_source_id")
+    limit = max(1, min(int(args.get("limit") or 20), 40))
+
+    if mode == "pattern_map":
+        mat_ids = [int(material_id)] if material_id is not None else None
+        raw_map = await build_exam_pattern_map(
+            db,
+            uid,
+            folder_path=folder_path,
+            material_ids=mat_ids,
+            capability_tag=capability_tag,
+            max_representatives=3,
+        )
+        patterns = list(raw_map.get("patterns") or [])[:limit]
+        compact_patterns = []
+        for pat in patterns:
+            reps = []
+            for rep in (pat.get("representative_sources") or [])[:3]:
+                reps.append({
+                    "question_source_id": rep.get("question_source_id"),
+                    "material_id": rep.get("material_id"),
+                    "material_title": rep.get("material_title"),
+                    "year": rep.get("year"),
+                    "item_no": rep.get("item_no"),
+                    "locator": rep.get("locator"),
+                    "stem_preview": _collapse_text(rep.get("stem_preview"), 180),
+                })
+            compact_patterns.append({
+                "pattern_key": pat.get("pattern_key"),
+                "capability_tag": pat.get("capability_tag"),
+                "typical_condition_flip": pat.get("typical_condition_flip"),
+                "appeared_years": pat.get("appeared_years"),
+                "year_coverage_label": pat.get("year_coverage_label"),
+                "exam_count": pat.get("exam_count"),
+                "textbook_count": pat.get("textbook_count"),
+                "wrong_count": pat.get("wrong_count"),
+                "personal_status": pat.get("personal_status"),
+                "representative_sources": reps,
+            })
+        return {
+            "mode": "pattern_map",
+            "scope_label": raw_map.get("scope_label"),
+            "has_year_dimension": bool(raw_map.get("has_year_dimension")),
+            "collection_mode": raw_map.get("collection_mode"),
+            "total_practice_materials": int(raw_map.get("total_practice_materials") or 0),
+            "comparable_years": raw_map.get("comparable_years") or [],
+            "excluded_years": raw_map.get("excluded_years") or [],
+            "total_patterns": len(raw_map.get("patterns") or []),
+            "patterns": compact_patterns,
+            "reserved_hidden_notice": "48h 独立复测保留题已自动隔离隐藏，不计入图谱或剧透。",
+        }
+
+    if mode == "detail":
+        if question_source_id is None:
+            return {"mode": "detail", "error": "missing_question_source_id"}
+        src = await db.scalar(
+            select(QuestionSource).where(
+                QuestionSource.id == int(question_source_id),
+                QuestionSource.user_id == uid,
+            )
+        )
+        if src is None:
+            return {"mode": "detail", "error": "not_found"}
+        if src.usability_level == "reserved":
+            return {
+                "mode": "detail",
+                "error": "reserved_question_protected",
+                "message": "该题为独立复测保留题，系统硬隔离禁止提前读取或剧透。",
+            }
+        analyses = list((await db.scalars(
+            select(QuestionAnalysis).where(
+                QuestionAnalysis.user_id == uid,
+                QuestionAnalysis.question_source_id == int(src.id),
+                QuestionAnalysis.item_revision == src.item_revision,
+            ).order_by(QuestionAnalysis.updated_at.desc())
+        )).all())
+        tier1 = next((a for a in analyses if a.tier == "tier1_scan"), None)
+        tier2 = next((a for a in analyses if a.tier == "tier2_deep"), None)
+        return {
+            "mode": "detail",
+            "question_source_id": int(src.id),
+            "material_id": int(src.source_id),
+            "chapter_id": int(src.chapter_id) if src.chapter_id is not None else None,
+            "item_no": src.item_no,
+            "locator": src.locator,
+            "page_no": src.page_no,
+            "source_kind": src.source_kind,
+            "usability_level": src.usability_level,
+            "dispute_state": src.dispute_state,
+            "dispute_note": src.dispute_note,
+            "answer_origin": src.answer_origin,
+            "has_official_answer": bool(src.official_answer),
+            "stem": str(src.stem or "")[:2000],
+            "options": src.options_json or [],
+            "tier1": {
+                "status": tier1.status,
+                "capability_tag": tier1.capability_tag,
+                "structural_signature": tier1.structural_signature,
+                "novel_vs_sibling": bool(tier1.novel_vs_sibling),
+                "payload": tier1.payload_json or {},
+            } if tier1 is not None else None,
+            "tier2": {
+                "status": tier2.status,
+                "usability_level": tier2.usability_level,
+                "payload": tier2.payload_json or {},
+            } if tier2 is not None else None,
+        }
+
+    # mode == "sources"
+    stmt = select(QuestionSource).where(
+        QuestionSource.user_id == uid,
+        QuestionSource.is_active.is_(True),
+        QuestionSource.usability_level != "reserved",
+    )
+    if material_id is not None:
+        stmt = stmt.where(QuestionSource.source_id == int(material_id))
+    if chapter_id is not None:
+        stmt = stmt.where(QuestionSource.chapter_id == int(chapter_id))
+    if bool(args.get("only_disputed")):
+        stmt = stmt.where(QuestionSource.dispute_state != "none")
+    stmt = stmt.order_by(QuestionSource.source_id.asc(), QuestionSource.id.asc()).limit(limit)
+    sources = list((await db.scalars(stmt)).all())
+    src_ids = [int(s.id) for s in sources]
+    tier1_map: dict[int, QuestionAnalysis] = {}
+    tier2_map: dict[int, QuestionAnalysis] = {}
+    if src_ids:
+        a_rows = list((await db.scalars(
+            select(QuestionAnalysis).where(
+                QuestionAnalysis.user_id == uid,
+                QuestionAnalysis.question_source_id.in_(src_ids),
+            )
+        )).all())
+        for a in a_rows:
+            sid = int(a.question_source_id)
+            if a.tier == "tier1_scan":
+                tier1_map[sid] = a
+            elif a.tier == "tier2_deep":
+                tier2_map[sid] = a
+
+    items = []
+    for s in sources:
+        sid = int(s.id)
+        t1 = tier1_map.get(sid)
+        t2 = tier2_map.get(sid)
+        items.append({
+            "question_source_id": sid,
+            "material_id": int(s.source_id),
+            "chapter_id": int(s.chapter_id) if s.chapter_id is not None else None,
+            "item_no": s.item_no,
+            "locator": s.locator,
+            "page_no": s.page_no,
+            "source_kind": s.source_kind,
+            "usability_level": s.usability_level,
+            "dispute_state": s.dispute_state,
+            "answer_origin": s.answer_origin,
+            "stem_preview": _collapse_text(s.stem, 180),
+            "tier1_ready": bool(t1 is not None and t1.status == "ready"),
+            "capability_tag": t1.capability_tag if t1 is not None else "",
+            "tier2_ready": bool(t2 is not None and t2.status == "ready"),
+        })
+    return {
+        "mode": "sources",
+        "material_id": int(material_id) if material_id is not None else None,
+        "chapter_id": int(chapter_id) if chapter_id is not None else None,
+        "returned_count": len(items),
+        "tier1_ready_count": sum(1 for i in items if i["tier1_ready"]),
+        "tier2_ready_count": sum(1 for i in items if i["tier2_ready"]),
+        "disputed_count": sum(1 for i in items if i["dispute_state"] != "none"),
+        "items": items,
+        "reserved_hidden_notice": "独立复测保留题已自动过滤隐藏。",
+    }
+
+
 async def execute_omniscient_read_tool(
     db: AsyncSession,
     user_id: int,
     name: str,
     args: dict[str, Any],
 ) -> dict[str, Any]:
-    """Dispatch one of the 6 omniscient read-only tools."""
+    """Dispatch one of the omniscient read-only tools."""
     if name == "inspect_memory_system":
         return await execute_inspect_memory_system(db, user_id, args)
     if name == "inspect_learner_dna":
@@ -1058,6 +1258,8 @@ async def execute_omniscient_read_tool(
         return await execute_read_note(db, user_id, args)
     if name == "browse_review_cards":
         return await execute_browse_review_cards(db, user_id, args)
+    if name == "inspect_question_distillation":
+        return await execute_inspect_question_distillation(db, user_id, args)
     raise ValueError("unsupported_omniscient_read_tool")
 
 
@@ -1358,17 +1560,9 @@ async def execute_update_learner_dna(
         raw_patch = draft.get("patch")
         if not isinstance(raw_patch, dict) or not raw_patch:
             raise HTTPException(status_code=400, detail="DNA 修订内容 patch 不能为空")
-        current = await get_learner_dna(db, uid)
-        effective_patch = dict(raw_patch)
-        # Deep-merge voice_and_boundaries so partial voice edits preserve untouched subkeys
-        if isinstance(raw_patch.get("voice_and_boundaries"), dict) and current:
-            prev_voice = (current.get("dna") or {}).get("voice_and_boundaries") or {}
-            if isinstance(prev_voice, dict):
-                effective_patch["voice_and_boundaries"] = {
-                    **prev_voice,
-                    **raw_patch["voice_and_boundaries"],
-                }
-        updated = await update_learner_dna(db, uid, effective_patch)
+        # Pass only user-touched keys so update_learner_dna records exact locked
+        # leaf fields while deep-merging untouched subkeys internally.
+        updated = await update_learner_dna(db, uid, dict(raw_patch))
         version = int((updated.get("dna") or {}).get("version") or 1)
         return {
             "status": "updated",
@@ -1376,10 +1570,11 @@ async def execute_update_learner_dna(
             "created_type": "learner_dna",
             "mode": "patch",
             "version": version,
+            "user_edited_fields": list(updated.get("user_edited_fields") or []),
             "can_revert": bool(updated.get("can_revert")),
             "route": "/dna",
             "label": "查看学习 DNA",
-            "message": f"已更新学习 DNA 至 v{version}（保留上一版本快照，随时可回退）",
+            "message": f"已更新学习 DNA 至 v{version}（已锁定手改字段防自动覆盖，随时可回退）",
         }
 
     if mode == "refresh":
@@ -1777,13 +1972,322 @@ async def execute_update_task(
     }
 
 
+async def execute_update_material_distillation(
+    db: AsyncSession,
+    user_id: int,
+    draft: dict[str, Any],
+) -> dict[str, Any]:
+    """Execute user-confirmed edit, revert, or single-item redistill of a MaterialDistillation."""
+    from uuid import uuid4
+    from app.services.material_distillation_service import (
+        CHAPTER_DISTILL_AGENT,
+        CHAPTER_DISTILL_SCENARIO,
+        EXTRACTOR_VERSION,
+        content_hash,
+        revert_material_distillation_by_user,
+        update_material_distillation_by_user,
+    )
+
+    uid = int(user_id)
+    mid = int(draft["material_id"])
+    chapter_id = int(draft["chapter_id"]) if draft.get("chapter_id") is not None else None
+    scope = str(draft.get("scope") or "").strip().lower() or None
+    action = str(draft.get("action") or "edit").strip().lower()
+
+    if action == "edit":
+        try:
+            res = await update_material_distillation_by_user(
+                db,
+                uid,
+                material_id=mid,
+                chapter_id=chapter_id,
+                scope=scope,
+                summary_index=draft.get("summary_index"),
+                concept_updates=draft.get("concept_updates"),
+                remove_concept_titles=draft.get("remove_concept_titles"),
+            )
+        except LookupError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        return {
+            **res,
+            "distillation_status": res.get("status"),
+            "status": "updated",
+            "intent": "update_material_distillation",
+            "created_type": "material_distillation",
+            "action": "edit",
+            "route": f"/materials/{mid}",
+            "label": "查看资料蒸馏",
+            "message": "已修订资料知识蒸馏并锁定为人工确认版（不会被后台静默覆盖，随时可回退）",
+        }
+
+    if action == "revert":
+        try:
+            res = await revert_material_distillation_by_user(
+                db,
+                uid,
+                material_id=mid,
+                chapter_id=chapter_id,
+                scope=scope,
+            )
+        except LookupError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        return {
+            **res,
+            "distillation_status": res.get("status"),
+            "status": "reverted",
+            "intent": "update_material_distillation",
+            "created_type": "material_distillation",
+            "action": "revert",
+            "route": f"/materials/{mid}",
+            "label": "查看资料蒸馏",
+            "message": "已将资料知识蒸馏恢复至上一版快照",
+        }
+
+    if action == "redistill":
+        await lock_user_mutation(db, uid)
+        mat = await db.scalar(
+            select(Material).where(Material.id == mid, Material.user_id == uid)
+        )
+        if mat is None:
+            raise HTTPException(status_code=404, detail="资料不存在或无权操作")
+        override_human = bool(draft.get("override_human_confirmed", False))
+        now = utc_now_db()
+
+        if chapter_id is not None:
+            ch = await db.scalar(
+                select(Chapter).where(Chapter.id == chapter_id, Chapter.material_id == mid)
+            )
+            if ch is None:
+                raise HTTPException(status_code=404, detail="章节不存在")
+            scope_key = f"ch:{chapter_id}"
+            human_row = await db.scalar(
+                select(MaterialDistillation.id).where(
+                    MaterialDistillation.user_id == uid,
+                    MaterialDistillation.material_id == mid,
+                    MaterialDistillation.scope_key == scope_key,
+                    MaterialDistillation.status == "human_confirmed",
+                )
+            )
+            if human_row is not None and not override_human:
+                raise HTTPException(
+                    status_code=409,
+                    detail="该章节存在你手动确认过的蒸馏版本；如需覆盖重蒸请显式开启覆盖确认。",
+                )
+            s_hash = content_hash(ch.content or "") if (ch.content or "").strip() else ""
+            run_key = f"chdistill:{uid}:{chapter_id}:manual:{uuid4().hex[:8]}:{EXTRACTOR_VERSION}"
+            db.add(AgentJob(
+                id=uuid4().hex,
+                user_id=uid,
+                agent=CHAPTER_DISTILL_AGENT,
+                task="distill_chapter",
+                scenario=CHAPTER_DISTILL_SCENARIO,
+                status="pending",
+                run_key=run_key,
+                payload={
+                    "material_id": mid,
+                    "chapter_id": chapter_id,
+                    "source_hash": s_hash,
+                    "priority": 0,
+                    "force": True,
+                    "force_worthy": True,
+                },
+                scheduled_for=now,
+                created_at=now,
+            ))
+        else:
+            scope_key = "doc"
+            human_row = await db.scalar(
+                select(MaterialDistillation.id).where(
+                    MaterialDistillation.user_id == uid,
+                    MaterialDistillation.material_id == mid,
+                    MaterialDistillation.scope_key == scope_key,
+                    MaterialDistillation.status == "human_confirmed",
+                )
+            )
+            if human_row is not None and not override_human:
+                raise HTTPException(
+                    status_code=409,
+                    detail="该资料存在你手动确认过的蒸馏版本；如需覆盖重蒸请显式开启覆盖确认。",
+                )
+            s_hash = content_hash(mat.content or "") if (mat.content or "").strip() else ""
+            run_key = f"docdistill:{uid}:{mid}:manual:{uuid4().hex[:8]}:{EXTRACTOR_VERSION}"
+            db.add(AgentJob(
+                id=uuid4().hex,
+                user_id=uid,
+                agent=CHAPTER_DISTILL_AGENT,
+                task="distill_document",
+                scenario=CHAPTER_DISTILL_SCENARIO,
+                status="pending",
+                run_key=run_key,
+                payload={
+                    "material_id": mid,
+                    "source_hash": s_hash,
+                    "priority": 0,
+                    "force": True,
+                    "force_worthy": True,
+                },
+                scheduled_for=now,
+                created_at=now,
+            ))
+        await db.flush()
+        try:
+            from app.services.coach_idle_digest_worker import trigger_idle_digest_wakeup
+
+            trigger_idle_digest_wakeup("coach_redistill_material")
+        except Exception:
+            pass
+        return {
+            "status": "queued",
+            "intent": "update_material_distillation",
+            "created_type": "material_distillation",
+            "action": "redistill",
+            "material_id": mid,
+            "chapter_id": chapter_id,
+            "route": f"/materials/{mid}",
+            "label": "查看资料蒸馏",
+            "message": "已将指定章节/资料加入优先重蒸队列，完成后将自动保留上一版快照",
+        }
+
+    raise HTTPException(status_code=400, detail=f"不支持的蒸馏操作类型: {action}")
+
+
+async def execute_report_question_dispute(
+    db: AsyncSession,
+    user_id: int,
+    draft: dict[str, Any],
+) -> dict[str, Any]:
+    """Execute user-confirmed dispute report or alternative solution recording on a QuestionSource."""
+    from app.services.question_distillation_service import report_question_dispute
+
+    uid = int(user_id)
+    await lock_user_mutation(db, uid)
+    source_id = int(draft["question_source_id"])
+    reason_code = str(draft.get("reason_code") or "other").strip()
+    note = _collapse_text(draft.get("note"), 1000)
+    corrected_answer = _collapse_text(draft.get("corrected_answer"), 1000) or None
+    alternative_solution = _collapse_text(draft.get("alternative_solution"), 2000) or None
+
+    outcome = await report_question_dispute(
+        db,
+        uid,
+        source_id,
+        reason_code=reason_code,
+        note=note,
+        corrected_answer=corrected_answer,
+        alternative_solution=alternative_solution,
+    )
+    if outcome.get("status") == "not_found":
+        raise HTTPException(status_code=404, detail=f"题源 #{source_id} 不存在或无权操作")
+    await db.flush()
+    retracted_id = outcome.get("retracted_wrong_question_id")
+    retracted = 1 if retracted_id is not None else int(outcome.get("retracted_wrong_questions") or 0)
+    return {
+        "status": "updated",
+        "intent": "report_question_dispute",
+        "created_type": "question_dispute",
+        "question_source_id": source_id,
+        "dispute_state": outcome.get("dispute_state"),
+        "retracted_wrong_question_id": retracted_id,
+        "retracted_wrong_questions": retracted,
+        "route": "/wrong-questions",
+        "label": "查看错题本",
+        "message": (
+            f"已标记题源 #{source_id} 纠错记录并隔离问题分析"
+            + (f"，同步撤回 {retracted} 条受污染错题" if retracted > 0 else "")
+        ),
+    }
+
+
+async def execute_update_goal(
+    db: AsyncSession,
+    user_id: int,
+    draft: dict[str, Any],
+) -> dict[str, Any]:
+    """Execute user-confirmed update to a Goal's metadata/schedule without touching completed history."""
+    uid = int(user_id)
+    await lock_user_mutation(db, uid)
+    goal_id = int(draft["goal_id"])
+    goal = await db.scalar(
+        select(Goal).where(Goal.id == goal_id, Goal.user_id == uid)
+    )
+    if goal is None:
+        raise HTTPException(status_code=404, detail=f"学习目标 #{goal_id} 不存在或无权操作")
+
+    if draft.get("title") is not None:
+        title = _collapse_text(draft["title"], 200)
+        if not title:
+            raise HTTPException(status_code=400, detail="目标标题不能为空")
+        goal.title = title
+
+    if draft.get("description") is not None:
+        goal.description = str(draft["description"]).strip()[:2000] or None
+
+    if draft.get("target_level") is not None:
+        goal.target_level = _collapse_text(draft["target_level"], 50) or None
+
+    if draft.get("deadline") is not None:
+        raw_deadline = str(draft["deadline"]).strip()
+        if raw_deadline == "":
+            goal.deadline = None
+        else:
+            try:
+                goal.deadline = date.fromisoformat(raw_deadline[:10])
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail="目标截止日期格式须为 YYYY-MM-DD") from exc
+
+    if draft.get("status") is not None:
+        next_status = str(draft["status"]).strip().lower()
+        if next_status not in ("active", "paused", "completed"):
+            raise HTTPException(status_code=400, detail=f"不支持的目标状态: {next_status}")
+        goal.status = next_status
+
+    if draft.get("plan_study_days_per_week") is not None:
+        days_pw = int(draft["plan_study_days_per_week"])
+        if not (1 <= days_pw <= 7):
+            raise HTTPException(status_code=400, detail="每周学习天数必须在 1 到 7 之间")
+        goal.plan_study_days_per_week = days_pw
+
+    goal.updated_at = utc_now_db()
+    await flush_sync_mutation(db)
+    await db.refresh(goal)
+
+    await record_learning_event(
+        db,
+        uid,
+        "goal.updated",
+        source="coach_draft",
+        payload={
+            "title": goal.title,
+            "status": goal.status,
+            "deadline": goal.deadline.isoformat() if goal.deadline else None,
+            "target_level": goal.target_level,
+        },
+        goal_id=int(goal.id),
+        dedupe_key=f"goal.updated:{goal.id}:v{goal.sync_version}",
+    )
+
+    return {
+        "status": "updated",
+        "intent": "update_goal",
+        "created_type": "goal",
+        "id": int(goal.id),
+        "title": goal.title,
+        "goal_status": goal.status,
+        "deadline": goal.deadline.isoformat() if goal.deadline else None,
+        "target_level": goal.target_level,
+        "route": "/goals",
+        "label": "查看学习目标",
+        "message": f"已更新学习目标：{goal.title}",
+    }
+
+
 async def execute_omniscient_write_draft(
     db: AsyncSession,
     user_id: int,
     intent: str,
     draft: dict[str, Any],
 ) -> dict[str, Any]:
-    """Dispatch one of the 7 governed write-draft executors."""
+    """Dispatch one of the governed write-draft executors."""
     if intent == "manage_memories":
         return await execute_manage_memories(db, user_id, draft)
     if intent == "update_learner_dna":
@@ -1798,4 +2302,10 @@ async def execute_omniscient_write_draft(
         return await execute_update_wrong_question(db, user_id, draft)
     if intent == "update_task":
         return await execute_update_task(db, user_id, draft)
+    if intent == "update_material_distillation":
+        return await execute_update_material_distillation(db, user_id, draft)
+    if intent == "report_question_dispute":
+        return await execute_report_question_dispute(db, user_id, draft)
+    if intent == "update_goal":
+        return await execute_update_goal(db, user_id, draft)
     raise ValueError(f"unsupported_omniscient_write_draft:{intent}")

@@ -449,6 +449,7 @@ def _digest_result(name: str, value: Any) -> str:
         'browse_workspace_catalog': '资料与笔记目录',
         'read_note': '阅读笔记全文',
         'browse_review_cards': '复习卡与易忘卡',
+        'inspect_question_distillation': '考法图谱与三层题源',
         'manage_memories': '长期记忆整理草案',
         'update_learner_dna': '学习 DNA 修订草案',
         'update_note': '笔记修订草案',
@@ -456,6 +457,9 @@ def _digest_result(name: str, value: Any) -> str:
         'update_review_card': '复习卡精修草案',
         'update_wrong_question': '错题复盘草案',
         'update_task': '任务调整草案',
+        'update_material_distillation': '资料蒸馏修订草案',
+        'report_question_dispute': '争议题纠错草案',
+        'update_goal': '学习目标调整草案',
         'load_tools': '按需加载工具',
         'load_skill': '加载教学能力',
     }
@@ -575,9 +579,20 @@ def _digest_result(name: str, value: Any) -> str:
             f'复习卡全量：共 {int(value.get("total_matched") or 0)} 张，'
             f'易忘顽固卡 {int(value.get("leech_count") or 0)} 张'
         )
+    if name == 'inspect_question_distillation':
+        mode = str(value.get('mode') or 'pattern_map')
+        if mode == 'pattern_map':
+            return f'考法图谱：识别 {int(value.get("total_patterns") or 0)} 类高频考法'
+        if mode == 'sources':
+            return (
+                f'三层题源：{int(value.get("returned_count") or 0)} 题'
+                f'（Tier1 {int(value.get("tier1_ready_count") or 0)} / Tier2 {int(value.get("tier2_ready_count") or 0)}）'
+            )
+        return f'题源精析：#{value.get("question_source_id") or ""}'
     if name in (
         'manage_memories', 'update_learner_dna', 'update_note',
         'organize_materials', 'update_review_card', 'update_wrong_question', 'update_task',
+        'update_material_distillation', 'report_question_dispute', 'update_goal',
     ):
         return f'{label}（等待确认）'
     if name == 'fetch_url':

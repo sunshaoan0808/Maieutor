@@ -168,6 +168,9 @@ export interface ChatActionDraft {
     | 'update_review_card'
     | 'update_wrong_question'
     | 'update_task'
+    | 'update_material_distillation'
+    | 'report_question_dispute'
+    | 'update_goal'
   conversation_id: number
   message_id?: number
   tool_call_id: string

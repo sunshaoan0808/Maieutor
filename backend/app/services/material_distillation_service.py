@@ -15,6 +15,7 @@ import asyncio
 import hashlib
 import json
 import logging
+import math
 import re
 import unicodedata
 from datetime import datetime, timedelta
@@ -22,7 +23,7 @@ from typing import Any
 from uuid import uuid4
 
 from pydantic import BaseModel, Field
-from sqlalchemy import func, select
+from sqlalchemy import case, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.ai.base import close_provider_safely
@@ -57,7 +58,7 @@ logger = logging.getLogger(__name__)
 CHAPTER_DISTILL_AGENT = "chapter_distill"
 CHAPTER_DISTILL_SCENARIO = "chapter_distill_v1"
 BOOK_DISTILL_SCENARIO = "book_distill_v1"
-EXTRACTOR_VERSION = "v1"
+EXTRACTOR_VERSION = "v2"
 BOOK_MIN_CHAPTERS = 3
 # Legacy fallback reference only; actual distillation input budgets follow the active
 # model's resolved context/output window and segment losslessly only when truly oversized.
@@ -65,6 +66,36 @@ MAX_CHAPTER_INPUT_CHARS = 12000
 MIN_DISTILLATION_INPUT_TOKENS = 1200
 MAX_DISTILLATION_SEGMENTS = 12
 TRANSIENT_SKIP_REASONS = frozenset({"backoff", "budget_exhausted", "no_provider"})
+ELIGIBLE_LEGACY_UPGRADE_STATUSES = ("auto_verified", "ready", "stale", "needs_review")
+UPGRADE_PROMPT_OVERHEAD_TOKENS = 1200
+UPGRADE_CHAPTER_OUTPUT_TOKENS = 2200
+UPGRADE_SYNTHESIS_OUTPUT_TOKENS = 2600
+UPGRADE_MAP_CHUNK_THRESHOLD_TOKENS = 10000
+
+
+def prefer_current_extractor_version_order():
+    """SQLAlchemy order_by clause preferring the active EXTRACTOR_VERSION over legacy rows."""
+    return case((MaterialDistillation.extractor_version == EXTRACTOR_VERSION, 0), else_=1).asc()
+
+
+def estimate_text_tokens(text: str) -> int:
+    """Lightweight mixed CJK/ASCII token estimator with a non-zero floor for non-empty text."""
+    cleaned = str(text or "").strip()
+    if not cleaned:
+        return 0
+    cjk_chars = 0
+    for ch in cleaned:
+        code = ord(ch)
+        if (
+            0x4E00 <= code <= 0x9FFF
+            or 0x3400 <= code <= 0x4DBF
+            or 0x3000 <= code <= 0x303F
+            or 0xFF00 <= code <= 0xFFEF
+            or 0xF900 <= code <= 0xFAFF
+        ):
+            cjk_chars += 1
+    non_cjk_chars = len(cleaned) - cjk_chars
+    return max(1, int(cjk_chars * 0.72 + non_cjk_chars * 0.30))
 
 _QUESTION_OR_NEGATION_RE = re.compile(
     r"[?？]|不能|无法|未必|不一定|并非|并不是|不能推出|无法断言|无法保证|是否|为什么不|误区|反例|"
@@ -590,7 +621,11 @@ async def get_verified_chapter_distillation(
             MaterialDistillation.scope == "chapter",
             MaterialDistillation.status.in_(("auto_verified", "human_confirmed")),
         )
-        .order_by(MaterialDistillation.updated_at.desc(), MaterialDistillation.id.desc())
+        .order_by(
+            prefer_current_extractor_version_order(),
+            MaterialDistillation.updated_at.desc(),
+            MaterialDistillation.id.desc(),
+        )
         .limit(1)
     )
     row = await db.scalar(stmt)
@@ -628,7 +663,11 @@ async def get_verified_book_distillation(
             MaterialDistillation.scope == "book",
             MaterialDistillation.status.in_(("auto_verified", "human_confirmed")),
         )
-        .order_by(MaterialDistillation.updated_at.desc(), MaterialDistillation.id.desc())
+        .order_by(
+            prefer_current_extractor_version_order(),
+            MaterialDistillation.updated_at.desc(),
+            MaterialDistillation.id.desc(),
+        )
         .limit(1)
     )
     if row is None:
@@ -638,6 +677,7 @@ async def get_verified_book_distillation(
         "id": int(row.id),
         "material_id": int(material_id),
         "source_hash": row.source_hash,
+        "extractor_version": row.extractor_version,
         "status": row.status,
         "summary_index": row.summary_index or payload.get("summary_index") or "",
         "payload": payload,
@@ -940,7 +980,11 @@ async def build_distilled_knowledge_index_hint(db: AsyncSession, user_id: int) -
             MaterialDistillation.user_id == int(user_id),
             MaterialDistillation.status.in_(("auto_verified", "human_confirmed")),
         )
-        .order_by(MaterialDistillation.updated_at.desc(), MaterialDistillation.id.desc())
+        .order_by(
+            prefer_current_extractor_version_order(),
+            MaterialDistillation.updated_at.desc(),
+            MaterialDistillation.id.desc(),
+        )
     )).all())
     if not rows:
         return ""
@@ -1023,7 +1067,11 @@ async def get_distilled_boundaries_for_topic(
             MaterialDistillation.scope.in_(("chapter", "document", "exam")),
             MaterialDistillation.status.in_(("auto_verified", "human_confirmed")),
         )
-        .order_by(MaterialDistillation.updated_at.desc(), MaterialDistillation.id.desc())
+        .order_by(
+            prefer_current_extractor_version_order(),
+            MaterialDistillation.updated_at.desc(),
+            MaterialDistillation.id.desc(),
+        )
     )).all())
     if not rows:
         return ""
@@ -1084,7 +1132,11 @@ async def get_note_diagnosis_distillation_hints(
             MaterialDistillation.material_id == int(material_id),
             MaterialDistillation.status.in_(("auto_verified", "human_confirmed")),
         )
-        .order_by(MaterialDistillation.updated_at.desc(), MaterialDistillation.id.desc())
+        .order_by(
+            prefer_current_extractor_version_order(),
+            MaterialDistillation.updated_at.desc(),
+            MaterialDistillation.id.desc(),
+        )
     )).all())
     if not rows:
         return ""
@@ -1178,7 +1230,11 @@ async def execute_read_distilled_knowledge_tool(
                 MaterialDistillation.user_id == int(user_id),
                 MaterialDistillation.status.in_(("auto_verified", "human_confirmed")),
             )
-            .order_by(MaterialDistillation.updated_at.desc(), MaterialDistillation.id.desc())
+            .order_by(
+                prefer_current_extractor_version_order(),
+                MaterialDistillation.updated_at.desc(),
+                MaterialDistillation.id.desc(),
+            )
         )).all())
 
         mat_ids = sorted({int(r.material_id) for r in all_rows})
@@ -1543,6 +1599,8 @@ async def queue_chapter_distillation(
     delay_seconds: int = 0,
     force_retry: bool = False,
     force_worthy: bool = False,
+    force: bool = False,
+    preserve_human_confirmed: bool = False,
     now: datetime | None = None,
 ) -> bool:
     """Idempotently enqueue a silent distillation job for a chapter.
@@ -1552,33 +1610,47 @@ async def queue_chapter_distillation(
       pending for this chapter, promotes it to the front of the queue right away.
     - ``priority=1`` (background full-book sweep): scheduled after ``delay_seconds``
       so active study chapters always finish first.
+    - Legacy (pre-v2) rows are never silently re-queued in the background when
+      ``force_retry=False`` and ``force=False``; they wait for explicit user upgrade
+      or manual re-distillation.
     """
     current = now or utc_now_db()
     scope_key = f"ch:{int(chapter_id)}"
-    if source_hash_val:
-        existing_distill = await db.scalar(
+    if not force or preserve_human_confirmed:
+        human_locked = await db.scalar(
             select(MaterialDistillation.id).where(
                 MaterialDistillation.user_id == int(user_id),
                 MaterialDistillation.material_id == int(material_id),
                 MaterialDistillation.scope_key == scope_key,
-                MaterialDistillation.source_hash == source_hash_val,
-                MaterialDistillation.extractor_version == EXTRACTOR_VERSION,
-                MaterialDistillation.status.in_(("auto_verified", "human_confirmed")),
+                MaterialDistillation.status == "human_confirmed",
             )
         )
-        if existing_distill is not None:
+        if human_locked is not None:
             return False
-    else:
-        existing_any = await db.scalar(
-            select(MaterialDistillation.id).where(
-                MaterialDistillation.user_id == int(user_id),
-                MaterialDistillation.material_id == int(material_id),
-                MaterialDistillation.scope_key == scope_key,
-                MaterialDistillation.extractor_version == EXTRACTOR_VERSION,
-                MaterialDistillation.status.in_(("auto_verified", "human_confirmed")),
-            )
+
+    if not force_retry and not force:
+        # Silent background queueing preserves legacy v1 and user-disabled rows untouched.
+        existing_stmt = select(MaterialDistillation.id).where(
+            MaterialDistillation.user_id == int(user_id),
+            MaterialDistillation.material_id == int(material_id),
+            MaterialDistillation.scope_key == scope_key,
+            MaterialDistillation.status.in_(("auto_verified", "human_confirmed", "disabled")),
         )
-        if existing_any is not None:
+        if source_hash_val:
+            existing_stmt = existing_stmt.where(MaterialDistillation.source_hash == source_hash_val)
+        if await db.scalar(existing_stmt) is not None:
+            return False
+    elif not force or preserve_human_confirmed:
+        existing_v2_stmt = select(MaterialDistillation.id).where(
+            MaterialDistillation.user_id == int(user_id),
+            MaterialDistillation.material_id == int(material_id),
+            MaterialDistillation.scope_key == scope_key,
+            MaterialDistillation.extractor_version == EXTRACTOR_VERSION,
+            MaterialDistillation.status.in_(("auto_verified", "human_confirmed")),
+        )
+        if source_hash_val:
+            existing_v2_stmt = existing_v2_stmt.where(MaterialDistillation.source_hash == source_hash_val)
+        if await db.scalar(existing_v2_stmt) is not None:
             return False
 
     run_key = (
@@ -1596,18 +1668,36 @@ async def queue_chapter_distillation(
         .limit(1)
     )
     if existing_job is not None:
-        if priority == 0 and existing_job.status == "pending":
-            existing_job.scheduled_for = current
-            existing_job.payload = {
-                **(existing_job.payload or {}),
-                "priority": 0,
-                **({"source_hash": source_hash_val} if source_hash_val else {}),
-            }
-            await db.flush()
-            return True
+        if existing_job.status == "pending":
+            prev_payload = dict(existing_job.payload or {})
+            prev_prio = int(prev_payload.get("priority") if prev_payload.get("priority") is not None else 1)
+            needs_promo = priority == 0 and prev_prio > 0
+            needs_force_upgrade = bool(force) and not bool(prev_payload.get("force"))
+            if needs_promo or needs_force_upgrade:
+                if priority == 0:
+                    existing_job.scheduled_for = current
+                existing_job.payload = {
+                    **prev_payload,
+                    "priority": min(prev_prio, int(priority)),
+                    **({"source_hash": source_hash_val} if source_hash_val else {}),
+                    **({"force": True} if force else {}),
+                    **({"force_worthy": True} if force_worthy else {}),
+                    **({"preserve_human_confirmed": True} if preserve_human_confirmed else {}),
+                }
+                await db.flush()
+                return True
         return False
 
     scheduled_at = current + timedelta(seconds=max(0, int(delay_seconds))) if priority > 0 else current
+    job_payload = {
+        "material_id": int(material_id),
+        "chapter_id": int(chapter_id),
+        "source_hash": source_hash_val,
+        "priority": int(priority),
+        **({"force": True} if force else {}),
+        **({"force_worthy": True} if force_worthy else {}),
+        **({"preserve_human_confirmed": True} if preserve_human_confirmed else {}),
+    }
 
     # Respect uq_agent_jobs_user_run_key: reuse/reset any prior job with the same run_key.
     same_key_job = await db.scalar(
@@ -1617,9 +1707,9 @@ async def queue_chapter_distillation(
         ).limit(1)
     )
     if same_key_job is not None:
-        if same_key_job.status == "completed" and not force_retry:
+        if same_key_job.status == "completed" and not force_retry and not force:
             return False
-        if same_key_job.status != "failed" and not force_retry:
+        if same_key_job.status != "failed" and not force_retry and not force:
             return False
         same_key_job.status = "pending"
         same_key_job.scheduled_for = scheduled_at
@@ -1629,13 +1719,7 @@ async def queue_chapter_distillation(
         same_key_job.lease_expires_at = None
         same_key_job.result = None
         same_key_job.attempt_count = int(same_key_job.attempt_count or 0) + 1
-        same_key_job.payload = {
-            "material_id": int(material_id),
-            "chapter_id": int(chapter_id),
-            "source_hash": source_hash_val,
-            "priority": int(priority),
-            **({"force_worthy": True} if force_worthy else {}),
-        }
+        same_key_job.payload = job_payload
         await db.flush()
         return True
 
@@ -1647,13 +1731,7 @@ async def queue_chapter_distillation(
         scenario=CHAPTER_DISTILL_SCENARIO,
         status="pending",
         run_key=run_key,
-        payload={
-            "material_id": int(material_id),
-            "chapter_id": int(chapter_id),
-            "source_hash": source_hash_val,
-            "priority": int(priority),
-            **({"force_worthy": True} if force_worthy else {}),
-        },
+        payload=job_payload,
         scheduled_for=scheduled_at,
         created_at=current,
     ))
@@ -1671,34 +1749,46 @@ async def queue_document_distillation(
     delay_seconds: int = 30,
     force_retry: bool = False,
     force_worthy: bool = False,
+    force: bool = False,
+    preserve_human_confirmed: bool = False,
     now: datetime | None = None,
 ) -> bool:
     """Idempotently enqueue whole-document distillation for single-file / zero-chapter materials."""
     current = now or utc_now_db()
-    if source_hash_val:
-        existing_distill = await db.scalar(
+    if not force or preserve_human_confirmed:
+        human_locked = await db.scalar(
             select(MaterialDistillation.id).where(
                 MaterialDistillation.user_id == int(user_id),
                 MaterialDistillation.material_id == int(material_id),
                 MaterialDistillation.scope == "document",
-                MaterialDistillation.source_hash == source_hash_val,
-                MaterialDistillation.extractor_version == EXTRACTOR_VERSION,
-                MaterialDistillation.status.in_(("auto_verified", "human_confirmed")),
+                MaterialDistillation.status == "human_confirmed",
             )
         )
-        if existing_distill is not None:
+        if human_locked is not None:
             return False
-    else:
-        existing_any = await db.scalar(
-            select(MaterialDistillation.id).where(
-                MaterialDistillation.user_id == int(user_id),
-                MaterialDistillation.material_id == int(material_id),
-                MaterialDistillation.scope == "document",
-                MaterialDistillation.extractor_version == EXTRACTOR_VERSION,
-                MaterialDistillation.status.in_(("auto_verified", "human_confirmed")),
-            )
+
+    if not force_retry and not force:
+        existing_stmt = select(MaterialDistillation.id).where(
+            MaterialDistillation.user_id == int(user_id),
+            MaterialDistillation.material_id == int(material_id),
+            MaterialDistillation.scope == "document",
+            MaterialDistillation.status.in_(("auto_verified", "human_confirmed", "disabled")),
         )
-        if existing_any is not None:
+        if source_hash_val:
+            existing_stmt = existing_stmt.where(MaterialDistillation.source_hash == source_hash_val)
+        if await db.scalar(existing_stmt) is not None:
+            return False
+    elif not force or preserve_human_confirmed:
+        existing_v2_stmt = select(MaterialDistillation.id).where(
+            MaterialDistillation.user_id == int(user_id),
+            MaterialDistillation.material_id == int(material_id),
+            MaterialDistillation.scope == "document",
+            MaterialDistillation.extractor_version == EXTRACTOR_VERSION,
+            MaterialDistillation.status.in_(("auto_verified", "human_confirmed")),
+        )
+        if source_hash_val:
+            existing_v2_stmt = existing_v2_stmt.where(MaterialDistillation.source_hash == source_hash_val)
+        if await db.scalar(existing_v2_stmt) is not None:
             return False
 
     run_key = (
@@ -1716,21 +1806,42 @@ async def queue_document_distillation(
         .limit(1)
     )
     if existing_job is not None:
-        if priority == 0 and existing_job.status == "pending":
-            existing_job.scheduled_for = current
-            existing_job.payload = {**(existing_job.payload or {}), "priority": 0}
-            await db.flush()
-            return True
+        if existing_job.status == "pending":
+            prev_payload = dict(existing_job.payload or {})
+            prev_prio = int(prev_payload.get("priority") if prev_payload.get("priority") is not None else 1)
+            needs_promo = priority == 0 and prev_prio > 0
+            needs_force_upgrade = bool(force) and not bool(prev_payload.get("force"))
+            if needs_promo or needs_force_upgrade:
+                if priority == 0:
+                    existing_job.scheduled_for = current
+                existing_job.payload = {
+                    **prev_payload,
+                    "priority": min(prev_prio, int(priority)),
+                    **({"source_hash": source_hash_val} if source_hash_val else {}),
+                    **({"force": True} if force else {}),
+                    **({"force_worthy": True} if force_worthy else {}),
+                    **({"preserve_human_confirmed": True} if preserve_human_confirmed else {}),
+                }
+                await db.flush()
+                return True
         return False
 
     scheduled_at = current + timedelta(seconds=max(0, int(delay_seconds))) if priority > 0 else current
+    job_payload = {
+        "material_id": int(material_id),
+        "source_hash": source_hash_val,
+        "priority": int(priority),
+        **({"force": True} if force else {}),
+        **({"force_worthy": True} if force_worthy else {}),
+        **({"preserve_human_confirmed": True} if preserve_human_confirmed else {}),
+    }
     same_key_job = await db.scalar(
         select(AgentJob).where(AgentJob.user_id == int(user_id), AgentJob.run_key == run_key).limit(1)
     )
     if same_key_job is not None:
-        if same_key_job.status == "completed" and not force_retry:
+        if same_key_job.status == "completed" and not force_retry and not force:
             return False
-        if same_key_job.status != "failed" and not force_retry:
+        if same_key_job.status != "failed" and not force_retry and not force:
             return False
         same_key_job.status = "pending"
         same_key_job.scheduled_for = scheduled_at
@@ -1740,12 +1851,7 @@ async def queue_document_distillation(
         same_key_job.lease_expires_at = None
         same_key_job.result = None
         same_key_job.attempt_count = int(same_key_job.attempt_count or 0) + 1
-        same_key_job.payload = {
-            "material_id": int(material_id),
-            "source_hash": source_hash_val,
-            "priority": int(priority),
-            **({"force_worthy": True} if force_worthy else {}),
-        }
+        same_key_job.payload = job_payload
         await db.flush()
         return True
 
@@ -1757,12 +1863,121 @@ async def queue_document_distillation(
         scenario=CHAPTER_DISTILL_SCENARIO,
         status="pending",
         run_key=run_key,
-        payload={
-            "material_id": int(material_id),
-            "source_hash": source_hash_val,
-            "priority": int(priority),
-            **({"force_worthy": True} if force_worthy else {}),
-        },
+        payload=job_payload,
+        scheduled_for=scheduled_at,
+        created_at=current,
+    ))
+    await db.flush()
+    return True
+
+
+async def queue_book_distillation(
+    db: AsyncSession,
+    user_id: int,
+    material_id: int,
+    *,
+    priority: int = 1,
+    delay_seconds: int = 0,
+    force_retry: bool = False,
+    force: bool = False,
+    preserve_human_confirmed: bool = False,
+    now: datetime | None = None,
+) -> bool:
+    """Idempotently enqueue cross-chapter book skeleton distillation."""
+    current = now or utc_now_db()
+    if not force or preserve_human_confirmed:
+        human_locked = await db.scalar(
+            select(MaterialDistillation.id).where(
+                MaterialDistillation.user_id == int(user_id),
+                MaterialDistillation.material_id == int(material_id),
+                MaterialDistillation.scope_key == "book",
+                MaterialDistillation.status == "human_confirmed",
+            )
+        )
+        if human_locked is not None:
+            return False
+
+    if not force_retry and not force:
+        existing_any = await db.scalar(
+            select(MaterialDistillation.id).where(
+                MaterialDistillation.user_id == int(user_id),
+                MaterialDistillation.material_id == int(material_id),
+                MaterialDistillation.scope_key == "book",
+                MaterialDistillation.status.in_(("auto_verified", "human_confirmed", "disabled")),
+            )
+        )
+        if existing_any is not None:
+            return False
+    elif not force or preserve_human_confirmed:
+        existing_v2 = await db.scalar(
+            select(MaterialDistillation.id).where(
+                MaterialDistillation.user_id == int(user_id),
+                MaterialDistillation.material_id == int(material_id),
+                MaterialDistillation.scope_key == "book",
+                MaterialDistillation.extractor_version == EXTRACTOR_VERSION,
+                MaterialDistillation.status.in_(("auto_verified", "human_confirmed")),
+            )
+        )
+        if existing_v2 is not None:
+            return False
+
+    existing_job = await db.scalar(
+        select(AgentJob).where(
+            AgentJob.user_id == int(user_id),
+            AgentJob.agent == CHAPTER_DISTILL_AGENT,
+            AgentJob.task == "distill_book",
+            AgentJob.status.in_(("pending", "running")),
+        ).where(AgentJob.run_key.like(f"bookdistill:{user_id}:{material_id}:%"))
+        .limit(1)
+    )
+    if existing_job is not None:
+        if existing_job.status == "pending" and force and not bool((existing_job.payload or {}).get("force")):
+            existing_job.payload = {
+                **(existing_job.payload or {}),
+                "force": True,
+                **({"preserve_human_confirmed": True} if preserve_human_confirmed else {}),
+            }
+            await db.flush()
+            return True
+        return False
+
+    run_key = f"bookdistill:{user_id}:{material_id}:upgrade:{EXTRACTOR_VERSION}"
+    scheduled_at = current + timedelta(seconds=max(0, int(delay_seconds)))
+    job_payload = {
+        "material_id": int(material_id),
+        "priority": int(priority),
+        **({"force": True} if force else {}),
+        **({"preserve_human_confirmed": True} if preserve_human_confirmed else {}),
+    }
+    same_key_job = await db.scalar(
+        select(AgentJob).where(AgentJob.user_id == int(user_id), AgentJob.run_key == run_key).limit(1)
+    )
+    if same_key_job is not None:
+        if same_key_job.status == "completed" and not force_retry and not force:
+            return False
+        if same_key_job.status != "failed" and not force_retry and not force:
+            return False
+        same_key_job.status = "pending"
+        same_key_job.scheduled_for = scheduled_at
+        same_key_job.started_at = None
+        same_key_job.finished_at = None
+        same_key_job.lease_owner = None
+        same_key_job.lease_expires_at = None
+        same_key_job.result = None
+        same_key_job.attempt_count = int(same_key_job.attempt_count or 0) + 1
+        same_key_job.payload = job_payload
+        await db.flush()
+        return True
+
+    db.add(AgentJob(
+        id=uuid4().hex,
+        user_id=int(user_id),
+        agent=CHAPTER_DISTILL_AGENT,
+        task="distill_book",
+        scenario=BOOK_DISTILL_SCENARIO,
+        status="pending",
+        run_key=run_key,
+        payload=job_payload,
         scheduled_for=scheduled_at,
         created_at=current,
     ))
@@ -1903,7 +2118,11 @@ async def get_material_distillation_progress(
             MaterialDistillation.material_id == int(material_id),
             MaterialDistillation.status != "reverted",
         )
-        .order_by(MaterialDistillation.updated_at.desc(), MaterialDistillation.id.desc())
+        .order_by(
+            prefer_current_extractor_version_order(),
+            MaterialDistillation.updated_at.desc(),
+            MaterialDistillation.id.desc(),
+        )
     )).all())
 
     book_row: MaterialDistillation | None = None
@@ -2082,7 +2301,7 @@ async def get_material_distillation_progress(
         book_synth = "idle"
 
     if doc_role == "exam":
-        if exam_row is not None:
+        if exam_row is not None and exam_row.status != "disabled":
             book_status = "completed"
             book_pct = 100
             book_label = "试卷命题套路蒸馏已完成"
@@ -2291,6 +2510,7 @@ async def run_chapter_distillation(
     provider_override=None,
     force: bool = False,
     force_worthy: bool = False,
+    preserve_human_confirmed: bool = False,
 ) -> dict[str, Any]:
     """Run one zero-lock silent chapter distillation pass and trigger book aggregation when >= 3 chapters."""
     current = now or utc_now_db()
@@ -2350,6 +2570,21 @@ async def run_chapter_distillation(
                 return {"status": "skipped", "reason": f"not_worthy:{ch_worth.code}"}
         s_hash = content_hash(text)
         scope_key = f"ch:{int(chapter_id)}"
+        if not force or preserve_human_confirmed:
+            human_locked = await db.scalar(
+                select(MaterialDistillation.id).where(
+                    MaterialDistillation.user_id == int(user_id),
+                    MaterialDistillation.material_id == int(material_id),
+                    MaterialDistillation.scope_key == scope_key,
+                    MaterialDistillation.status == "human_confirmed",
+                )
+            )
+            if human_locked is not None:
+                return {
+                    "status": "skipped",
+                    "reason": "human_confirmed_protected",
+                    "distillation_id": int(human_locked),
+                }
         already = await db.scalar(
             select(MaterialDistillation.id).where(
                 MaterialDistillation.user_id == int(user_id),
@@ -2451,6 +2686,22 @@ async def run_chapter_distillation(
         if live_ch is None or content_hash(live_ch.content or "") != s_hash:
             return {"status": "skipped", "reason": "source_changed"}
 
+        if not force or preserve_human_confirmed:
+            human_locked_write = await db.scalar(
+                select(MaterialDistillation.id).where(
+                    MaterialDistillation.user_id == int(user_id),
+                    MaterialDistillation.material_id == int(material_id),
+                    MaterialDistillation.scope_key == scope_key,
+                    MaterialDistillation.status == "human_confirmed",
+                )
+            )
+            if human_locked_write is not None:
+                return {
+                    "status": "skipped",
+                    "reason": "human_confirmed_protected",
+                    "distillation_id": int(human_locked_write),
+                }
+
         existing_row = await db.scalar(
             select(MaterialDistillation).where(
                 MaterialDistillation.user_id == int(user_id),
@@ -2460,6 +2711,33 @@ async def run_chapter_distillation(
                 MaterialDistillation.extractor_version == EXTRACTOR_VERSION,
             )
         )
+        upgraded_from_version: str | None = None
+        if existing_row is None:
+            legacy_row = await db.scalar(
+                select(MaterialDistillation)
+                .where(
+                    MaterialDistillation.user_id == int(user_id),
+                    MaterialDistillation.material_id == int(material_id),
+                    MaterialDistillation.scope_key == scope_key,
+                    MaterialDistillation.extractor_version != EXTRACTOR_VERSION,
+                    MaterialDistillation.status != "reverted",
+                )
+                .order_by(
+                    case((MaterialDistillation.source_hash == s_hash, 0), else_=1).asc(),
+                    MaterialDistillation.updated_at.desc(),
+                    MaterialDistillation.id.desc(),
+                )
+                .limit(1)
+            )
+            if legacy_row is not None:
+                upgraded_from_version = str(legacy_row.extractor_version or "v1")
+                existing_row = legacy_row
+        if existing_row is not None and existing_row.status == "human_confirmed" and (not force or preserve_human_confirmed):
+            return {
+                "status": "skipped",
+                "reason": "human_confirmed_protected",
+                "distillation_id": int(existing_row.id),
+            }
         if existing_row is None:
             row = MaterialDistillation(
                 user_id=int(user_id),
@@ -2479,6 +2757,8 @@ async def run_chapter_distillation(
             db.add(row)
         else:
             existing_row.previous_payload_json = existing_row.payload_json
+            existing_row.source_hash = s_hash
+            existing_row.extractor_version = EXTRACTOR_VERSION
             existing_row.status = verified_status
             existing_row.summary_index = payload["summary_index"]
             existing_row.payload_json = payload
@@ -2521,7 +2801,7 @@ async def run_chapter_distillation(
 
         # Check if book-level synthesis should be enqueued (>= BOOK_MIN_CHAPTERS distilled)
         ch_count = int((await db.scalar(
-            select(func.count(MaterialDistillation.id)).where(
+            select(func.count(func.distinct(MaterialDistillation.chapter_id))).where(
                 MaterialDistillation.user_id == int(user_id),
                 MaterialDistillation.material_id == int(material_id),
                 MaterialDistillation.scope == "chapter",
@@ -2555,6 +2835,7 @@ async def run_chapter_distillation(
             "distillation_id": int(row.id),
             "verified_status": verified_status,
             "concepts": len(payload["concepts"]),
+            **({"upgraded_from_version": upgraded_from_version} if upgraded_from_version else {}),
         }
 
 
@@ -2566,6 +2847,7 @@ async def run_book_distillation(
     now: datetime | None = None,
     provider_override=None,
     force: bool = False,
+    preserve_human_confirmed: bool = False,
 ) -> dict[str, Any]:
     """Synthesize cross-chapter book skeleton once >= BOOK_MIN_CHAPTERS are distilled."""
     current = now or utc_now_db()
@@ -2604,7 +2886,12 @@ async def run_book_distillation(
                 MaterialDistillation.scope == "chapter",
                 MaterialDistillation.status.in_(("auto_verified", "human_confirmed")),
             )
-            .order_by(MaterialDistillation.chapter_id.asc(), MaterialDistillation.updated_at.desc())
+            .order_by(
+                MaterialDistillation.chapter_id.asc(),
+                prefer_current_extractor_version_order(),
+                MaterialDistillation.updated_at.desc(),
+                MaterialDistillation.id.desc(),
+            )
         )).all())
         # Keep latest per chapter
         dedup_chapters: dict[int, MaterialDistillation] = {}
@@ -2616,6 +2903,21 @@ async def run_book_distillation(
         combined_hash = content_hash("|".join(
             f"{cid}:{r.source_hash}" for cid, r in sorted(dedup_chapters.items())
         ))
+        if not force or preserve_human_confirmed:
+            human_locked_book = await db.scalar(
+                select(MaterialDistillation.id).where(
+                    MaterialDistillation.user_id == int(user_id),
+                    MaterialDistillation.material_id == int(material_id),
+                    MaterialDistillation.scope_key == "book",
+                    MaterialDistillation.status == "human_confirmed",
+                )
+            )
+            if human_locked_book is not None:
+                return {
+                    "status": "skipped",
+                    "reason": "human_confirmed_protected",
+                    "distillation_id": int(human_locked_book),
+                }
         already = await db.scalar(
             select(MaterialDistillation.id).where(
                 MaterialDistillation.user_id == int(user_id),
@@ -2687,24 +2989,90 @@ async def run_book_distillation(
 
     async with sessions.begin() as db:
         await lock_user_mutation(db, user_id)
-        row = MaterialDistillation(
-            user_id=int(user_id),
-            material_id=int(material_id),
-            chapter_id=None,
-            scope="book",
-            scope_key="book",
-            source_hash=combined_hash,
-            extractor_version=EXTRACTOR_VERSION,
-            status="auto_verified",
-            summary_index=payload.get("summary_index") or "",
-            payload_json=payload,
-            model_name=model_name,
-            created_at=current,
-            updated_at=current,
+        if not force or preserve_human_confirmed:
+            human_locked_write = await db.scalar(
+                select(MaterialDistillation.id).where(
+                    MaterialDistillation.user_id == int(user_id),
+                    MaterialDistillation.material_id == int(material_id),
+                    MaterialDistillation.scope_key == "book",
+                    MaterialDistillation.status == "human_confirmed",
+                )
+            )
+            if human_locked_write is not None:
+                return {
+                    "status": "skipped",
+                    "reason": "human_confirmed_protected",
+                    "distillation_id": int(human_locked_write),
+                }
+        existing_row = await db.scalar(
+            select(MaterialDistillation).where(
+                MaterialDistillation.user_id == int(user_id),
+                MaterialDistillation.material_id == int(material_id),
+                MaterialDistillation.scope_key == "book",
+                MaterialDistillation.source_hash == combined_hash,
+                MaterialDistillation.extractor_version == EXTRACTOR_VERSION,
+            )
         )
-        db.add(row)
+        upgraded_from_version: str | None = None
+        if existing_row is None:
+            legacy_row = await db.scalar(
+                select(MaterialDistillation)
+                .where(
+                    MaterialDistillation.user_id == int(user_id),
+                    MaterialDistillation.material_id == int(material_id),
+                    MaterialDistillation.scope_key == "book",
+                    MaterialDistillation.extractor_version != EXTRACTOR_VERSION,
+                    MaterialDistillation.status != "reverted",
+                )
+                .order_by(
+                    case((MaterialDistillation.source_hash == combined_hash, 0), else_=1).asc(),
+                    MaterialDistillation.updated_at.desc(),
+                    MaterialDistillation.id.desc(),
+                )
+                .limit(1)
+            )
+            if legacy_row is not None:
+                upgraded_from_version = str(legacy_row.extractor_version or "v1")
+                existing_row = legacy_row
+        if existing_row is not None and existing_row.status == "human_confirmed" and (not force or preserve_human_confirmed):
+            return {
+                "status": "skipped",
+                "reason": "human_confirmed_protected",
+                "distillation_id": int(existing_row.id),
+            }
+        if existing_row is not None:
+            existing_row.previous_payload_json = existing_row.payload_json
+            existing_row.source_hash = combined_hash
+            existing_row.extractor_version = EXTRACTOR_VERSION
+            existing_row.status = "auto_verified"
+            existing_row.summary_index = payload.get("summary_index") or ""
+            existing_row.payload_json = payload
+            existing_row.model_name = model_name
+            existing_row.updated_at = current
+            row = existing_row
+        else:
+            row = MaterialDistillation(
+                user_id=int(user_id),
+                material_id=int(material_id),
+                chapter_id=None,
+                scope="book",
+                scope_key="book",
+                source_hash=combined_hash,
+                extractor_version=EXTRACTOR_VERSION,
+                status="auto_verified",
+                summary_index=payload.get("summary_index") or "",
+                payload_json=payload,
+                model_name=model_name,
+                created_at=current,
+                updated_at=current,
+            )
+            db.add(row)
         await db.flush()
-        return {"status": "completed", "distillation_id": int(row.id)}
+        return {
+            "status": "completed",
+            "distillation_id": int(row.id),
+            **({"upgraded_from_version": upgraded_from_version} if upgraded_from_version else {}),
+        }
 
 
 async def run_document_distillation(
@@ -2716,6 +3084,7 @@ async def run_document_distillation(
     provider_override=None,
     force: bool = False,
     force_worthy: bool = False,
+    preserve_human_confirmed: bool = False,
 ) -> dict[str, Any]:
     """Zero-lock silent distillation for single-file / zero-chapter materials."""
     current = now or utc_now_db()
@@ -2757,6 +3126,21 @@ async def run_document_distillation(
             if not doc_worth.worthy:
                 return {"status": "skipped", "reason": f"not_worthy:{doc_worth.code}"}
         s_hash = content_hash(text)
+        if not force or preserve_human_confirmed:
+            human_locked_doc = await db.scalar(
+                select(MaterialDistillation.id).where(
+                    MaterialDistillation.user_id == int(user_id),
+                    MaterialDistillation.material_id == int(material_id),
+                    MaterialDistillation.scope_key == "doc",
+                    MaterialDistillation.status == "human_confirmed",
+                )
+            )
+            if human_locked_doc is not None:
+                return {
+                    "status": "skipped",
+                    "reason": "human_confirmed_protected",
+                    "distillation_id": int(human_locked_doc),
+                }
         existing = await db.scalar(
             select(MaterialDistillation.id).where(
                 MaterialDistillation.user_id == int(user_id),
@@ -2830,6 +3214,21 @@ async def run_document_distillation(
         )
         if live_mat is None or content_hash(live_mat.content or "") != s_hash:
             return {"status": "skipped", "reason": "source_changed"}
+        if not force or preserve_human_confirmed:
+            human_locked_write = await db.scalar(
+                select(MaterialDistillation.id).where(
+                    MaterialDistillation.user_id == int(user_id),
+                    MaterialDistillation.material_id == int(material_id),
+                    MaterialDistillation.scope_key == "doc",
+                    MaterialDistillation.status == "human_confirmed",
+                )
+            )
+            if human_locked_write is not None:
+                return {
+                    "status": "skipped",
+                    "reason": "human_confirmed_protected",
+                    "distillation_id": int(human_locked_write),
+                }
         existing_row = await db.scalar(
             select(MaterialDistillation).where(
                 MaterialDistillation.user_id == int(user_id),
@@ -2839,7 +3238,37 @@ async def run_document_distillation(
                 MaterialDistillation.extractor_version == EXTRACTOR_VERSION,
             )
         )
+        upgraded_from_version: str | None = None
+        if existing_row is None:
+            legacy_row = await db.scalar(
+                select(MaterialDistillation)
+                .where(
+                    MaterialDistillation.user_id == int(user_id),
+                    MaterialDistillation.material_id == int(material_id),
+                    MaterialDistillation.scope_key == "doc",
+                    MaterialDistillation.extractor_version != EXTRACTOR_VERSION,
+                    MaterialDistillation.status != "reverted",
+                )
+                .order_by(
+                    case((MaterialDistillation.source_hash == s_hash, 0), else_=1).asc(),
+                    MaterialDistillation.updated_at.desc(),
+                    MaterialDistillation.id.desc(),
+                )
+                .limit(1)
+            )
+            if legacy_row is not None:
+                upgraded_from_version = str(legacy_row.extractor_version or "v1")
+                existing_row = legacy_row
+        if existing_row is not None and existing_row.status == "human_confirmed" and (not force or preserve_human_confirmed):
+            return {
+                "status": "skipped",
+                "reason": "human_confirmed_protected",
+                "distillation_id": int(existing_row.id),
+            }
         if existing_row is not None:
+            existing_row.previous_payload_json = existing_row.payload_json
+            existing_row.source_hash = s_hash
+            existing_row.extractor_version = EXTRACTOR_VERSION
             existing_row.status = verified_status
             existing_row.summary_index = payload["summary_index"]
             existing_row.payload_json = payload
@@ -2875,6 +3304,7 @@ async def run_document_distillation(
             "distillation_id": int(row.id),
             "verified_status": verified_status,
             "concepts": len(payload["concepts"]),
+            **({"upgraded_from_version": upgraded_from_version} if upgraded_from_version else {}),
         }
 
 
@@ -3098,10 +3528,21 @@ async def run_due_chapter_distillations(
     attempted_job_ids: set[str] = set()
 
     async def _execute_claimed(job_id: str, uid: int, task: str, payload: dict[str, Any]) -> tuple[int, str, str, bool]:
+        force_kw: dict[str, Any] = {}
+        if payload.get("force"):
+            force_kw["force"] = True
+        if payload.get("preserve_human_confirmed"):
+            force_kw["preserve_human_confirmed"] = True
         if task == "distill_book":
-            outcome = await run_book_distillation(sessions, uid, int(payload.get("material_id") or 0), now=now)
+            outcome = await run_book_distillation(
+                sessions,
+                uid,
+                int(payload.get("material_id") or 0),
+                now=now,
+                **force_kw,
+            )
         elif task == "distill_document":
-            doc_kw = {"force_worthy": True} if payload.get("force_worthy") else {}
+            doc_kw = {**force_kw, **({"force_worthy": True} if payload.get("force_worthy") else {})}
             outcome = await run_document_distillation(
                 sessions,
                 uid,
@@ -3111,9 +3552,15 @@ async def run_due_chapter_distillations(
             )
         elif task == "distill_folder":
             from app.services.folder_distillation_service import run_folder_distillation
-            outcome = await run_folder_distillation(sessions, uid, str(payload.get("folder_path") or ""), now=now)
+            outcome = await run_folder_distillation(
+                sessions,
+                uid,
+                str(payload.get("folder_path") or ""),
+                now=now,
+                **force_kw,
+            )
         else:
-            ch_kw = {"force_worthy": True} if payload.get("force_worthy") else {}
+            ch_kw = {**force_kw, **({"force_worthy": True} if payload.get("force_worthy") else {})}
             outcome = await run_chapter_distillation(
                 sessions,
                 uid,
@@ -3139,7 +3586,14 @@ async def run_due_chapter_distillations(
                     if created_did:
                         drow = await db.get(MaterialDistillation, int(created_did))
                         if drow is not None and int(drow.user_id) == uid:
-                            await db.delete(drow)
+                            prior_ver = outcome.get("upgraded_from_version")
+                            if prior_ver and isinstance(drow.previous_payload_json, dict):
+                                drow.payload_json = drow.previous_payload_json
+                                drow.summary_index = str(drow.previous_payload_json.get("summary_index") or "")
+                                drow.extractor_version = str(prior_ver)
+                                drow.previous_payload_json = None
+                            else:
+                                await db.delete(drow)
                 else:
                     locked.lease_owner = None
                     locked.lease_expires_at = None
@@ -3226,3 +3680,726 @@ async def run_due_chapter_distillations(
             effective_processed += 1
 
     return effective_processed
+
+
+async def update_material_distillation_by_user(
+    db: AsyncSession,
+    user_id: int,
+    *,
+    material_id: int,
+    chapter_id: int | None = None,
+    scope: str | None = None,
+    summary_index: str | None = None,
+    concept_updates: list[dict[str, Any]] | None = None,
+    remove_concept_titles: list[str] | None = None,
+    now: datetime | None = None,
+) -> dict[str, Any]:
+    """Apply a user-confirmed edit to a MaterialDistillation row and lock it as ``human_confirmed``.
+
+    Preserves ``previous_payload_json`` for lossless one-click revert and protects
+    the edited distillation from being silently overwritten by background jobs.
+    """
+    from copy import deepcopy
+
+    uid = int(user_id)
+    mid = int(material_id)
+    current = now or utc_now_db()
+    await lock_user_mutation(db, uid)
+
+    mat = await db.scalar(
+        select(Material).where(Material.id == mid, Material.user_id == uid)
+    )
+    if mat is None:
+        raise LookupError("资料不存在或无权操作")
+
+    if chapter_id is not None:
+        target_scope = "chapter"
+        target_scope_key = f"ch:{int(chapter_id)}"
+    elif scope in ("book", "document", "exam"):
+        target_scope = str(scope)
+        target_scope_key = "doc" if target_scope == "document" else target_scope
+    else:
+        target_scope = None
+        target_scope_key = None
+
+    stmt = select(MaterialDistillation).where(
+        MaterialDistillation.user_id == uid,
+        MaterialDistillation.material_id == mid,
+        MaterialDistillation.status != "disabled",
+    )
+    if target_scope_key is not None:
+        stmt = stmt.where(MaterialDistillation.scope_key == target_scope_key)
+    row = await db.scalar(
+        stmt.order_by(
+            prefer_current_extractor_version_order(),
+            MaterialDistillation.updated_at.desc(),
+            MaterialDistillation.id.desc(),
+        ).limit(1)
+    )
+    if row is None:
+        raise LookupError("该资料/章节尚无已生成的蒸馏记录，请先触发蒸馏")
+
+    prev_payload = deepcopy(row.payload_json) if isinstance(row.payload_json, dict) else {}
+    next_payload = deepcopy(prev_payload)
+
+    if summary_index is not None:
+        cleaned_summary = _clip_str(summary_index, 1200)
+        next_payload["summary_index"] = cleaned_summary
+        row.summary_index = cleaned_summary
+
+    removed_titles = {
+        str(t or "").strip().lower()
+        for t in (remove_concept_titles or [])
+        if str(t or "").strip()
+    }
+    if removed_titles or concept_updates:
+        concepts = list(next_payload.get("concepts") or [])
+        if removed_titles:
+            concepts = [
+                c for c in concepts
+                if not (isinstance(c, dict) and str(c.get("title") or "").strip().lower() in removed_titles)
+            ]
+        by_title_idx: dict[str, int] = {
+            str(c.get("title") or "").strip().lower(): idx
+            for idx, c in enumerate(concepts)
+            if isinstance(c, dict) and str(c.get("title") or "").strip()
+        }
+        for upd in (concept_updates or []):
+            if not isinstance(upd, dict):
+                continue
+            raw_title = _clip_str(upd.get("title"), 240)
+            if not raw_title:
+                continue
+            key = raw_title.lower()
+            base = dict(concepts[by_title_idx[key]]) if key in by_title_idx else {"title": raw_title}
+            base["title"] = raw_title
+            for str_field, max_len in (
+                ("problem_motivation", 500),
+                ("core_intuition", 400),
+                ("supports", 600),
+                ("quote", 500),
+                ("probe", 500),
+                ("rubric", 600),
+            ):
+                if upd.get(str_field) is not None:
+                    base[str_field] = _clip_str(upd.get(str_field), max_len)
+            for list_field, max_len in (("requires", 240), ("does_not_establish", 280)):
+                if upd.get(list_field) is not None:
+                    base[list_field] = _clip_str_list(upd.get(list_field), item_max_len=max_len)
+            if upd.get("counterexample") is not None:
+                ce_val = upd.get("counterexample")
+                if isinstance(ce_val, dict):
+                    ce_text = _clip_str(ce_val.get("text"), 600)
+                    base["counterexample"] = {"text": ce_text, "origin": "user_edited"} if ce_text else None
+                else:
+                    ce_text = _clip_str(ce_val, 600)
+                    base["counterexample"] = {"text": ce_text, "origin": "user_edited"} if ce_text else None
+            if key in by_title_idx:
+                concepts[by_title_idx[key]] = base
+            else:
+                by_title_idx[key] = len(concepts)
+                concepts.append(base)
+        next_payload["concepts"] = concepts
+
+    row.previous_payload_json = prev_payload
+    row.payload_json = next_payload
+    row.status = "human_confirmed"
+    row.updated_at = current
+    await db.flush()
+    return {
+        "distillation_id": int(row.id),
+        "material_id": int(row.material_id),
+        "chapter_id": int(row.chapter_id) if row.chapter_id is not None else None,
+        "scope": row.scope,
+        "scope_key": row.scope_key,
+        "status": row.status,
+        "summary_index": row.summary_index,
+        "concept_count": len(next_payload.get("concepts") or []),
+        "can_revert": isinstance(row.previous_payload_json, dict),
+        "updated_at": to_utc_iso(current),
+    }
+
+
+async def revert_material_distillation_by_user(
+    db: AsyncSession,
+    user_id: int,
+    *,
+    material_id: int,
+    chapter_id: int | None = None,
+    scope: str | None = None,
+    now: datetime | None = None,
+) -> dict[str, Any]:
+    """Losslessly restore ``previous_payload_json`` for a MaterialDistillation row."""
+    from copy import deepcopy
+
+    uid = int(user_id)
+    mid = int(material_id)
+    current = now or utc_now_db()
+    await lock_user_mutation(db, uid)
+
+    stmt = select(MaterialDistillation).where(
+        MaterialDistillation.user_id == uid,
+        MaterialDistillation.material_id == mid,
+        MaterialDistillation.status != "disabled",
+    )
+    if chapter_id is not None:
+        stmt = stmt.where(MaterialDistillation.scope_key == f"ch:{int(chapter_id)}")
+    elif scope in ("book", "document", "exam"):
+        stmt = stmt.where(MaterialDistillation.scope_key == ("doc" if scope == "document" else scope))
+    row = await db.scalar(
+        stmt.order_by(
+            prefer_current_extractor_version_order(),
+            MaterialDistillation.updated_at.desc(),
+            MaterialDistillation.id.desc(),
+        ).limit(1)
+    )
+    if row is None or not isinstance(row.previous_payload_json, dict):
+        raise LookupError("当前没有可回退的上一版蒸馏快照")
+
+    curr_payload = deepcopy(row.payload_json) if isinstance(row.payload_json, dict) else {}
+    restored_payload = deepcopy(row.previous_payload_json)
+    row.payload_json = restored_payload
+    row.previous_payload_json = curr_payload
+    row.summary_index = str(restored_payload.get("summary_index") or row.summary_index or "")
+    row.status = "human_confirmed"
+    row.updated_at = current
+    await db.flush()
+    return {
+        "distillation_id": int(row.id),
+        "material_id": int(row.material_id),
+        "chapter_id": int(row.chapter_id) if row.chapter_id is not None else None,
+        "scope": row.scope,
+        "scope_key": row.scope_key,
+        "status": row.status,
+        "summary_index": row.summary_index,
+        "can_revert": True,
+        "updated_at": to_utc_iso(current),
+    }
+
+
+def _estimate_llm_call_tokens(
+    source_tokens: int,
+    *,
+    base_output_tokens: int,
+    chunk_threshold_tokens: int = UPGRADE_MAP_CHUNK_THRESHOLD_TOKENS,
+) -> tuple[int, int]:
+    """Estimate (input_tokens, output_tokens) for a single distillation unit.
+
+    Accounts for ~1,200 tokens of prompt overhead per LLM call, and expands into
+    chunk Map calls + a Reduce merge call when source text exceeds the chunk threshold.
+    """
+    src = max(0, int(source_tokens))
+    threshold = max(1, int(chunk_threshold_tokens))
+    if src <= threshold:
+        return src + UPGRADE_PROMPT_OVERHEAD_TOKENS, int(base_output_tokens)
+    chunk_calls = min(MAX_DISTILLATION_SEGMENTS, max(2, math.ceil(src / threshold)))
+    map_input = src + chunk_calls * UPGRADE_PROMPT_OVERHEAD_TOKENS
+    map_output = chunk_calls * int(base_output_tokens)
+    reduce_input = min(src, chunk_calls * 1000) + UPGRADE_PROMPT_OVERHEAD_TOKENS
+    reduce_output = int(base_output_tokens)
+    return map_input + reduce_input, map_output + reduce_output
+
+
+def _extract_row_folder_path(
+    row: MaterialDistillation,
+    mat_map: dict[int, Material],
+) -> str:
+    """Resolve normalized folder_path for a scope='folder' MaterialDistillation row."""
+    from app.services.folder_mindmap_service import parse_material_folder_parts
+    from app.services.project_folder_service import normalize_folder_path
+
+    payload = row.payload_json if isinstance(row.payload_json, dict) else {}
+    raw_fp = str(payload.get("folder_path") or "").strip()
+    norm = normalize_folder_path(raw_fp) if raw_fp else ""
+    if norm:
+        return norm
+    mat = mat_map.get(int(row.material_id))
+    if mat is not None:
+        derived, _, _ = parse_material_folder_parts(mat.title or "")
+        return normalize_folder_path(derived)
+    return ""
+
+
+def _legacy_item_identity_key(
+    row: MaterialDistillation,
+    mat_map: dict[int, Material],
+) -> tuple[str, int, int, str]:
+    """Logical identity key ``(scope, material_id, chapter_id, folder_path)`` for upgrade dedup."""
+    scope = str(row.scope or "")
+    if scope == "folder":
+        fp = _extract_row_folder_path(row, mat_map)
+        return ("folder", 0, 0, fp or str(row.scope_key or ""))
+    if scope == "chapter":
+        return ("chapter", int(row.material_id), int(row.chapter_id or 0), "")
+    return (scope, int(row.material_id), 0, "")
+
+
+def _estimate_summary_payload_tokens(row: MaterialDistillation) -> int:
+    """Estimate compact summary/concept tokens contributed by a child distillation row."""
+    payload = row.payload_json if isinstance(row.payload_json, dict) else {}
+    parts: list[str] = []
+    if row.summary_index:
+        parts.append(str(row.summary_index))
+    for c in payload.get("concepts") or []:
+        if isinstance(c, dict):
+            parts.append(str(c.get("title") or ""))
+            parts.append(str(c.get("supports") or ""))
+            for item in c.get("does_not_establish") or []:
+                parts.append(str(item or ""))
+    for mm in payload.get("mental_models") or []:
+        if isinstance(mm, dict):
+            parts.append(str(mm.get("name") or ""))
+            parts.append(str(mm.get("mechanism") or ""))
+    joined = " ".join(p for p in parts if p).strip()
+    if joined:
+        return estimate_text_tokens(joined)
+    return estimate_text_tokens(json.dumps(payload, ensure_ascii=False)) if payload else 0
+
+
+async def _collect_legacy_upgrade_plan(
+    db: AsyncSession,
+    user_id: int,
+    *,
+    material_id: int | None = None,
+) -> dict[str, Any]:
+    """Collect deduplicated legacy (pre-v2) items, protected counts, and transparent token estimates."""
+    from app.services.folder_mindmap_service import parse_material_folder_parts
+    from app.services.project_folder_service import normalize_folder_path
+
+    uid = int(user_id)
+    target_mid = int(material_id) if material_id is not None else None
+
+    stmt = (
+        select(MaterialDistillation)
+        .where(MaterialDistillation.user_id == uid)
+        .order_by(
+            prefer_current_extractor_version_order(),
+            MaterialDistillation.updated_at.desc(),
+            MaterialDistillation.id.desc(),
+        )
+    )
+    if target_mid is not None:
+        stmt = stmt.where(
+            MaterialDistillation.material_id == target_mid,
+            MaterialDistillation.scope != "folder",
+        )
+    all_rows = list((await db.scalars(stmt)).all())
+
+    if target_mid is not None:
+        mats = list((await db.scalars(
+            select(Material).where(Material.user_id == uid, Material.id == target_mid)
+        )).all())
+    else:
+        mats = list((await db.scalars(
+            select(Material).where(Material.user_id == uid)
+        )).all())
+    mat_map: dict[int, Material] = {int(m.id): m for m in mats}
+
+    chapter_ids = sorted({int(r.chapter_id) for r in all_rows if r.scope == "chapter" and r.chapter_id is not None})
+    chapters = list((await db.scalars(
+        select(Chapter).where(Chapter.id.in_(chapter_ids))
+    )).all()) if chapter_ids else []
+    chapter_map: dict[int, Chapter] = {int(c.id): c for c in chapters}
+
+    v2_keys: set[tuple[str, int, int, str]] = set()
+    human_confirmed_keys: set[tuple[str, int, int, str]] = set()
+    latest_non_reverted_status: dict[tuple[str, int, int, str], str] = {}
+    for row in all_rows:
+        key = _legacy_item_identity_key(row, mat_map)
+        if row.status != "reverted" and key not in latest_non_reverted_status:
+            latest_non_reverted_status[key] = str(row.status or "")
+        if row.extractor_version == EXTRACTOR_VERSION and row.status != "reverted":
+            v2_keys.add(key)
+        if row.status == "human_confirmed":
+            human_confirmed_keys.add(key)
+
+    protected_human_confirmed_keys: set[tuple[str, int, int, str]] = set()
+    eligible_entries: list[dict[str, Any]] = []
+    seen_eligible_keys: set[tuple[str, int, int, str]] = set()
+
+    # Track latest active rows per material/chapter for book & folder synthesis size estimates
+    active_chapter_rows_by_mat: dict[int, dict[int, MaterialDistillation]] = {}
+    active_best_by_mat: dict[int, MaterialDistillation] = {}
+    for row in all_rows:
+        if row.status not in ELIGIBLE_LEGACY_UPGRADE_STATUSES and row.status != "human_confirmed":
+            continue
+        mid = int(row.material_id)
+        if row.scope == "chapter" and row.chapter_id is not None:
+            active_chapter_rows_by_mat.setdefault(mid, {}).setdefault(int(row.chapter_id), row)
+        if row.scope in ("book", "document", "chapter"):
+            prev = active_best_by_mat.get(mid)
+            if prev is None or (prev.scope == "chapter" and row.scope in ("book", "document")):
+                active_best_by_mat[mid] = row
+
+    folder_member_ids_cache: dict[str, list[int]] = {}
+
+    def _folder_member_ids(folder_path: str, payload: dict[str, Any]) -> list[int]:
+        if folder_path in folder_member_ids_cache:
+            return folder_member_ids_cache[folder_path]
+        ids: set[int] = set()
+        for raw_id in payload.get("source_material_ids") or []:
+            try:
+                ids.add(int(raw_id))
+            except (TypeError, ValueError):
+                continue
+        if folder_path:
+            prefix = folder_path + " / "
+            for mid, mat in mat_map.items():
+                derived, _, _ = parse_material_folder_parts(mat.title or "")
+                norm_m = normalize_folder_path(derived)
+                if norm_m == folder_path or norm_m.startswith(prefix):
+                    ids.add(mid)
+        ordered = sorted(ids)
+        folder_member_ids_cache[folder_path] = ordered
+        return ordered
+
+    for row in all_rows:
+        if row.extractor_version == EXTRACTOR_VERSION:
+            continue
+        key = _legacy_item_identity_key(row, mat_map)
+        if key in v2_keys:
+            continue
+        if row.status == "human_confirmed":
+            protected_human_confirmed_keys.add(key)
+            continue
+        if key in human_confirmed_keys:
+            continue
+        if latest_non_reverted_status.get(key) == "disabled":
+            continue
+        if row.status not in ELIGIBLE_LEGACY_UPGRADE_STATUSES:
+            continue
+        if key in seen_eligible_keys:
+            continue
+
+        scope = str(row.scope or "")
+        mid = int(row.material_id)
+        folder_path = ""
+
+        if scope == "folder":
+            folder_path = _extract_row_folder_path(row, mat_map)
+            if not folder_path:
+                continue
+            member_ids = _folder_member_ids(folder_path, row.payload_json if isinstance(row.payload_json, dict) else {})
+            src_tokens = sum(
+                _estimate_summary_payload_tokens(active_best_by_mat[m_id])
+                for m_id in member_ids
+                if m_id in active_best_by_mat
+            )
+            if src_tokens <= 0:
+                src_tokens = max(800, _estimate_summary_payload_tokens(row))
+            est_in, est_out = _estimate_llm_call_tokens(
+                src_tokens,
+                base_output_tokens=UPGRADE_SYNTHESIS_OUTPUT_TOKENS,
+            )
+        elif scope == "chapter":
+            if mid not in mat_map or row.chapter_id is None:
+                continue
+            cid = int(row.chapter_id)
+            ch = chapter_map.get(cid)
+            if ch is None:
+                continue
+            ch_text = str(ch.content or "").strip()
+            if ch_text:
+                src_tokens = estimate_text_tokens(ch_text)
+            elif ch.page_start is not None and ch.page_end is not None:
+                src_tokens = max(1, int(ch.page_end) - int(ch.page_start) + 1) * 500
+            else:
+                src_tokens = max(600, _estimate_summary_payload_tokens(row))
+            est_in, est_out = _estimate_llm_call_tokens(
+                src_tokens,
+                base_output_tokens=UPGRADE_CHAPTER_OUTPUT_TOKENS,
+            )
+        elif scope in ("document", "exam"):
+            mat = mat_map.get(mid)
+            if mat is None:
+                continue
+            mat_text = str(mat.content or "").strip()
+            if mat_text:
+                src_tokens = estimate_text_tokens(mat_text)
+            else:
+                src_tokens = max(600, _estimate_summary_payload_tokens(row))
+            est_in, est_out = _estimate_llm_call_tokens(
+                src_tokens,
+                base_output_tokens=UPGRADE_CHAPTER_OUTPUT_TOKENS,
+            )
+        elif scope == "book":
+            if mid not in mat_map:
+                continue
+            ch_dict = active_chapter_rows_by_mat.get(mid) or {}
+            src_tokens = sum(_estimate_summary_payload_tokens(ch_r) for ch_r in ch_dict.values())
+            if src_tokens <= 0:
+                src_tokens = max(800, _estimate_summary_payload_tokens(row))
+            est_in, est_out = _estimate_llm_call_tokens(
+                src_tokens,
+                base_output_tokens=UPGRADE_SYNTHESIS_OUTPUT_TOKENS,
+            )
+        else:
+            continue
+
+        seen_eligible_keys.add(key)
+        eligible_entries.append({
+            "key": key,
+            "row": row,
+            "scope": scope,
+            "material_id": mid,
+            "chapter_id": int(row.chapter_id) if row.chapter_id is not None else None,
+            "folder_path": folder_path,
+            "estimated_input_tokens": int(est_in),
+            "estimated_output_tokens": int(est_out),
+            "estimated_total_tokens": int(est_in + est_out),
+        })
+
+    # Count active queued/running distillation AgentJobs for this user (and material if scoped)
+    active_jobs = list((await db.scalars(
+        select(AgentJob).where(
+            AgentJob.user_id == uid,
+            AgentJob.agent.in_((CHAPTER_DISTILL_AGENT, "exam_distill")),
+            AgentJob.task.in_(("distill_chapter", "distill_book", "distill_document", "distill_folder", "distill_exam")),
+            AgentJob.status.in_(("pending", "running")),
+        )
+    )).all())
+    if target_mid is not None:
+        queued_or_running_count = 0
+        for job in active_jobs:
+            if job.task == "distill_folder":
+                continue
+            try:
+                jmid = int((job.payload or {}).get("material_id") or 0)
+            except (TypeError, ValueError):
+                continue
+            if jmid == target_mid:
+                queued_or_running_count += 1
+    else:
+        queued_or_running_count = len(active_jobs)
+
+    return {
+        "entries": eligible_entries,
+        "mat_map": mat_map,
+        "chapter_map": chapter_map,
+        "protected_human_confirmed_count": len(protected_human_confirmed_keys),
+        "queued_or_running_count": queued_or_running_count,
+    }
+
+
+async def get_legacy_distillation_upgrade_status(
+    db: AsyncSession,
+    user_id: int,
+    *,
+    material_id: int | None = None,
+) -> dict[str, Any]:
+    """Summarize legacy (pre-v2) distillations and estimate re-distillation token usage."""
+    plan = await _collect_legacy_upgrade_plan(db, user_id, material_id=material_id)
+    entries = plan["entries"]
+    mat_map: dict[int, Material] = plan["mat_map"]
+
+    total_input = 0
+    total_output = 0
+    legacy_folder_count = 0
+    by_material: dict[int, dict[str, Any]] = {}
+
+    for item in entries:
+        total_input += int(item["estimated_input_tokens"])
+        total_output += int(item["estimated_output_tokens"])
+        scope = item["scope"]
+        if scope == "folder":
+            legacy_folder_count += 1
+            continue
+        mid = int(item["material_id"])
+        mat = mat_map.get(mid)
+        slot = by_material.setdefault(mid, {
+            "material_id": mid,
+            "title": str(mat.title or f"资料#{mid}") if mat is not None else f"资料#{mid}",
+            "legacy_item_count": 0,
+            "_scopes": set(),
+            "estimated_total_tokens": 0,
+        })
+        slot["legacy_item_count"] += 1
+        slot["_scopes"].add(scope)
+        slot["estimated_total_tokens"] += int(item["estimated_total_tokens"])
+
+    materials_summary = [
+        {
+            "material_id": slot["material_id"],
+            "title": slot["title"],
+            "legacy_item_count": int(slot["legacy_item_count"]),
+            "scopes": sorted(slot["_scopes"]),
+            "estimated_total_tokens": int(slot["estimated_total_tokens"]),
+        }
+        for slot in sorted(
+            by_material.values(),
+            key=lambda s: (-int(s["estimated_total_tokens"]), int(s["material_id"])),
+        )
+    ]
+
+    legacy_item_count = len(entries)
+    return {
+        "current_version": EXTRACTOR_VERSION,
+        "has_legacy_upgrades": legacy_item_count > 0,
+        "legacy_material_count": len(materials_summary),
+        "legacy_item_count": legacy_item_count,
+        "legacy_folder_count": legacy_folder_count,
+        "protected_human_confirmed_count": int(plan["protected_human_confirmed_count"]),
+        "queued_or_running_count": int(plan["queued_or_running_count"]),
+        "estimated_input_tokens": int(total_input),
+        "estimated_output_tokens": int(total_output),
+        "estimated_total_tokens": int(total_input + total_output),
+        "materials": materials_summary,
+    }
+
+
+async def queue_legacy_distillation_upgrades(
+    db: AsyncSession,
+    user_id: int,
+    *,
+    material_id: int | None = None,
+    now: datetime | None = None,
+) -> dict[str, Any]:
+    """Idempotently enqueue v2 re-distillation jobs for eligible legacy items.
+
+    Strictly skips ``human_confirmed`` and ``disabled`` items, and propagates
+    ``preserve_human_confirmed=True`` into job payloads so execution never overwrites
+    human edits even if the user edits an item while the upgrade job is queued.
+    """
+    from app.services.exam_distillation_service import queue_exam_distillation
+    from app.services.folder_distillation_service import queue_folder_distillation
+
+    uid = int(user_id)
+    current = now or utc_now_db()
+    plan = await _collect_legacy_upgrade_plan(db, uid, material_id=material_id)
+    entries = plan["entries"]
+    mat_map: dict[int, Material] = plan["mat_map"]
+    chapter_map: dict[int, Chapter] = plan["chapter_map"]
+    skipped_human = int(plan["protected_human_confirmed_count"])
+
+    if not entries:
+        return {
+            "status": "up_to_date",
+            "queued_jobs": 0,
+            "material_count": 0,
+            "folder_count": 0,
+            "skipped_human_confirmed": skipped_human,
+            "estimated_total_tokens": 0,
+        }
+
+    scope_order = {"chapter": 0, "document": 1, "exam": 2, "book": 3, "folder": 4}
+    ordered_entries = sorted(
+        entries,
+        key=lambda item: (
+            scope_order.get(item["scope"], 9),
+            int(item["material_id"]),
+            int(item["chapter_id"] or 0),
+            str(item["folder_path"] or ""),
+        ),
+    )
+
+    queued_jobs = 0
+    queued_material_ids: set[int] = set()
+    queued_folders: set[str] = set()
+    queued_estimated_tokens = 0
+
+    for item in ordered_entries:
+        scope = item["scope"]
+        mid = int(item["material_id"])
+        row: MaterialDistillation = item["row"]
+        added = False
+
+        if scope == "chapter":
+            cid = int(item["chapter_id"] or 0)
+            ch = chapter_map.get(cid)
+            ch_text = str(ch.content or "").strip() if ch is not None else ""
+            s_hash = content_hash(ch_text) if len(ch_text) >= 40 else ""
+            added = await queue_chapter_distillation(
+                db,
+                uid,
+                mid,
+                cid,
+                source_hash_val=s_hash,
+                priority=0,
+                delay_seconds=0,
+                force_retry=True,
+                force_worthy=True,
+                force=True,
+                preserve_human_confirmed=True,
+                now=current,
+            )
+            if added:
+                queued_material_ids.add(mid)
+        elif scope == "document":
+            mat = mat_map.get(mid)
+            doc_text = str(mat.content or "").strip() if mat is not None else ""
+            s_hash = content_hash(doc_text) if doc_text else str(row.source_hash or "")
+            added = await queue_document_distillation(
+                db,
+                uid,
+                mid,
+                source_hash_val=s_hash,
+                priority=0,
+                delay_seconds=0,
+                force_retry=True,
+                force_worthy=True,
+                force=True,
+                preserve_human_confirmed=True,
+                now=current,
+            )
+            if added:
+                queued_material_ids.add(mid)
+        elif scope == "exam":
+            mat = mat_map.get(mid)
+            exam_text = str(mat.content or "").strip() if mat is not None else ""
+            s_hash = content_hash(exam_text) if exam_text else str(row.source_hash or "")
+            added = await queue_exam_distillation(
+                db,
+                uid,
+                mid,
+                source_hash_val=s_hash,
+                force_retry=True,
+                force=True,
+                preserve_human_confirmed=True,
+                now=current,
+            )
+            if added:
+                queued_material_ids.add(mid)
+        elif scope == "book":
+            added = await queue_book_distillation(
+                db,
+                uid,
+                mid,
+                priority=0,
+                delay_seconds=0,
+                force_retry=True,
+                force=True,
+                preserve_human_confirmed=True,
+                now=current,
+            )
+            if added:
+                queued_material_ids.add(mid)
+        elif scope == "folder":
+            folder_path = str(item["folder_path"] or "")
+            if folder_path:
+                cnt = await queue_folder_distillation(
+                    db,
+                    uid,
+                    folder_path,
+                    force_retry=True,
+                    force=True,
+                    preserve_human_confirmed=True,
+                    only_folder_synthesis=True,
+                    delay_seconds=0,
+                    now=current,
+                )
+                added = cnt > 0
+                if added:
+                    queued_folders.add(folder_path)
+
+        if added:
+            queued_jobs += 1
+            queued_estimated_tokens += int(item["estimated_total_tokens"])
+
+    return {
+        "status": "queued" if queued_jobs > 0 else "up_to_date",
+        "queued_jobs": int(queued_jobs),
+        "material_count": len(queued_material_ids),
+        "folder_count": len(queued_folders),
+        "skipped_human_confirmed": skipped_human,
+        "estimated_total_tokens": int(queued_estimated_tokens),
+    }

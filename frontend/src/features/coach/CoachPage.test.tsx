@@ -383,7 +383,7 @@ it('removes duplicate canvas readerEdgeTab, registers right-rail obstruction whe
   // Duplicate vertical canvas edge tab is removed; source-reader action registers via chrome.railAction
   expect(host.querySelector('button[aria-label="打开精读原文"]')).toBeNull()
   expect(host.querySelector('aside[aria-label="学习进度"]')).toBeNull()
-  expect(mocks.lastChrome?.titleActions).toBeTruthy()
+  expect(mocks.lastChrome?.titleActions).toBeUndefined()
   expect(mocks.lastChrome?.railAction).toMatchObject({
     id: 'source-reader',
     label: '对照原文',

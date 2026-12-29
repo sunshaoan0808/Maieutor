@@ -1219,6 +1219,52 @@ async def search_materials(
     ]
 
 
+class LegacyDistillationUpgradeBody(BaseModel):
+    material_id: Optional[int] = None
+
+
+@router.get("/distillation/upgrade-status")
+async def get_legacy_distillation_upgrade_status_endpoint(
+    material_id: Optional[int] = Query(default=None, ge=1),
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Detect legacy (pre-v2) distillations and transparently estimate re-distillation token usage."""
+    from app.services.material_distillation_service import get_legacy_distillation_upgrade_status
+
+    if material_id is not None:
+        await get_owned_row(db, Material, int(material_id), int(current_user.id), not_found_detail="资料不存在")
+    return await get_legacy_distillation_upgrade_status(
+        db,
+        int(current_user.id),
+        material_id=int(material_id) if material_id is not None else None,
+    )
+
+
+@router.post("/distillation/upgrade-legacy")
+async def queue_legacy_distillation_upgrades_endpoint(
+    body: Optional[LegacyDistillationUpgradeBody] = None,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """One-click re-distillation of all legacy (pre-v2) items or a single material's legacy items."""
+    from app.services.coach_idle_digest_worker import trigger_idle_digest_wakeup
+    from app.services.material_distillation_service import queue_legacy_distillation_upgrades
+
+    target_mid = body.material_id if body is not None else None
+    if target_mid is not None:
+        await get_owned_row(db, Material, int(target_mid), int(current_user.id), not_found_detail="资料不存在")
+    result = await queue_legacy_distillation_upgrades(
+        db,
+        int(current_user.id),
+        material_id=int(target_mid) if target_mid is not None else None,
+    )
+    await db.commit()
+    if int(result.get("queued_jobs") or 0) > 0:
+        trigger_idle_digest_wakeup("distillation_v2_upgrade")
+    return result
+
+
 @router.get("/{material_id}/first-lesson")
 async def material_first_lesson(
     material_id: int,
@@ -2028,6 +2074,11 @@ async def get_material_distillation_overview(
     """Return silently distilled book, chapter, and exam playbooks for an owned material."""
     from sqlalchemy import select as sa_select
     from app.models.material_distillation import MaterialDistillation
+    from app.services.material_distillation_service import (
+        get_legacy_distillation_upgrade_status,
+        get_material_distillation_progress,
+        prefer_current_extractor_version_order,
+    )
     from app.utils.utc import to_utc_iso
 
     material = await get_owned_row(db, Material, material_id, int(current_user.id), not_found_detail="资料不存在")
@@ -2038,7 +2089,11 @@ async def get_material_distillation_overview(
             MaterialDistillation.material_id == int(material.id),
             MaterialDistillation.status.notin_(("reverted", "disabled")),
         )
-        .order_by(MaterialDistillation.updated_at.desc(), MaterialDistillation.id.desc())
+        .order_by(
+            prefer_current_extractor_version_order(),
+            MaterialDistillation.updated_at.desc(),
+            MaterialDistillation.id.desc(),
+        )
     )).all())
     book = None
     document = None
@@ -2050,6 +2105,7 @@ async def get_material_distillation_overview(
             "id": int(r.id),
             "scope": r.scope,
             "chapter_id": r.chapter_id,
+            "extractor_version": r.extractor_version,
             "status": r.status,
             "summary_index": r.summary_index,
             "payload": r.payload_json or {},
@@ -2064,13 +2120,17 @@ async def get_material_distillation_overview(
         elif r.scope == "chapter" and r.chapter_id is not None and int(r.chapter_id) not in seen_ch:
             seen_ch.add(int(r.chapter_id))
             chapters.append(item)
-    from app.services.material_distillation_service import get_material_distillation_progress
 
     progress = await get_material_distillation_progress(
         db,
         int(current_user.id),
         int(material.id),
         material=material,
+    )
+    upgrade_status = await get_legacy_distillation_upgrade_status(
+        db,
+        int(current_user.id),
+        material_id=int(material.id),
     )
     return {
         "material_id": int(material.id),
@@ -2081,6 +2141,13 @@ async def get_material_distillation_overview(
         "exam": exam,
         "chapters": chapters,
         "progress": progress,
+        "upgrade_info": {
+            "current_version": upgrade_status["current_version"],
+            "has_legacy_upgrade": bool(upgrade_status["has_legacy_upgrades"]),
+            "legacy_item_count": int(upgrade_status["legacy_item_count"]),
+            "protected_human_confirmed_count": int(upgrade_status["protected_human_confirmed_count"]),
+            "estimated_total_tokens": int(upgrade_status["estimated_total_tokens"]),
+        },
     }
 
 
@@ -2158,6 +2225,7 @@ async def trigger_material_distillation(
             uid,
             int(material.id),
             source_hash_val=_trig_hash(material.content),
+            force_retry=True,
         ):
             queued_count += 1
         await db.commit()

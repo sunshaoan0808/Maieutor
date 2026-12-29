@@ -42,12 +42,12 @@ describe('global locale', () => {
   it('reads all module-level navigation labels in the current language', () => {
     const today = ALL_NAV[0]
     const review = PAGE_DESTINATIONS.find(entry => entry.path === '/review')!
-    const extra = EXTRA_DESTINATIONS.find(entry => entry.path === '/agent')!
+    const extra = EXTRA_DESTINATIONS.find(entry => entry.path === '/eda#profile')!
     expect(today.label).toBe('今天')
     useLocaleStore.getState().setLocale('en-US')
     expect(today.label).toBe('Today')
     expect(review.label).toBe('Due reviews')
-    expect(extra.label).not.toBe('教练工作台')
+    expect(extra.label).toBe('Learning Profile')
     useLocaleStore.getState().setLocale('zh-CN')
     expect(today.label).toBe('今天')
   })

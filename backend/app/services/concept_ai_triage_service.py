@@ -23,7 +23,7 @@ from typing import Any, Literal
 from uuid import uuid4
 
 from pydantic import BaseModel, Field
-from sqlalchemy import and_, exists, func, or_, select
+from sqlalchemy import and_, exists, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.ai.base import close_provider_safely
@@ -76,9 +76,10 @@ CONCEPT_TRIAGE_SYSTEM_PROMPT = """你是严格的知识星图学科编辑，负�
 2. reject（不是知识点，果断淘汰）：
    - 题型壳子、题干碎片、选项或解题套话（如「单选题」「多选题」「填空题」「解答题」「故选」「下列不等式正确的是」「对于C」「则最大值为」「典例1」「题型01」）。
    - 学校名、考试年份、期中/期末/联考/校考标签。
-   - 文档目录、学习流程说明、自测模板或操作提示（如「本次状态」「环境与版本」「练习方式」「复习原则」「缺口清单」「自测记录模板」「分类目录」「模板 A」「五维评分」「多轮追问」「记录缺口」「按书籍章节查题」「给本地 AI 或检索程序」）。
-   - 完整疑问句或陈述句片段（如「为什么必须做混合检索」「如何处理中英文语义等价」「答案是否正确使用它」「是否足以回答」「检查顺序可以是」「一种常见的写法为」）。
-   - 文件名或文件格式名（如「questions.json」「README.md」「PDF」「DOCX」）。
+   - 文档目录、学习流程说明、面试/自测指南、章节分篇或编号标签（如「本次状态」「环境与版本」「练习方式」「复习原则」「缺口清单」「自测记录模板」「分类目录」「模板 A」「五维评分」「多轮追问」「记录缺口」「按书籍章节查题」「给本地 AI 或检索程序」「面试补充与自测」「AI 学习与自测指南」「简化1」「观察2」）。
+   - 动宾结构的操作任务、工程实操或教程步骤标题（如「维护已上线的 Agent」「构建多层感知机」「调用现代深度学习框架」「部署生产环境」「搭建开发环境」「排查线上故障」）。
+   - 完整疑问句或陈述句片段（如「为什么必须做混合检索」「如何处理中英文语义等价」「答案是否正确使用它」「是否足以回答」「检查顺序可以是」「一种常见的写法为」「检测模式不需要整张图像」「下采样不影响模式检测」）。
+   - 文件名、文件格式名、孤立编程语言关键字或 URL 协议前缀（如「questions.json」「README.md」「PDF」「DOCX」「if」「else」「return」「import」「http」「https」「localhost」）。
    - 过于宽泛无独立学科内涵的元词（如「入门」「评测」「范围」「总结」「前言」「例子」「工具」「配置」）。
    - 数学公式残片、单个代数变量表达式或应用题人名故事句（如「ac」「cdot」「b-a」「刘老师沿着某公园的环形道」）。
    - 把多个不相关主题用顿号拼接的章节目录句（如「2. KV Cache、量化与上下文预算」）。
@@ -294,24 +295,63 @@ async def _apply_rule_sweep(
     survivors: list[Concept] = []
     rejected_ids: list[int] = []
     for row in pending_rows:
+        if row.review_status != "pending":
+            continue
         if not is_valid_concept_candidate(row.name):
             row.review_status = "rejected"
-            await _set_pending_evidence_status(db, uid, int(row.id), "rejected")
-            await _audit(
-                db,
-                uid,
-                int(row.id),
-                "ai_triaged_reject",
-                actor="ai_triage_rule",
-                payload={"reason": "规则快筛：非知识点结构或噪声片段", "confidence": 1.0},
-            )
-            await _enqueue_concept_projection_delete(db, user_id=uid, concept_id=int(row.id))
             rejected_ids.append(int(row.id))
         else:
             survivors.append(row)
     if rejected_ids:
+        for offset in range(0, len(rejected_ids), 500):
+            chunk = rejected_ids[offset : offset + 500]
+            await db.execute(
+                update(ConceptSourceEvidence)
+                .where(
+                    ConceptSourceEvidence.user_id == uid,
+                    ConceptSourceEvidence.concept_id.in_(chunk),
+                    ConceptSourceEvidence.review_status == "pending",
+                )
+                .values(review_status="rejected")
+            )
+        db.add_all(
+            [
+                ConceptAuditEvent(
+                    user_id=uid,
+                    concept_id=cid,
+                    operation="ai_triaged_reject",
+                    actor="ai_triage_rule",
+                    payload={"reason": "规则快筛：非知识点结构或噪声片段", "confidence": 1.0},
+                )
+                for cid in rejected_ids
+            ]
+        )
+        for cid in rejected_ids:
+            await _enqueue_concept_projection_delete(db, user_id=uid, concept_id=cid)
         await db.flush()
     return survivors, rejected_ids
+
+
+async def sweep_invalid_pending_concepts(
+    db: AsyncSession,
+    user_id: int,
+    *,
+    material_id: int | None = None,
+) -> list[int]:
+    """Zero-token Stage A sweep over ALL pending concepts for ``user_id`` (no row cap).
+
+    Rejects pending rows failing ``is_valid_concept_candidate``, updates their pending
+    source evidence, logs ``ConceptAuditEvent`` rows, and enqueues projection deletes.
+    Strictly leaves ``confirmed`` and already ``rejected`` concepts untouched.
+    """
+    uid = int(user_id)
+    pending_rows = list(
+        (await db.scalars(_pending_concept_stmt(uid, material_id=material_id))).all()
+    )
+    if not pending_rows:
+        return []
+    _, rejected_ids = await _apply_rule_sweep(db, uid, pending_rows)
+    return rejected_ids
 
 
 def _build_triage_user_prompt(items: list[dict[str, Any]]) -> str:
@@ -454,11 +494,18 @@ async def triage_pending_concepts_manual(
             TRIAGE_BATCH_SIZE * TRIAGE_MAX_BATCHES_MANUAL,
         ),
     )
-    # 1) Load all pending concepts (up to 500) so rule sweep cleans bulk historical noise in one click
-    pending_rows = list(
-        (await db.scalars(_pending_concept_stmt(uid, material_id=material_id).limit(500))).all()
+    # 1) Stage A (0-token): sweep ALL pending concepts for this user without any row cap
+    rule_rejected_ids = await sweep_invalid_pending_concepts(db, uid, material_id=material_id)
+    # Commit Stage A before any network call so we never hold a DB write lock across LLM I/O
+    if rule_rejected_ids:
+        await db.commit()
+
+    # 2) Slice surviving pending concepts for Stage B LLM semantic judge
+    targets = list(
+        (await db.scalars(_pending_concept_stmt(uid, material_id=material_id).limit(max_ai_items))).all()
     )
-    if not pending_rows:
+    total_scanned = len(rule_rejected_ids) + len(targets)
+    if not rule_rejected_ids and not targets:
         return {
             "status": "completed",
             "ai_used": False,
@@ -472,12 +519,6 @@ async def triage_pending_concepts_manual(
             "rejected_ids": [],
         }
 
-    survivors, rule_rejected_ids = await _apply_rule_sweep(db, uid, pending_rows)
-    # Commit Stage A before any network call so we never hold a DB write lock across LLM I/O
-    if rule_rejected_ids:
-        await db.commit()
-
-    targets = survivors[:max_ai_items]
     if not targets:
         remaining = int(
             (await db.scalar(select(func.count(Concept.id)).where(Concept.user_id == uid, Concept.review_status == "pending")))
@@ -486,7 +527,7 @@ async def triage_pending_concepts_manual(
         return {
             "status": "completed",
             "ai_used": False,
-            "scanned": len(pending_rows),
+            "scanned": total_scanned,
             "rule_rejected": len(rule_rejected_ids),
             "ai_confirmed": 0,
             "ai_rejected": 0,
@@ -528,7 +569,7 @@ async def triage_pending_concepts_manual(
         return {
             "status": "rule_only",
             "ai_used": False,
-            "scanned": len(pending_rows),
+            "scanned": total_scanned,
             "rule_rejected": len(rule_rejected_ids),
             "ai_confirmed": 0,
             "ai_rejected": 0,
@@ -572,7 +613,7 @@ async def triage_pending_concepts_manual(
     return {
         "status": status,
         "ai_used": True,
-        "scanned": len(pending_rows),
+        "scanned": total_scanned,
         "rule_rejected": len(rule_rejected_ids),
         "ai_confirmed": len(all_confirmed),
         "ai_rejected": len(all_ai_rejected),
@@ -638,34 +679,42 @@ async def run_silent_concept_triage(
     uid = int(user_id)
     current = now or utc_now_db()
 
-    # Phase 1: short read + Stage A zero-token rule sweep
+    # Phase 1: short read + full Stage A zero-token rule sweep (no 300-row cap)
     async with sessions.begin() as db:
-        pending_rows = list(
+        rule_rejected_ids = await sweep_invalid_pending_concepts(db, uid, material_id=material_id)
+        max_stage_b = TRIAGE_BATCH_SIZE * TRIAGE_MAX_BATCHES_BACKGROUND
+        targets = list(
             (
                 await db.scalars(
                     _pending_concept_stmt(
                         uid,
                         material_id=material_id,
                         skip_previously_uncertain=True,
-                    ).limit(300)
+                    ).limit(max_stage_b + 1)
                 )
             ).all()
         )
         # If scoped to a material and none left, fall back to any un-triaged pending concepts of this user
-        if not pending_rows and material_id is not None:
-            pending_rows = list(
+        if not targets and material_id is not None:
+            extra_rejected = await sweep_invalid_pending_concepts(db, uid, material_id=None)
+            if extra_rejected:
+                rule_rejected_ids.extend(extra_rejected)
+            targets = list(
                 (
                     await db.scalars(
-                        _pending_concept_stmt(uid, material_id=None, skip_previously_uncertain=True).limit(300)
+                        _pending_concept_stmt(
+                            uid,
+                            material_id=None,
+                            skip_previously_uncertain=True,
+                        ).limit(max_stage_b + 1)
                     )
                 ).all()
             )
-        if not pending_rows:
+        if not rule_rejected_ids and not targets:
             return {"status": "skipped", "reason": "no_pending"}
 
-        survivors, rule_rejected_ids = await _apply_rule_sweep(db, uid, pending_rows)
-        targets = survivors[: TRIAGE_BATCH_SIZE * TRIAGE_MAX_BATCHES_BACKGROUND]
-        has_more_after_run = len(survivors) > len(targets)
+        has_more_after_run = len(targets) > max_stage_b
+        targets = targets[:max_stage_b]
         if not targets:
             return {
                 "status": "completed",

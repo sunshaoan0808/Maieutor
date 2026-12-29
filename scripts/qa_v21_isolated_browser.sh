@@ -167,6 +167,10 @@ with sqlite3.connect(f"file:{sys.argv[1]}?mode=ro", uri=True) as db:
                            ORDER BY event_type""").fetchall()
     assert [row[0] for row in events] == ["classroom.question_set.submitted", "practice.answered"], events
     assert events[0][1] and events[0][1] == events[1][1], events
+    shown = db.execute("""SELECT json_extract(event_data,'$.feedback_shown_at'),
+                                 json_extract(event_data,'$.feedback_digest') FROM learning_events
+                          WHERE event_type='classroom.question_set.submitted'""").fetchone()
+    assert shown and shown[0] and len(shown[1] or '') == 64, 'missing visible feedback receipt'
 print("PASS SQLite: one card, one map, one answer and receipt, no formal grade, schedule or Anki writes")
 PY
     exit 0

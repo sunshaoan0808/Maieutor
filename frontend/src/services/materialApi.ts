@@ -619,6 +619,45 @@ export interface MaterialDistillationProgress {
   chapters_by_id: Record<string, ChapterDistillationProgress>
 }
 
+export interface MaterialDistillationUpgradeInfo {
+  current_version: string
+  has_legacy_upgrade: boolean
+  legacy_item_count: number
+  protected_human_confirmed_count: number
+  estimated_total_tokens: number
+}
+
+export interface LegacyMaterialUpgradeItem {
+  material_id: number
+  title: string
+  legacy_item_count: number
+  scopes: string[]
+  estimated_total_tokens: number
+}
+
+export interface DistillationUpgradeStatus {
+  current_version: string
+  has_legacy_upgrades: boolean
+  legacy_material_count: number
+  legacy_item_count: number
+  legacy_folder_count: number
+  protected_human_confirmed_count: number
+  queued_or_running_count: number
+  estimated_input_tokens: number
+  estimated_output_tokens: number
+  estimated_total_tokens: number
+  materials: LegacyMaterialUpgradeItem[]
+}
+
+export interface DistillationUpgradeTriggerResult {
+  status: string
+  queued_jobs: number
+  material_count: number
+  folder_count: number
+  skipped_human_confirmed: number
+  estimated_total_tokens: number
+}
+
 export interface MaterialDistillationOverview {
   material_id: number
   title: string
@@ -628,6 +667,7 @@ export interface MaterialDistillationOverview {
   exam: Record<string, unknown> | null
   chapters: Array<Record<string, unknown>>
   progress?: MaterialDistillationProgress
+  upgrade_info?: MaterialDistillationUpgradeInfo | null
 }
 
 export interface FolderDistillationMember {
@@ -664,6 +704,21 @@ export interface FolderDistillationOverview {
     is_active: boolean
   }
   materials: FolderDistillationMember[]
+}
+
+export async function getDistillationUpgradeStatus(): Promise<DistillationUpgradeStatus> {
+  return apiFetch<DistillationUpgradeStatus>('/api/materials/distillation/upgrade-status', {
+    quiet: true,
+  })
+}
+
+export async function triggerLegacyDistillationUpgrade(
+  materialId?: number,
+): Promise<DistillationUpgradeTriggerResult> {
+  return apiFetch<DistillationUpgradeTriggerResult>('/api/materials/distillation/upgrade-legacy', {
+    method: 'POST',
+    body: JSON.stringify(materialId != null ? { material_id: materialId } : {}),
+  })
 }
 
 export async function getMaterialDistillation(

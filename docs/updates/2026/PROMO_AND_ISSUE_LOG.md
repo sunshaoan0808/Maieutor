@@ -5,6 +5,90 @@
 
 ---
 
+## 2026-12-29 蒸馏引擎 v2 透明升级提醒（含 Token 预估与一键重蒸）+ 知识星图 v2 非知识点深度净化
+
+- **发现来源**：
+  - **（A）蒸馏升级提醒与 Token 预估**：用户真实反馈 + 站长决策（新版无损蒸馏引擎上线后，明确“绝不背着用户悄悄重蒸烧额度，要透明告知可升级旧资料与预估 Token，把选择权交还给用户”）；
+  - **（B）知识星图非知识点残留**：站长线上自查 + 用户反馈（在真实技术笔记与资料导入后，星图待确认列表仍混入「面试补充与自测」「维护已上线的 Agent」等伪概念）。
+- **问题现象（用户痛点）**：
+  1. **（A）旧版蒸馏升级不透明、怕偷偷烧钱**：2026-12-28 蒸馏引擎升级为无损长文 Map-Reduce 与主线动机骨架后，老用户此前按旧版 `v1` 蒸过的资料仍留在库里——后台静默全量重跑会悄悄花掉大笔 API Token，不提醒又会让老用户一直用着旧版切片效果、且心里没数升级到底要花多少额度；
+  2. **（B）知识星图里仍有「一看就不是知识点」的脏节点**：打开知识星图时，仍能看到诸如「面试补充与自测」这类文档栏目/自测模板标题、「维护已上线的 Agent」这类动词开头的干活清单短语，以及代码关键字和长句子碎片，既挡视线又要靠手工挨个点拒绝。
+- **真实根因**：
+  1. **（A）缺少版本升级感知、本地预算评估与可控触发闭环**：`EXTRACTOR_VERSION` 此前停留在 `v1`，系统缺少扫描存量旧版记录、纯本地估算重蒸 Token 消耗以及由用户确认后触发一键/单份 `v2` 重蒸的接口与暖纸提示横幅；
+  2. **（B）规则盲区 + 裁判负例偏宽 + 打开星图未自动快筛旧账**：`concept_graph_service.py` 的 `is_valid_concept_candidate` 未拦截面试/自测元标题、动宾工程操作短语、代码关键字及长陈述句碎片；`concept_ai_triage_service.py` 的 AI 语义裁判提示词对栏目与行动任务类负例界定不够坚决；历史存量 `pending` 脏节点在用户打开知识星图时未自动做 0 Token 规则清扫，且 Stage A 易受单批上限截断。
+- **解决思路与落地方式**（详见 [`2026-12-29-distillation-v2-upgrade-banner-and-graph-hygiene.md`](2026-12-29-distillation-v2-upgrade-banner-and-graph-hygiene.md)）：
+  1. **（A）蒸馏引擎升级至 `v2` + 透明 Token 预估 + 一键/单份重蒸（绝不偷跑、绝不盖手改）**：
+     - 升级 `EXTRACTOR_VERSION = "v2"`，全部读取链路 100% 向后兼容 `v1` 老数据，老资料照常可读不中断；
+     - 新增 `GET /api/materials/distillation/upgrade-status`（纯本地 0 Token 扫描旧版资料并确定性估算输入/输出 Token 消耗）与 `POST /api/materials/distillation/upgrade-legacy`（支持一键全部升级或按单份资料升级，重蒸前保留上一版快照）；
+     - 严格锁死两道红线：用户亲手修改确认过的 `human_confirmed` 知识卡与点过「不用此结果」的 `disabled` 资料一律跳过、永不覆盖也不复活烧额度；前端在资料区用克制的暖纸/炭墨横幅与单份轻入口透明展示预计 Token，由用户拍板。
+  2. **（B）知识星图 v2 双阶段深度净化 + 打开即 0 Token 自动自洁**：
+     - 加固 `is_valid_concept_candidate` 硬规则，系统性拦截「面试补充与自测」类元文档/自测标题、「维护已上线的 Agent」类动宾操作任务项、代码关键字及长陈述句碎片，同时精准保全真实学科与工程术语；
+     - 强化 `concept_ai_triage_service.py` 的 LLM 裁判提示词负例定义，Stage A 支持对全量待确认池一次扫净；
+     - 用户打开知识星图即自动触发 0 Token 规则清扫历史待确认脏节点（写入 `ConceptAuditEvent` 全程可追溯），并死守底线：**绝不误伤任何已确认（`confirmed`）的知识点**。
+- **宣传 / 复盘亮点**：
+  - **旧资料升级明码标价、绝不“偷偷替你花钱”**：蒸馏引擎大跨步升级到无损长文 v2 后，系统不会背着你静默重跑烧额度，而是清清楚楚列出哪几份老资料可升级、大概要花多少 Token，点一下就能一键全升或只升最核心的几本；你亲手改过的知识卡和手动停用的资料，系统一概不动；
+  - **知识星图彻底告别“目录标题和干活清单”**：像「面试补充与自测」「维护已上线的 Agent」这类根本算不上知识点的伪节点，规则 + AI 双重守门彻底清场，打开星图瞬间零成本自动扫净历史脏节点，而且绝不碰你已经确认过的核心概念，越学星图越干净。
+
+---
+
+## 2026-12-29 用户手改防覆盖加固 + 学习 DNA 正向演进 + 三层蒸馏与目标调整接入主教练
+
+- **发现来源**：站长深度系统审查（重点关切三件事：① 用户手动改过的学习 DNA 与资料蒸馏绝不能被后台静默刷新覆盖；② 学习画像必须能感知用户长期变好、主动撤掉已克服的老盲区；③ 补齐三层题目蒸馏、考法图谱、争议题纠错、资料蒸馏修订与目标本体调整在主教练中的最后几处读写盲区；同时暂不动存量 `EXTRACTOR_VERSION="v1"` 重蒸策略，留待与用户讨论后决策）。
+- **问题现象（用户痛点）**：
+  1. **手改成果有被静默覆盖的风险**：学习 DNA 虽记录了 `edited_by_user_at`，但后台自动刷新未按字段锁定用户手改项；资料/全书/单篇/文件夹/试卷的静默蒸馏落盘前也缺少对 `human_confirmed` 人工确认版的显式跳过门禁（单篇与全书重蒸还漏了上一版快照备份）；
+  2. **学习画像只记“老错误”、没接“新进步”**：DNA 刷新快照未过滤已掌握（`mastered`）老错题，且完全未接入 `p1_behavior_coach_service`（习惯退役与自主支架）、`focus_endurance_service`（专注续航成长）及 `OutcomeRetest`（48h 独立复测通过），导致旧盲区容易长期滞留；
+  3. **主教练与三层蒸馏之间仍有最后几处断连**：主教练读不到跨卷/跨练习册考法图谱和三层题源状态，也不能在对话里帮用户受控标记争议题/记录有效新解法、修订/回退/单章重蒸资料知识卡，或调整学习目标本体（如截止日期与状态）。
+- **真实根因**：
+  1. `learner_dna_distillation_service.py` 缺少 `user_edited_fields`/`user_edited_values` 细粒度锁定与落盘合并保护，`material_distillation_service.py` / `folder_distillation_service.py` / `exam_distillation_service.py` 缺少 `human_confirmed` 静默保护门禁；
+  2. `_collect_learner_snapshot` 与 `SYSTEM_PROMPT` 未将已克服错题、独立复测通过、习惯退役与专注续航聚合为 `positive_growth_signals` 并要求主动移出已克服盲区；
+  3. `coach_omniscient_tools.py`、`tool_registry.py`、`turn_runtime.py` 与前端 `ActionDraftCards.tsx` 尚未注册三层题源只读检视与 3 类受控写草案。
+- **解决思路与落地方式**：
+  1. **铁壁级手改防覆盖（详见 [`2026-12-29-dna-evolution-manual-edit-protection-and-coach-distillation-tools.md`](2026-12-29-dna-evolution-manual-edit-protection-and-coach-distillation-tools.md)）**：
+     - `learner_dna_distillation_service.py` 细粒度记录用户手改叶子字段（含 `voice_and_boundaries` 子项）与手改值，后台自动刷新与默认刷新（`override_user_edits=False`）在写库事务内强制用 `_merge_preserving_user_edits` 锁留全部用户手改字段，同时支持 `revert_learner_dna` 无损还原；
+     - 资料五类蒸馏写路径（章节 / 全书 / 单篇 / 文件夹 / 试卷）统一在调用模型前与落盘前双重拦截 `status="human_confirmed"` 的静默刷新（0 Token 消耗、100% 不覆盖），显式 `force=True` 重蒸前亦完整备份 `previous_payload_json`；
+  2. **学习 DNA 真正的长期正向演进**：
+     - 近 60 天错题自动分流为「未攻克错题」与「已掌握克服错题」，并只读接入 48h 独立复测通过记录、行为教练习惯退役与高自主阶段、专注续航成长三类正向证据；
+     - 升级提炼提示词，明确要求对照正向证据主动摘掉已克服的旧盲区，并尊重 `user_locked_fields`；
+  3. **三层蒸馏与目标调整原生融入主教练（渐进式披露，0 常驻膨胀）**：
+     - 新增只读工具 `inspect_question_distillation`（支持 `pattern_map` / `sources` / `detail`，硬隔离 `reserved` 保留题防泄题，`independent_check` / `pause` 自动禁挂）；
+     - 新增 3 类用户确认写草案：`update_material_distillation`（修订知识卡并锁定为 `human_confirmed` / 一键回退 / 单章显式重蒸）、`report_question_dispute`（标记坏题/记录新解法并自动撤回受污染错题）、`update_goal`（调整目标标题、截止日期、每周天数或状态，不动已完成任务历史）；
+     - 前端 `chatApi.ts` 与 `ActionDraftCards.tsx` 同步 3 类暖纸风格确认卡与缓存联动刷新，零新增顶层入口。
+- **宣传 / 复盘亮点**：
+  - **你亲手改过的，AI 永远不会偷偷给你盖掉**：无论是在学习 DNA 里调好的沟通偏好，还是亲手修订确认过的资料知识卡，后台自动演进都会自动锁留手改字段、绝不静默覆盖，而且随时能一键回到上一版；
+  - **学习画像真的会跟着你“一起变好”**：改掉的老毛病、已攻克的错题、48 小时独立通过的变式复测、越来越稳的专注续航，都会自动喂进学习 DNA，帮主教练及时把旧盲区摘掉、看见你的真实成长；
+  - **聊一句就能查考法图谱、修知识卡、标争议题、调学习目标**：三层题目蒸馏与高频考法图谱直接接入主教练对话，发现某道题答案有坑或某章蒸馏漏了重点，当场一句话出确认卡就能修好并锁定，平时 0 菜单膨胀、按需秒唤出。
+
+---
+
+## 2026-12-29 主教练原生融合升级：双向 MCP Client + 渐隐支架与专注续航融入主教练 + 核心减负
+
+- **发现来源**：站长深度产品复盘与架构对齐（明确“不给用户堆新入口、保留精心打磨的现有前端视觉样式、把能力真正融入主教练闭环”，补齐“启问主教练主动连接外部软件 MCP”的双向能力，保留并升维“精力 90%→80% 主动小憩保持 60% 以上高能区”的番茄钟续航理念，同时砍掉 `Knowledge Lab` / `/agent` 调试台与冗余后台轮询）。
+- **问题现象（用户痛点）**：
+  1. **MCP 此前只是单向通道**：外部工具（如 ChatGPT/Claude）能通过 MCP Server 连启问，但启问主教练无法主动连接并调用用户的外部软件 MCP（如 Obsidian、Notion、Anki、GitHub 等）；
+  2. **最核心的行为教练与番茄钟续航记录未打通主对话**：`p1_behavior_coach_service`（五级渐隐支架 + 14 天跨任务行为观察）此前仅挂在题目蒸馏接口，主教练对话感知不到；用户在番茄钟里从单次 15 分钟成长为稳定 3~4 小时续航、主动小憩防透支的真实进步，主教练也看不到；
+  3. **内部实验台与冗余后台循环增加干扰与负担**：`Knowledge Lab`、`/agent` 调试台与激励语录页分散注意力，且 `knowledge_extraction_worker` 与 `knowledge_projection_worker` 常驻空转增加数据库压力。
+- **真实根因**：
+  1. `backend/requirements.txt` 已内置 `mcp>=2,<3`，但缺少出站 MCP Client 服务、加密凭证存储与主教练工具分发挂钩；
+  2. 缺少把 `p1_behavior_coach_service` 与 `Pomodoro`/`DailyStat` 续航趋势无黑话收敛进 `chat.py` 提示词装配的统一桥接层；
+  3. `Knowledge Lab` 双后台 Worker 与历史内部调试入口未设默认关闭和收敛重定向。
+- **解决思路与落地方式**：
+  1. **主教练通用 MCP Client（零新顶层入口）**：
+     - 后端新增 `ExternalMcpServer` 模型（迁移 `20261229_115_external_mcp_servers.py`）、`mcp_client_service.py` 与 `/api/connectors/mcp-servers` 路由，支持 Streamable HTTP / SSE 协议、SSRF 严格校验（`validate_ai_provider_url`）、Fernet 凭证加密（账号导出显式脱敏）、只读优先策略与结果防注入围栏（`wrap_untrusted_context`）；
+     - 在 `chat.py` 与 `chat_tool_dispatch.py` 接入 `mcp__<slug>__<tool>` 动态工具分发，独立复测/暂停轮次硬隔离禁挂；前端直接内嵌在现有 `设置 → 已连接应用`（`ConnectionsSection.tsx` + `ExternalMcpServersSection.tsx`），零新增侧栏菜单。
+  2. **五级渐隐支架 + 主动休息与专注续航静默融入主教练**：
+     - 新增 `focus_endurance_service.py`（纯领域算法 + `Pomodoro`/`DailyStat` 读取，客观对比近 7 天与基线窗的单次专注时长、日均续航、主动小憩节律及超 90 分钟连轴硬撑风险，样本不足绝不臆造）与 `coach_behavior_bridge.py`（统一融合 `p1_behavior_coach_service` 渐隐支架与专注续航，彻底过滤内部术语且在独立复测期零注入）；
+     - 正式接入 `chat.py` 流式与同步双链路；并在现有 `FocusCompletionDialog.tsx` 补一句克制的主动小憩回血提示（不改现有视觉样式、不新增页面）。
+  3. **主线减负与冗余 Worker 默认收敛**：
+     - `backend/app/config.py` 新增 `KNOWLEDGE_EXTRACTION_WORKER_ENABLED` / `KNOWLEDGE_PROJECTION_WORKER_ENABLED`（默认 `False`）并在 `main.py` 统一门控启动与健康检查；
+     - 从命令面板与日常路由隐藏 `Knowledge Lab`、`/agent` 调试台（平滑重定向至 `/graph`、`/today`，保留 `?dev=1` 开发者入口）及设置中的激励语录栏与聊天顶栏人设切换，为后续插件市场留出清爽主干。
+  4. **自动化验收**：后端 134 项关联测试（含新增 MCP Client、专注续航/行为桥、Alembic 115 迁移、账号导出/删除、提示词装配回归）全绿；前端 `tsc && vite build`、`css:audit`、`i18n-audit` 与全部关联 Vitest 测试全绿；`git diff --check` 0 尾随空格。
+- **可直接用于宣传推广/发版总结的用户价值亮点**：
+  - **「双向 MCP 正式闭环：主教练现在能直接连你的其他软件干活」**：不仅能让外部 AI 读启问，现在直接在「设置 → 已连接应用」填入任意 MCP 地址，启问主教练就能安全调用你的外部笔记、题库或代码工具，并默认开启只读保护与独立测验期防剧透隔离。
+  - **「会看你精力续航与学习习惯的隐形教练」**：不增加一个多余按钮——主教练现在能真实记住你从每次专注 15 分钟成长到稳定高能 3 小时的进步，在你快透支前轻声提醒主动小憩回血，并随你越来越独立把做题提示一步步自动撤掉。
+  - **「界面更轻、后台更静」**：下线内部调试台与冗余后台实验循环，把注意力完完整整还给学习本身。
+
+---
+
 ## 2026-12-28 全面取消蒸馏与下游链路业务硬上限 + 直通模型真实输出能力 + 超窗口无损分层 Map-Reduce 归并（10 个后端服务彻底重构）
 
 - **发现来源**：站长实测走查与第一性原理追问（先发现 3 个不同密度章节全被压成 5 张卡与 2,400 字，进一步指出“用户传多少就该正常蒸多少，全书/文件夹、心智模型、因果链、蒸馏查询、输出 Token 都不该设人为业务上限，以免长期积累大量资料后卡脖子”）。

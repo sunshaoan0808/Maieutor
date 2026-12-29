@@ -90,6 +90,23 @@ _CONCEPT_EXACT_NOISE = frozenset({
     "开始可选", "多轮追问", "记录缺口", "用变式题复测", "每次只追问一项", "一次学习闭环",
     "既不充分也不必要条件", "独立补充与覆盖缺口", "可直接配对的学习输入", "按书籍章节查题",
     "给本地 AI 或检索程序", "如何与原书一起使用", "知识补充与易错前提",
+    "目录骨架", "知识骨架", "内容骨架", "工具箱与核心范式", "实践方法论", "案例学习",
+    "优化总结", "质量控制与长期维护", "面试补充与自测", "面试高频考点说明",
+    "基础篇", "进阶篇", "实战篇", "入门篇", "高级篇", "导论篇", "原理篇",
+    "前五章", "结语", "致谢", "参考资料", "延伸阅读", "拓展阅读", "课后习题", "课后练习",
+    "章节小结", "本章小结", "全书总结",
+})
+_CODE_KEYWORD_NOISE = frozenset({
+    # Standalone programming language keywords / literals
+    "if", "else", "elif", "elseif", "for", "while", "do", "return", "yield",
+    "true", "false", "null", "none", "nil", "nan", "undefined",
+    "def", "class", "import", "from", "export", "const", "let", "var",
+    "try", "catch", "except", "finally", "throw", "raise",
+    "break", "continue", "pass", "switch", "case", "default",
+    "void", "public", "private", "protected", "static", "this", "self", "super",
+    "print", "console", "stdout", "stderr",
+    # Standalone URL protocols / host placeholders
+    "http", "https", "ftp", "ftps", "ws", "wss", "www", "localhost", "mailto",
 })
 _FILE_FORMAT_NOISE = frozenset({
     "pdf", "doc", "docx", "ppt", "pptx", "xls", "xlsx", "csv", "tsv", "txt",
@@ -101,6 +118,55 @@ _FILENAME_EXT_RE = re.compile(
     re.IGNORECASE,
 )
 _NUMBERED_OUTLINE_RE = re.compile(r"^\d+(?:\.\d+)*\s*[.、)\-]\s*")
+_NUMBERED_LABEL_NOISE_RE = re.compile(
+    r"^(?:简化|观察|结论|推论|发现|思考|讨论|补充|提示|注意|说明|步骤|阶段|情景|场景|案例|实例|示例|"
+    r"练习|习题|问题|问答|任务|实验|尝试|版本|方案|方法|思路|要点|重点|难点|考点|模块|部分|章节|小节|"
+    r"附录|图|表|式|公式|引理|定理|命题|性质|例子|例题|变式|题型|技巧|策略|原则|规则|建议|总结|小结|"
+    r"启发|启示|感悟|体会|备注|注释)\s*[一二三四五六七八九十\d]+"
+    r"(?:\s*[和与及、,，\-~～]\s*[一二三四五六七八九十\d]+)*"
+    r"(?:的?(?:总结|小结|对比|分析|说明|解释|讨论|补充|验证|推导|证明|回顾))?$"
+)
+_CHAPTER_PART_NOISE_RE = re.compile(
+    r"(?:"
+    r"^[前后]?(?:[一二三四五六七八九十百\d]+|[几多若干])\s*(?:章|节|讲|篇|课|单元|部分)$|"
+    r"^(?:基础|入门|进阶|高级|实战|实践|提高|拓展|专题|综合|导论|绪论|原理|应用|理论|工程|算法|总结|复习|冲刺|开|上|中|下)篇(?:$|[\s\-–—])|"
+    r"章节$|"
+    r"(?:^|[\s\-–—])(?:动手学|从零开始|零基础|从入门到)"
+    r")"
+)
+_VERB_OBJECT_TASK_NOISE_RE = re.compile(
+    r"^(?:"
+    r"维护|"
+    r"部署(?!架构|策略|模式|拓扑)|"
+    r"搭建|"
+    r"构建(?!工具|系统|产物|缓存)|"
+    r"调用(?!栈|约定|链|图|关系|开销)|"
+    r"配置(?!中心|管理)|"
+    r"排查|"
+    r"走向|"
+    r"掌握|"
+    r"动手|"
+    r"理解|"
+    r"深入理解|深入浅出|玩转|搞懂|精通|学会|初探|浅谈|漫谈|聊聊|"
+    r"编写|安装|卸载|修复|解决|实战|"
+    r"利用|通过|采用|"
+    r"将.{2,}(?:融入|引入|转化|转换|映射|部署|应用|结合|集成|接入|迁移|输入|输出|拆分|拆解|合并|封装|编译|打包|作为|视为|看作|转为|变为|放入|写入|加载|传递|送入|交由|交给)|"
+    r"把.{2,}(?:融入|引入|转化|转换|映射|部署|应用|结合|集成|接入|迁移|输入|输出|拆分|拆解|合并|封装|编译|打包|作为|视为|看作|转为|变为|放入|写入|加载|传递|送入|交由|交给)|"
+    r"学习(?:指南|路线|路径|计划|笔记|目标|方法|建议|顺序|闭环|输入|方式|习惯|心得|总结|大纲|手册|攻略|资源|资料)"
+    r")"
+)
+_DECLARATIVE_PROSE_NOISE_RE = re.compile(
+    r"(?:"
+    r"可能会|可能出现|可能发生|可能导致|"
+    r"不需要|无需|不必|不影响|不会影响|不改变|不会|不能|不是|没有|"
+    r"落脚于|立足于|着眼于|取决于|源自于|归结于|归因于|受限于|得益于|侧重于|聚焦于|"
+    r"出发构建|出发设计|出发推导|出发理解|从.{1,16}出发|"
+    r"出现在|存在于|发生在|适用于|用于解决|可以用来|可以用于|能够|可以|"
+    r"意味着|表明|说明了|证明了|体现了|反映了|决定了|导致了|引发了|带来了|"
+    r"之所以|尽管|虽然|但是|然而|只要|只有|无论|不管|除非|否则|而且|并且|从而|进而|因而|于是|甚至|不仅|不但|反而|"
+    r"(?:半小时|小时|分钟|秒钟|\d+\s*(?:秒|分钟|小时|天|周|月|年))内$"
+    r")"
+)
 _CONCEPT_PREFIX_NOISE_RE = re.compile(
     r"^(?:"
     r"下列|那么|若|如果|已知|设|因为|所以|因此|由此|故(?:选|答案)?|则(?:有|下列)?|对于\s*[A-Za-z0-9]|"
@@ -108,6 +174,7 @@ _CONCEPT_PREFIX_NOISE_RE = re.compile(
     r"某(?:工厂|公司|设备|商店|同学|班级|学校|公园|城市|人)|用该图形|中的|的(?:最大|最小|取值)|"
     r"不等式两边|同一个数|"
     r"本次|每组|每次|下面|以下|上面|以上|给|按|用|带着|检查|记录|开始|直接|可直接|"
+    r"最终|最后|首先|其次|然后|接着|此外|总之|由此可见|"
     r"一种|一个|这个|这种|并将|另外|另一半|模板|五维|连接\.|"
     r"知识点[一二三四五六七八九十\d]+|性质\s*\d+|例\s*\d+|典例\s*\d+|变式\s*\d+|题型\s*\d+|"
     r"[A-Da-d]\s*(?:能力提升|综合素养|基础过关|巩固提升)|"
@@ -119,12 +186,18 @@ _CONCEPT_SUFFIX_NOISE_RE = re.compile(
     r"的取值范围(?:是|为)?|的关系(?:是|为)?|的年限为|可以是|思路是|写法为|表达为|表示为|"
     r"出来|使用它|一起使用|均适用|可选|记录|模板|清单|原则|方式|层级|目录|范围|状态|会话|"
     r"版本|来源|输入|查题|程序|复测|追问|评分|闭环|前提|缺口|易错题|"
+    r"总结|小结|说明|指南|手册|攻略|教程|大纲|提纲|导读|导学|总览|概览|综述|自测|"
+    r"(?:实践|学习|工程|复习|开发|面试|工作|教学|阅读|解题|落地|调优)方法论|"
+    r"案例(?:学习|分析|实战|拆解|讲解|研读|复盘)|"
+    r"(?:长期|日常|持续|线上|后期|运维)维护|"
     r"为|是|的|了|呢|吗|吧|啊|则有|故选|中学|附中|学校|实验中学|校考|期中|期末|月考|联考|模拟)$"
 )
 _CONCEPT_CONTAINS_NOISE_RE = re.compile(
     r"(?:_{2,}|（\s*）|\(\s*\)|\.{3,}|……|校考|期中|期末|月考|专题练习|阶段练习|高[一二三]|初[一二三]|"
     r"附属中学|实验中学|单选题|多选题|填空题|解答题|下列(?:选项|结论|不等式|说法|命题)|"
     r"一定成立|正确的是|错误的是|故选|故答案为|取值范围是|最大值是|最小值是|最大值为|最小值为|"
+    r"(?:^面试|面试(?:补充|高频|考点|题|真题|指南|攻略|准备|技巧|复盘|总结|问答|八股|清单|模板|自测))|"
+    r"(?:高频|核心|必考|常考|重点|易错)考点|考点(?:说明|总结|清单|汇总|梳理|解析)|自测|工具箱|"
     r"为什么|如何|怎么|怎样|是否|能否|能不能|可不可以|哪些|什么叫|什么是|多大|多少|均适用|用含字母)"
 )
 _ALIAS_NOISE_INNER_RE = re.compile(
@@ -133,21 +206,40 @@ _ALIAS_NOISE_INNER_RE = re.compile(
 
 
 def is_valid_concept_candidate(name: str, *, from_alias: bool = False, alias_inner: str = "") -> bool:
-    """Reject worksheet boilerplate, question stems, school names, workflow prose, and broken fragments."""
+    """Reject worksheet boilerplate, question stems, school names, workflow prose, task headings, and broken fragments."""
     clean = re.sub(r"\s+", " ", str(name or "")).strip(" -–—:：#.,，。；;()（）[]【】")
     if not (2 <= len(clean) <= 36):
         return False
     lower = clean.lower()
-    if clean in _CONCEPT_EXACT_NOISE or lower in _LATEX_COMMAND_NOISE or lower in _FILE_FORMAT_NOISE:
+    if (
+        clean in _CONCEPT_EXACT_NOISE
+        or lower in _LATEX_COMMAND_NOISE
+        or lower in _FILE_FORMAT_NOISE
+        or lower in _CODE_KEYWORD_NOISE
+        or lower.startswith("www.")
+    ):
         return False
     if _FILENAME_EXT_RE.search(clean):
         return False
     if _NUMBERED_OUTLINE_RE.match(clean):
         return False
+    if _NUMBERED_LABEL_NOISE_RE.match(clean):
+        return False
     if re.fullmatch(r"[\d\s.\-+/*=<>|()（）\[\]【】_]+", clean):
         return False
-    # Reject raw markdown image/formula, colons inside headings/templates, or LaTeX-heavy fragments
-    if "![" in clean or "$" in clean or "\\" in clean or "|" in clean or "：" in clean or ":" in clean:
+    # Reject raw markdown image/formula/code/bold, colons inside headings/templates, or spaced title dashes
+    if (
+        "![" in clean
+        or "$" in clean
+        or "\\" in clean
+        or "|" in clean
+        or "：" in clean
+        or ":" in clean
+        or "`" in clean
+        or "**" in clean
+    ):
+        return False
+    if re.search(r"\s[–—]\s", clean):
         return False
     if re.fullmatch(r"[A-Za-z]\s*[-+*/=<>]\s*[A-Za-z0-9]?", clean):
         return False
@@ -155,13 +247,22 @@ def is_valid_concept_candidate(name: str, *, from_alias: bool = False, alias_inn
         return False
     if re.fullmatch(r"(?:le|ge|leq|geq|neq|lt|gt|eq)\s*[-+]?\d+(?:\.\d+)?", clean, re.IGNORECASE):
         return False
-    # Tighter max length for pure-Chinese names (long pure-CJK strings are prose sentences, not concepts)
+    # Tighter max length for CJK names (long CJK strings are prose sentences/thesis claims, not concepts)
     cjk_count = len(re.findall(r"[\u4e00-\u9fff]", clean))
-    compact_len = len(clean.replace(" ", ""))
-    if cjk_count > 0 and cjk_count == compact_len and cjk_count > 18:
+    if cjk_count > 16:
+        return False
+    if cjk_count >= 12 and re.search(r"[\u4e00-\u9fff]\s+[\u4e00-\u9fff]", clean):
         return False
     # Reject multi-topic compound outline headings like "KV Cache、量化与上下文预算"
     if "、" in clean and ("与" in clean or "和" in clean or "及" in clean or clean.count("、") >= 2):
+        return False
+    if _CHAPTER_PART_NOISE_RE.search(clean):
+        return False
+    if _VERB_OBJECT_TASK_NOISE_RE.search(clean):
+        return False
+    if (clean.startswith("将") or clean.startswith("把")) and len(clean) >= 5:
+        return False
+    if _DECLARATIVE_PROSE_NOISE_RE.search(clean):
         return False
     if _CONCEPT_PREFIX_NOISE_RE.search(clean):
         return False

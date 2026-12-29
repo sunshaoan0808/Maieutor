@@ -276,6 +276,10 @@ async def _grounded_candidate(
     name = name.strip()
     if not 2 <= len(name) <= MAX_NAME_LENGTH:
         return None
+    from app.services.concept_graph_service import is_valid_concept_candidate
+
+    if not is_valid_concept_candidate(name):
+        return None
     pos = text.find(name)
     if pos < 0:
         return None
@@ -345,6 +349,8 @@ def build_chapter_extraction_prompt(chapter_title: str, chapter_content: str) ->
         '"edges":[{"from":"概念A","to":"概念B",'
         '"type":"prerequisite_of|part_of|related_to|example_of|contradicts"}]}\n'
         f"要求：concepts 最多 {MAX_CONCEPTS_PER_CHAPTER} 个；"
+        "只抽取可独立学习与检验的学科核心概念、定理、算法、架构或专业术语，"
+        "不要抽取目录/章节标题、面试/自测指南、动宾操作任务或完整陈述句；"
         "prerequisite_of 表示 from 是 to 的先修知识；关系不确定时宁缺毋滥。\n"
         + wrap_untrusted_context(
             "章节内容",
@@ -454,6 +460,8 @@ async def extract_chapter_concepts_llm(
 
 async def backfill_wrong_question_concepts(db: AsyncSession, user_id: int) -> dict[str, int]:
     """把错题的 knowledge_point 字符串回填为概念实体 + TESTS 挂接 + concept_id 外键。"""
+    from app.services.concept_graph_service import is_valid_concept_candidate
+
     result = await db.execute(
         select(WrongQuestion).where(
             WrongQuestion.user_id == user_id,
@@ -464,7 +472,10 @@ async def backfill_wrong_question_concepts(db: AsyncSession, user_id: int) -> di
     updated = 0
     linked = 0
     for wrong in result.scalars().all():
-        concept = await upsert_concept(db, user_id, str(wrong.knowledge_point or ""), source="backfill")
+        kp = str(wrong.knowledge_point or "").strip()
+        if not is_valid_concept_candidate(kp):
+            continue
+        concept = await upsert_concept(db, user_id, kp, source="backfill")
         if not concept:
             continue
         wrong.concept_id = concept.id

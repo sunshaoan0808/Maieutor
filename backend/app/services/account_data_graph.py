@@ -49,6 +49,7 @@ EXPORT_DENY_COLUMNS = frozenset({
     "account_exports.file_path", "chapter_quiz_attempts.lease_token",
     "external_event_inbox.lease_token", "external_event_inbox.payload_ref",
     "obsidian_sync_schedules.vault_ref", "obsidian_sync_schedules.lease_token",
+    "external_mcp_servers.encrypted_auth_token",
 })
 SAFE_SENSITIVE_COLUMNS = frozenset({
     "users.password_changed_at", "agent_jobs.cancel_requested_at",
@@ -88,6 +89,7 @@ JSON_REDACT_COLUMNS = frozenset({
     "chapter_quiz_attempts.wrong_question_ids_json",
     "question_sources.options_json", "question_sources.answer_source_ref",
     "question_sources.page_image_refs", "question_analyses.payload_json",
+    "external_mcp_servers.cached_tools_json",
 })
 _SECRET_TERMS = ("password", "token", "secret", "api_key", "apikey",
                  "credential", "authorization", "cookie", "private_key")

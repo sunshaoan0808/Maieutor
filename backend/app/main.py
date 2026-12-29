@@ -156,8 +156,11 @@ def _agent_runtime_worker_allowed() -> bool:
 
 
 def _knowledge_extraction_worker_allowed() -> bool:
-    """The V2 master switch owns both SQLite and PostgreSQL consumers."""
-    return bool(settings.KNOWLEDGE_V2_ENABLED)
+    """Opt-in background consumer for Knowledge V2 extraction runs."""
+    return bool(
+        settings.KNOWLEDGE_V2_ENABLED
+        and settings.KNOWLEDGE_EXTRACTION_WORKER_ENABLED
+    )
 
 
 def create_knowledge_extraction_worker(session_factory):
@@ -174,13 +177,14 @@ def create_knowledge_extraction_worker(session_factory):
 
 
 def _knowledge_projection_worker_allowed() -> bool:
-    """Run the projection worker when any rebuildable knowledge projection is enabled."""
+    """Run the projection worker when explicitly enabled alongside a rebuildable projection."""
     sparse_enabled = (
         str(settings.KNOWLEDGE_SPARSE_BACKEND or "reference").strip().casefold()
         != "reference"
     )
     return bool(
         settings.KNOWLEDGE_V2_ENABLED
+        and settings.KNOWLEDGE_PROJECTION_WORKER_ENABLED
         and (settings.KNOWLEDGE_EMBEDDING_ENABLED or sparse_enabled)
     )
 
@@ -804,9 +808,10 @@ from app.routers import materials, pomodoro, rag, plans, ai_settings, chat, conv
 
 from app.routers import plan_proposals
 from app.routers import sync as sync_router
-from app.routers import external_connectors, personal_access_tokens
+from app.routers import external_connectors, external_mcp, personal_access_tokens
 
 app.include_router(sync_router.router, prefix="/api/sync", tags=["离线同步"])
+app.include_router(external_mcp.router, prefix="/api/connectors", tags=["外部 MCP"])
 app.include_router(external_connectors.router, prefix="/api/connectors", tags=["外部连接"])
 app.include_router(personal_access_tokens.router, prefix="/api/oauth", tags=["已连接应用"])
 app.include_router(auth.router, prefix="/api/auth", tags=["认证"])

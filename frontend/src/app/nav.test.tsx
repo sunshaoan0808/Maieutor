@@ -48,8 +48,11 @@ it('keeps every page reachable from the command palette with unique paths', () =
   expect(new Set(paths).size).toBe(paths.length)
 })
 
-it('shows insight hub to newcomers and omits redundant /progress from EXTRA_DESTINATIONS', () => {
+it('shows insight hub to newcomers and omits internal/redundant destinations from EXTRA_DESTINATIONS', () => {
   const insight = HUB_NAV.find(entry => entry.key === 'insight')
   expect(insight?.needsData).toBeFalsy()
   expect(EXTRA_DESTINATIONS.some(d => d.path === '/progress')).toBe(false)
+  expect(EXTRA_DESTINATIONS.some(d => d.path === '/agent')).toBe(false)
+  expect(EXTRA_DESTINATIONS.some(d => d.path === '/knowledge-lab')).toBe(false)
+  expect(PAGE_DESTINATIONS.some(d => d.path === '/agent' || d.path === '/knowledge-lab')).toBe(false)
 })

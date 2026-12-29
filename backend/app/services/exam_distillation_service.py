@@ -19,7 +19,7 @@ from typing import Any
 from uuid import uuid4
 
 from pydantic import BaseModel, Field
-from sqlalchemy import select
+from sqlalchemy import case, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.ai.base import close_provider_safely
@@ -38,7 +38,11 @@ from app.services.agent_job_recovery_service import (
 from app.services.context_builder import estimate_tokens
 from app.services.context_policy import relevance
 from app.services.folder_mindmap_service import FOLDER_SEP, natural_sort_key, parse_material_folder_parts
-from app.services.material_distillation_service import EXTRACTOR_VERSION, content_hash
+from app.services.material_distillation_service import (
+    EXTRACTOR_VERSION,
+    content_hash,
+    prefer_current_extractor_version_order,
+)
 from app.services.question_distillation_service import (
     _resolve_provider_profile,
     determine_model_tier,
@@ -442,19 +446,22 @@ async def retrieve_relevant_exam_context(
 
     selected_materials = ordered[:max_files]
     selected_ids = [int(m.id) for m in selected_materials]
-    distilled_rows = {
-        int(r.material_id): r
-        for r in (await db.scalars(
-            select(MaterialDistillation)
-            .where(
-                MaterialDistillation.user_id == int(user_id),
-                MaterialDistillation.material_id.in_(selected_ids),
-                MaterialDistillation.scope == "exam",
-                MaterialDistillation.status.in_(("auto_verified", "human_confirmed")),
-            )
-            .order_by(MaterialDistillation.updated_at.desc())
-        )).all()
-    }
+    distilled_rows: dict[int, MaterialDistillation] = {}
+    for r in (await db.scalars(
+        select(MaterialDistillation)
+        .where(
+            MaterialDistillation.user_id == int(user_id),
+            MaterialDistillation.material_id.in_(selected_ids),
+            MaterialDistillation.scope == "exam",
+            MaterialDistillation.status.in_(("auto_verified", "human_confirmed")),
+        )
+        .order_by(
+            prefer_current_extractor_version_order(),
+            MaterialDistillation.updated_at.desc(),
+            MaterialDistillation.id.desc(),
+        )
+    )).all():
+        distilled_rows.setdefault(int(r.material_id), r)
 
     parts: list[str] = []
     sources: list[dict[str, Any]] = []
@@ -531,32 +538,100 @@ async def queue_exam_distillation(
     material_id: int,
     *,
     source_hash_val: str,
+    force_retry: bool = False,
+    force: bool = False,
+    preserve_human_confirmed: bool = False,
     now: datetime | None = None,
 ) -> bool:
     """Idempotently enqueue silent exam playbook distillation."""
     current = now or utc_now_db()
-    existing = await db.scalar(
-        select(MaterialDistillation.id).where(
+    if not force or preserve_human_confirmed:
+        human_locked = await db.scalar(
+            select(MaterialDistillation.id).where(
+                MaterialDistillation.user_id == int(user_id),
+                MaterialDistillation.material_id == int(material_id),
+                MaterialDistillation.scope_key == "exam",
+                MaterialDistillation.status == "human_confirmed",
+            )
+        )
+        if human_locked is not None:
+            return False
+
+    if not force_retry and not force:
+        # Silent background queueing preserves legacy v1 and disabled exam rows untouched.
+        existing_stmt = select(MaterialDistillation.id).where(
             MaterialDistillation.user_id == int(user_id),
             MaterialDistillation.material_id == int(material_id),
             MaterialDistillation.scope_key == "exam",
-            MaterialDistillation.source_hash == source_hash_val,
-            MaterialDistillation.extractor_version == EXTRACTOR_VERSION,
+            MaterialDistillation.status.in_(("auto_verified", "human_confirmed", "disabled")),
         )
-    )
-    if existing is not None:
-        return False
-    run_key = f"examdistill:{user_id}:{material_id}:{source_hash_val[:16]}:{EXTRACTOR_VERSION}"
-    has_job = await db.scalar(
-        select(AgentJob.id).where(
+        if source_hash_val:
+            existing_stmt = existing_stmt.where(MaterialDistillation.source_hash == source_hash_val)
+        if await db.scalar(existing_stmt) is not None:
+            return False
+    elif not force or preserve_human_confirmed:
+        existing_v2_stmt = select(MaterialDistillation.id).where(
+            MaterialDistillation.user_id == int(user_id),
+            MaterialDistillation.material_id == int(material_id),
+            MaterialDistillation.scope_key == "exam",
+            MaterialDistillation.extractor_version == EXTRACTOR_VERSION,
+            MaterialDistillation.status.in_(("auto_verified", "human_confirmed")),
+        )
+        if source_hash_val:
+            existing_v2_stmt = existing_v2_stmt.where(MaterialDistillation.source_hash == source_hash_val)
+        if await db.scalar(existing_v2_stmt) is not None:
+            return False
+
+    active_job = await db.scalar(
+        select(AgentJob).where(
             AgentJob.user_id == int(user_id),
             AgentJob.agent == EXAM_DISTILL_AGENT,
-            AgentJob.run_key == run_key,
-            AgentJob.status.in_(("pending", "running", "completed")),
-        )
+            AgentJob.task == "distill_exam",
+            AgentJob.status.in_(("pending", "running")),
+        ).where(AgentJob.run_key.like(f"examdistill:{user_id}:{material_id}:%"))
+        .limit(1)
     )
-    if has_job is not None:
+    if active_job is not None:
+        if active_job.status == "pending" and force and not bool((active_job.payload or {}).get("force")):
+            active_job.payload = {
+                **(active_job.payload or {}),
+                "force": True,
+                **({"preserve_human_confirmed": True} if preserve_human_confirmed else {}),
+            }
+            await db.flush()
+            return True
         return False
+
+    run_key = f"examdistill:{user_id}:{material_id}:{source_hash_val[:16]}:{EXTRACTOR_VERSION}"
+    job_payload = {
+        "material_id": int(material_id),
+        "source_hash": source_hash_val,
+        **({"force": True} if force else {}),
+        **({"preserve_human_confirmed": True} if preserve_human_confirmed else {}),
+    }
+    same_key_job = await db.scalar(
+        select(AgentJob).where(
+            AgentJob.user_id == int(user_id),
+            AgentJob.run_key == run_key,
+        ).limit(1)
+    )
+    if same_key_job is not None:
+        if same_key_job.status == "completed" and not force_retry and not force:
+            return False
+        if same_key_job.status != "failed" and not force_retry and not force:
+            return False
+        same_key_job.status = "pending"
+        same_key_job.scheduled_for = current
+        same_key_job.started_at = None
+        same_key_job.finished_at = None
+        same_key_job.lease_owner = None
+        same_key_job.lease_expires_at = None
+        same_key_job.result = None
+        same_key_job.attempt_count = int(same_key_job.attempt_count or 0) + 1
+        same_key_job.payload = job_payload
+        await db.flush()
+        return True
+
     db.add(AgentJob(
         id=uuid4().hex,
         user_id=int(user_id),
@@ -565,7 +640,7 @@ async def queue_exam_distillation(
         scenario=EXAM_DISTILL_SCENARIO,
         status="pending",
         run_key=run_key,
-        payload={"material_id": int(material_id), "source_hash": source_hash_val},
+        payload=job_payload,
         scheduled_for=current,
         created_at=current,
     ))
@@ -865,6 +940,7 @@ async def run_exam_distillation(
     now: datetime | None = None,
     provider_override=None,
     force: bool = False,
+    preserve_human_confirmed: bool = False,
 ) -> dict[str, Any]:
     """Run one zero-lock silent exam splitting + dynamic-batch playbook distillation pass."""
     current = now or utc_now_db()
@@ -900,6 +976,21 @@ async def run_exam_distillation(
         if len(text) < 40:
             return {"status": "skipped", "reason": "too_short"}
         s_hash = content_hash(text)
+        if not force or preserve_human_confirmed:
+            human_locked_exam = await db.scalar(
+                select(MaterialDistillation.id).where(
+                    MaterialDistillation.user_id == int(user_id),
+                    MaterialDistillation.material_id == int(material_id),
+                    MaterialDistillation.scope_key == "exam",
+                    MaterialDistillation.status == "human_confirmed",
+                )
+            )
+            if human_locked_exam is not None:
+                return {
+                    "status": "skipped",
+                    "reason": "human_confirmed_protected",
+                    "distillation_id": int(human_locked_exam),
+                }
         already = await db.scalar(
             select(MaterialDistillation.id).where(
                 MaterialDistillation.user_id == int(user_id),
@@ -1051,6 +1142,21 @@ async def run_exam_distillation(
         )
         if live_mat is None or content_hash(live_mat.content or "") != s_hash:
             return {"status": "skipped", "reason": "source_changed"}
+        if not force or preserve_human_confirmed:
+            human_locked_write = await db.scalar(
+                select(MaterialDistillation.id).where(
+                    MaterialDistillation.user_id == int(user_id),
+                    MaterialDistillation.material_id == int(material_id),
+                    MaterialDistillation.scope_key == "exam",
+                    MaterialDistillation.status == "human_confirmed",
+                )
+            )
+            if human_locked_write is not None:
+                return {
+                    "status": "skipped",
+                    "reason": "human_confirmed_protected",
+                    "distillation_id": int(human_locked_write),
+                }
 
         existing_row = await db.scalar(
             select(MaterialDistillation).where(
@@ -1061,6 +1167,29 @@ async def run_exam_distillation(
                 MaterialDistillation.extractor_version == EXTRACTOR_VERSION,
             )
         )
+        if existing_row is None:
+            existing_row = await db.scalar(
+                select(MaterialDistillation)
+                .where(
+                    MaterialDistillation.user_id == int(user_id),
+                    MaterialDistillation.material_id == int(material_id),
+                    MaterialDistillation.scope_key == "exam",
+                    MaterialDistillation.extractor_version != EXTRACTOR_VERSION,
+                    MaterialDistillation.status != "reverted",
+                )
+                .order_by(
+                    case((MaterialDistillation.source_hash == s_hash, 0), else_=1).asc(),
+                    MaterialDistillation.updated_at.desc(),
+                    MaterialDistillation.id.desc(),
+                )
+                .limit(1)
+            )
+        if existing_row is not None and existing_row.status == "human_confirmed" and (not force or preserve_human_confirmed):
+            return {
+                "status": "skipped",
+                "reason": "human_confirmed_protected",
+                "distillation_id": int(existing_row.id),
+            }
         if existing_row is None:
             row = MaterialDistillation(
                 user_id=int(user_id),
@@ -1080,6 +1209,8 @@ async def run_exam_distillation(
             db.add(row)
         else:
             existing_row.previous_payload_json = existing_row.payload_json
+            existing_row.source_hash = s_hash
+            existing_row.extractor_version = EXTRACTOR_VERSION
             existing_row.status = "auto_verified"
             existing_row.summary_index = playbook.get("summary_index") or ""
             existing_row.payload_json = full_payload
@@ -1159,7 +1290,18 @@ async def run_due_exam_distillations(sessions, *, limit: int = 2) -> int:
             locked.started_at = claim_now
             locked.lease_expires_at = claim_now + timedelta(seconds=distillation_lease_seconds())
             locked.attempt_count = int(locked.attempt_count or 0) + 1
-        outcome = await run_exam_distillation(sessions, uid, int(payload.get("material_id") or 0), now=now)
+        exam_kw: dict[str, Any] = {}
+        if payload.get("force"):
+            exam_kw["force"] = True
+        if payload.get("preserve_human_confirmed"):
+            exam_kw["preserve_human_confirmed"] = True
+        outcome = await run_exam_distillation(
+            sessions,
+            uid,
+            int(payload.get("material_id") or 0),
+            now=now,
+            **exam_kw,
+        )
         status = outcome.get("status")
         reason = str(outcome.get("reason") or "")
         is_transient_skip = status == "skipped" and reason in TRANSIENT_SKIP_REASONS

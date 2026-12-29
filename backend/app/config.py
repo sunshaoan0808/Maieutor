@@ -219,6 +219,7 @@ class Settings(BaseSettings):
         ge=1_024,
         le=50_000_000,
     )
+    KNOWLEDGE_EXTRACTION_WORKER_ENABLED: bool = False
     KNOWLEDGE_EXTRACTION_WORKER_POLL_INTERVAL_SECONDS: float = Field(
         default=2.0,
         gt=0,
@@ -253,6 +254,7 @@ class Settings(BaseSettings):
     # Expensive canonical signature verification is available for diagnostics;
     # normal lifecycle uses write-time dirty markers plus SQL display revalidation.
     KNOWLEDGE_SPARSE_VERIFY_SIGNATURE: bool = False
+    KNOWLEDGE_PROJECTION_WORKER_ENABLED: bool = False
     KNOWLEDGE_PROJECTION_WORKER_POLL_INTERVAL_SECONDS: float = Field(
         default=2.0,
         gt=0,

@@ -6,7 +6,6 @@ import {
   Cpu,
   Link2,
   Palette,
-  Quote,
   ScrollText,
   Search,
   ServerCog,
@@ -28,7 +27,6 @@ const AISection = lazy(() => import('./sections/AISection').then(m => ({ default
 const CoachSection = lazy(() => import('./sections/CoachSection').then(m => ({ default: m.CoachSection })))
 const PromptsSection = lazy(() => import('./sections/PromptsSection').then(m => ({ default: m.PromptsSection })))
 const SkillsSection = lazy(() => import('./sections/SkillsSection').then(m => ({ default: m.SkillsSection })))
-const MotivationSection = lazy(() => import('./sections/MotivationSection').then(m => ({ default: m.MotivationSection })))
 const SystemSection = lazy(() => import('./sections/SystemSection').then(m => ({ default: m.SystemSection })))
 const AccountSection = lazy(() => import('./sections/AccountSection').then(m => ({ default: m.AccountSection })))
 const AdminSection = lazy(() => import('./sections/AdminSection').then(m => ({ default: m.AdminSection })))
@@ -47,7 +45,6 @@ interface SectionMeta {
 const SECTIONS: SectionMeta[] = [
   { key: 'appearance', group: 'study', keywords: '主题 浅色 深色 背景 透明度 导航 外观 theme dark light', get label() { return tr('外观') }, icon: <Palette />, get title() { return tr('外观') }, get desc() { return tr('主题、背景图与导航显示') } },
   { key: 'coach', group: 'study', keywords: '教练 提醒 免打扰 时区 人格 伙伴 复习 reminder persona', get label() { return tr('教练与提醒') }, icon: <Bell />, get title() { return tr('教练与提醒') }, get desc() { return tr('教练性格、提醒节奏与伙伴外观') } },
-  { key: 'motivation', group: 'study', keywords: '激励 语录 名言 轮换 quote', get label() { return tr('激励语录') }, icon: <Quote />, get title() { return tr('激励语录') }, get desc() { return tr('今天与专注页的励志语录') } },
   { key: 'ai', group: 'ai', keywords: '模型 ai api key 连接 扫描识别 ocr 联网 检索 model provider', get label() { return tr('AI 模型') }, icon: <Cpu />, get title() { return tr('AI 模型') }, get desc() { return tr('模型连接、默认模型与联网检索') } },
   { key: 'prompts', group: 'ai', keywords: '提示词 prompt 场景 模板', get label() { return tr('提示词') }, icon: <ScrollText />, get title() { return tr('提示词') }, get desc() { return tr('自定义各学习场景的教学提示词') } },
   { key: 'skills', group: 'ai', keywords: '技能 skill 指令 斜杠 workflow', get label() { return tr('聊天技能') }, icon: <WandSparkles />, get title() { return tr('Skill 管理') }, get desc() { return tr('管理 / 快捷指令与工作流') } },
@@ -293,7 +290,6 @@ export function SettingsDialog() {
                     {current.key === 'coach' && <CoachSection />}
                     {current.key === 'prompts' && <PromptsSection initialKey={arg ?? undefined} onDirtyChange={registerDirty} />}
                     {current.key === 'skills' && <SkillsSection />}
-                    {current.key === 'motivation' && <MotivationSection />}
                     {current.key === 'connections' && <ConnectionsSection />}
                     {current.key === 'system' && <SystemSection />}
                   </Suspense>

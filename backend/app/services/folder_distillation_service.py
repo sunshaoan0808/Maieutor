@@ -15,7 +15,7 @@ from datetime import datetime
 from typing import Any
 from uuid import uuid4
 
-from sqlalchemy import select
+from sqlalchemy import case, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.ai.base import close_provider_safely
@@ -30,6 +30,7 @@ from app.services.material_distillation_service import (
     CHAPTER_DISTILL_AGENT,
     EXTRACTOR_VERSION,
     cancel_material_distillation,
+    prefer_current_extractor_version_order,
     queue_book_background_chapters,
     synthesize_items_lossless,
 )
@@ -129,7 +130,11 @@ async def get_folder_distillation_overview(
             MaterialDistillation.material_id.in_(mat_ids),
             MaterialDistillation.status != "reverted",
         )
-        .order_by(MaterialDistillation.updated_at.desc(), MaterialDistillation.id.desc())
+        .order_by(
+            prefer_current_extractor_version_order(),
+            MaterialDistillation.updated_at.desc(),
+            MaterialDistillation.id.desc(),
+        )
     )).all())
 
     folder_row: MaterialDistillation | None = None
@@ -141,7 +146,10 @@ async def get_folder_distillation_overview(
         if r.status not in ("auto_verified", "human_confirmed"):
             continue
         mid = int(r.material_id)
-        slot = mat_best.setdefault(mid, {"book": None, "document": None, "chapters": 0, "summary": ""})
+        slot = mat_best.setdefault(
+            mid,
+            {"book": None, "document": None, "chapters": 0, "_chapter_ids": set(), "summary": ""},
+        )
         if r.scope == "book" and slot["book"] is None:
             slot["book"] = r
             slot["summary"] = str(r.summary_index or "")[:200]
@@ -150,7 +158,10 @@ async def get_folder_distillation_overview(
             if not slot["summary"]:
                 slot["summary"] = str(r.summary_index or "")[:200]
         elif r.scope == "chapter":
-            slot["chapters"] += 1
+            cid = int(r.chapter_id or r.id)
+            if cid not in slot["_chapter_ids"]:
+                slot["_chapter_ids"].add(cid)
+                slot["chapters"] += 1
             if not slot["summary"]:
                 slot["summary"] = str(r.summary_index or "")[:200]
 
@@ -315,6 +326,7 @@ async def get_folder_distillation_overview(
         folder_dict = {
             "id": int(folder_row.id),
             "folder_path": norm,
+            "extractor_version": folder_row.extractor_version,
             "status": folder_row.status,
             "summary_index": folder_row.summary_index or "",
             "payload": folder_row.payload_json or {},
@@ -348,6 +360,10 @@ async def queue_folder_distillation(
     folder_path: str,
     *,
     force_retry: bool = False,
+    force: bool = False,
+    preserve_human_confirmed: bool = False,
+    only_folder_synthesis: bool = False,
+    delay_seconds: int | None = None,
     now: datetime | None = None,
 ) -> int:
     """Queue un-distilled member materials inside a folder and enqueue cross-doc synthesis when ready."""
@@ -356,28 +372,79 @@ async def queue_folder_distillation(
     if not norm or not mats:
         return 0
     queued = 0
-    for idx, m in enumerate(mats):
-        if str(m.content_status or "") == "scanned" and len(str(m.content or "").strip()) < 120:
-            continue
-        added = await queue_book_background_chapters(
-            db,
-            int(user_id),
-            int(m.id),
-            initial_delay_seconds=0 if idx == 0 else idx * 12,
-            stagger_seconds=12,
-            force_retry=force_retry,
-            now=current,
-        )
-        queued += added
+    if not only_folder_synthesis:
+        for idx, m in enumerate(mats):
+            if str(m.content_status or "") == "scanned" and len(str(m.content or "").strip()) < 120:
+                continue
+            added = await queue_book_background_chapters(
+                db,
+                int(user_id),
+                int(m.id),
+                initial_delay_seconds=0 if idx == 0 else idx * 12,
+                stagger_seconds=12,
+                force_retry=force_retry,
+                now=current,
+            )
+            queued += added
 
     # Also enqueue folder synthesis job if >= FOLDER_MIN_DISTILLED_MATERIALS are already ready (or will be)
     overview = await get_folder_distillation_overview(db, user_id, norm)
     distilled_cnt = int(overview["progress"]["distilled_materials"])
-    if distilled_cnt >= FOLDER_MIN_DISTILLED_MATERIALS or (len(mats) >= FOLDER_MIN_DISTILLED_MATERIALS and queued > 0):
+    should_queue_folder = (
+        only_folder_synthesis
+        or distilled_cnt >= FOLDER_MIN_DISTILLED_MATERIALS
+        or (len(mats) >= FOLDER_MIN_DISTILLED_MATERIALS and queued > 0)
+    )
+    if should_queue_folder:
         f_key = folder_scope_key(norm)
-        run_key = f"folderdistill:{user_id}:{f_key}:{distilled_cnt}:{EXTRACTOR_VERSION}"
+        if not force or preserve_human_confirmed:
+            human_locked = await db.scalar(
+                select(MaterialDistillation.id).where(
+                    MaterialDistillation.user_id == int(user_id),
+                    MaterialDistillation.scope == "folder",
+                    MaterialDistillation.scope_key == f_key,
+                    MaterialDistillation.status == "human_confirmed",
+                )
+            )
+            if human_locked is not None:
+                return queued
+        if not force_retry and not force:
+            existing_any_folder = await db.scalar(
+                select(MaterialDistillation.id).where(
+                    MaterialDistillation.user_id == int(user_id),
+                    MaterialDistillation.scope == "folder",
+                    MaterialDistillation.scope_key == f_key,
+                    MaterialDistillation.status.in_(("auto_verified", "human_confirmed", "disabled")),
+                )
+            )
+            if existing_any_folder is not None:
+                return queued
+        elif not force or preserve_human_confirmed:
+            existing_v2_folder = await db.scalar(
+                select(MaterialDistillation.id).where(
+                    MaterialDistillation.user_id == int(user_id),
+                    MaterialDistillation.scope == "folder",
+                    MaterialDistillation.scope_key == f_key,
+                    MaterialDistillation.extractor_version == EXTRACTOR_VERSION,
+                    MaterialDistillation.status.in_(("auto_verified", "human_confirmed")),
+                )
+            )
+            if existing_v2_folder is not None:
+                return queued
+
+        run_key = (
+            f"folderdistill:{user_id}:{f_key}:upgrade:{EXTRACTOR_VERSION}"
+            if only_folder_synthesis else
+            f"folderdistill:{user_id}:{f_key}:{distilled_cnt}:{EXTRACTOR_VERSION}"
+        )
+        job_payload = {
+            "folder_path": norm,
+            "anchor_material_id": int(mats[0].id),
+            **({"force": True} if force else {}),
+            **({"preserve_human_confirmed": True} if preserve_human_confirmed else {}),
+        }
         existing_active = await db.scalar(
-            select(AgentJob.id).where(
+            select(AgentJob).where(
                 AgentJob.user_id == int(user_id),
                 AgentJob.agent == CHAPTER_DISTILL_AGENT,
                 AgentJob.task == "distill_folder",
@@ -385,37 +452,53 @@ async def queue_folder_distillation(
                 AgentJob.run_key.like(f"folderdistill:{user_id}:{f_key}:%"),
             ).limit(1)
         )
-        if existing_active is None:
-            same_key = await db.scalar(
-                select(AgentJob).where(AgentJob.user_id == int(user_id), AgentJob.run_key == run_key).limit(1)
-            )
-            delay_s = 0 if distilled_cnt >= FOLDER_MIN_DISTILLED_MATERIALS else 90
-            sched = current if delay_s == 0 else current + __import__("datetime").timedelta(seconds=delay_s)
-            if same_key is not None:
-                if force_retry or same_key.status == "failed":
-                    same_key.status = "pending"
-                    same_key.scheduled_for = sched
-                    same_key.started_at = None
-                    same_key.finished_at = None
-                    same_key.result = None
-                    same_key.payload = {"folder_path": norm, "anchor_material_id": int(mats[0].id)}
-                    await db.flush()
-                    queued += 1
-            else:
-                db.add(AgentJob(
-                    id=uuid4().hex,
-                    user_id=int(user_id),
-                    agent=CHAPTER_DISTILL_AGENT,
-                    task="distill_folder",
-                    scenario=FOLDER_DISTILL_SCENARIO,
-                    status="pending",
-                    run_key=run_key,
-                    payload={"folder_path": norm, "anchor_material_id": int(mats[0].id)},
-                    scheduled_for=sched,
-                    created_at=current,
-                ))
+        if existing_active is not None:
+            if existing_active.status == "pending" and force and not bool((existing_active.payload or {}).get("force")):
+                existing_active.payload = {
+                    **(existing_active.payload or {}),
+                    "force": True,
+                    **({"preserve_human_confirmed": True} if preserve_human_confirmed else {}),
+                }
                 await db.flush()
                 queued += 1
+            return queued
+
+        same_key = await db.scalar(
+            select(AgentJob).where(AgentJob.user_id == int(user_id), AgentJob.run_key == run_key).limit(1)
+        )
+        delay_s = (
+            max(0, int(delay_seconds))
+            if delay_seconds is not None
+            else (0 if distilled_cnt >= FOLDER_MIN_DISTILLED_MATERIALS else 90)
+        )
+        sched = current if delay_s == 0 else current + __import__("datetime").timedelta(seconds=delay_s)
+        if same_key is not None:
+            if force_retry or force or same_key.status == "failed":
+                same_key.status = "pending"
+                same_key.scheduled_for = sched
+                same_key.started_at = None
+                same_key.finished_at = None
+                same_key.lease_owner = None
+                same_key.lease_expires_at = None
+                same_key.result = None
+                same_key.payload = job_payload
+                await db.flush()
+                queued += 1
+        else:
+            db.add(AgentJob(
+                id=uuid4().hex,
+                user_id=int(user_id),
+                agent=CHAPTER_DISTILL_AGENT,
+                task="distill_folder",
+                scenario=FOLDER_DISTILL_SCENARIO,
+                status="pending",
+                run_key=run_key,
+                payload=job_payload,
+                scheduled_for=sched,
+                created_at=current,
+            ))
+            await db.flush()
+            queued += 1
     return queued
 
 
@@ -469,6 +552,7 @@ async def run_folder_distillation(
     now: datetime | None = None,
     provider_override=None,
     force: bool = False,
+    preserve_human_confirmed: bool = False,
 ) -> dict[str, Any]:
     """Zero-lock cross-document Reduce synthesis across distilled materials in ``folder_path``."""
     current = now or utc_now_db()
@@ -505,12 +589,22 @@ async def run_folder_distillation(
                 MaterialDistillation.scope.in_(("book", "document", "chapter")),
                 MaterialDistillation.status.in_(("auto_verified", "human_confirmed")),
             )
-            .order_by(MaterialDistillation.material_id.asc(), MaterialDistillation.updated_at.desc())
+            .order_by(
+                MaterialDistillation.material_id.asc(),
+                prefer_current_extractor_version_order(),
+                MaterialDistillation.updated_at.desc(),
+                MaterialDistillation.id.desc(),
+            )
         )).all())
 
         per_mat: dict[int, dict[str, Any]] = {}
+        seen_scope_keys: set[tuple[int, str]] = set()
         for r in rows:
             mid = int(r.material_id)
+            sk = (mid, str(r.scope_key or ""))
+            if sk in seen_scope_keys:
+                continue
+            seen_scope_keys.add(sk)
             slot = per_mat.setdefault(mid, {"title": mat_title_map.get(mid, ""), "summary": "", "points": [], "hashes": []})
             slot["hashes"].append(r.source_hash)
             payload = r.payload_json if isinstance(r.payload_json, dict) else {}
@@ -545,6 +639,21 @@ async def run_folder_distillation(
 
         f_key = folder_scope_key(norm)
         anchor_mid = sorted(per_mat.keys())[0]
+        if not force or preserve_human_confirmed:
+            human_locked_folder = await db.scalar(
+                select(MaterialDistillation.id).where(
+                    MaterialDistillation.user_id == int(user_id),
+                    MaterialDistillation.scope == "folder",
+                    MaterialDistillation.scope_key == f_key,
+                    MaterialDistillation.status == "human_confirmed",
+                )
+            )
+            if human_locked_folder is not None:
+                return {
+                    "status": "skipped",
+                    "reason": "human_confirmed_protected",
+                    "distillation_id": int(human_locked_folder),
+                }
         existing_same = await db.scalar(
             select(MaterialDistillation.id).where(
                 MaterialDistillation.user_id == int(user_id),
@@ -618,6 +727,21 @@ async def run_folder_distillation(
 
     async with sessions.begin() as db:
         await lock_user_mutation(db, user_id)
+        if not force or preserve_human_confirmed:
+            human_locked_write = await db.scalar(
+                select(MaterialDistillation.id).where(
+                    MaterialDistillation.user_id == int(user_id),
+                    MaterialDistillation.scope == "folder",
+                    MaterialDistillation.scope_key == f_key,
+                    MaterialDistillation.status == "human_confirmed",
+                )
+            )
+            if human_locked_write is not None:
+                return {
+                    "status": "skipped",
+                    "reason": "human_confirmed_protected",
+                    "distillation_id": int(human_locked_write),
+                }
         existing_row = await db.scalar(
             select(MaterialDistillation).where(
                 MaterialDistillation.user_id == int(user_id),
@@ -627,7 +751,39 @@ async def run_folder_distillation(
                 MaterialDistillation.extractor_version == EXTRACTOR_VERSION,
             )
         )
+        upgraded_from_version: str | None = None
+        if existing_row is None:
+            legacy_row = await db.scalar(
+                select(MaterialDistillation)
+                .where(
+                    MaterialDistillation.user_id == int(user_id),
+                    MaterialDistillation.scope == "folder",
+                    MaterialDistillation.scope_key == f_key,
+                    MaterialDistillation.extractor_version != EXTRACTOR_VERSION,
+                    MaterialDistillation.status != "reverted",
+                )
+                .order_by(
+                    case((MaterialDistillation.source_hash == combined_hash, 0), else_=1).asc(),
+                    MaterialDistillation.updated_at.desc(),
+                    MaterialDistillation.id.desc(),
+                )
+                .limit(1)
+            )
+            if legacy_row is not None:
+                upgraded_from_version = str(legacy_row.extractor_version or "v1")
+                existing_row = legacy_row
+        if existing_row is not None and existing_row.status == "human_confirmed" and (not force or preserve_human_confirmed):
+            return {
+                "status": "skipped",
+                "reason": "human_confirmed_protected",
+                "distillation_id": int(existing_row.id),
+            }
         if existing_row is not None:
+            existing_row.previous_payload_json = existing_row.payload_json
+            existing_row.material_id = int(anchor_mid)
+            existing_row.source_hash = combined_hash
+            existing_row.extractor_version = EXTRACTOR_VERSION
+            existing_row.status = "auto_verified"
             existing_row.summary_index = payload.get("summary_index") or ""
             existing_row.payload_json = payload
             existing_row.model_name = model_name
@@ -651,7 +807,12 @@ async def run_folder_distillation(
             )
             db.add(row)
         await db.flush()
-        return {"status": "completed", "distillation_id": int(row.id), "folder_path": norm}
+        return {
+            "status": "completed",
+            "distillation_id": int(row.id),
+            "folder_path": norm,
+            **({"upgraded_from_version": upgraded_from_version} if upgraded_from_version else {}),
+        }
 
 
 def export_folder_distillation_skill_md(overview: dict[str, Any]) -> str:

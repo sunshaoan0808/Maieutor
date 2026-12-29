@@ -21,7 +21,7 @@ import { getLocale, tr, trf } from '../../i18n'
 import { getCurrentStudySession } from '../../services/studySessionApi'
 import { usePageChrome, useRightRailObstruction, useShell } from '../../app/shell/shellStore'
 import { useAuthStore } from '../../stores/authStore'
-import { CoachPersonaGreeting, CoachPersonaName } from './CoachPersona'
+import { CoachPersonaGreeting } from './CoachPersona'
 import { CoachBreakNotice } from './CoachBreakNotice'
 import { CoachDependencyNotice } from './CoachDependencyNotice'
 import { CoachTurn, UserTurn, useCoachTurnSelection } from './Turns'
@@ -659,7 +659,6 @@ export function CoachPage() {
   usePageChrome({
     title: threadTitle ?? activeProject?.name ?? '教练对话',
     bare: true,
-    titleActions: <CoachPersonaName />,
     railAction: {
       id: 'source-reader',
       label: readerOpen ? tr('收起原文') : tr('对照原文'),
