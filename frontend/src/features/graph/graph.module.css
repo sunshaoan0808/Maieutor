@@ -312,9 +312,10 @@
     border-color var(--mx-t-fast) var(--mx-ease),
     transform var(--mx-t-spring-snap) var(--mx-spring-snap);
 }
-.focusChip:hover:not(:disabled) {
+.focusChip:hover:not(:disabled):not([aria-pressed='true']) {
   background: var(--mx-hover);
   border-color: var(--mx-border-strong);
+  color: var(--mx-text);
   transform: translateY(-1px);
 }
 .focusChip:active:not(:disabled) {
@@ -329,14 +330,29 @@
   border-color: var(--mx-ink);
   color: var(--mx-on-ink);
 }
+.focusChip[aria-pressed='true']:hover:not(:disabled) {
+  background: var(--mx-ink-hover);
+  border-color: var(--mx-ink-hover);
+  color: var(--mx-on-ink);
+}
 .focusChip[data-tone='weak'][aria-pressed='true'] {
   background: var(--mx-live);
   border-color: var(--mx-live);
   color: var(--mx-on-live);
 }
+.focusChip[data-tone='weak'][aria-pressed='true']:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--mx-live) 88%, var(--mx-ink));
+  border-color: color-mix(in srgb, var(--mx-live) 88%, var(--mx-ink));
+  color: var(--mx-on-live);
+}
 .focusChip[data-tone='pending'][aria-pressed='true'] {
   background: var(--mx-evidence);
   border-color: var(--mx-evidence);
+  color: var(--mx-on-live);
+}
+.focusChip[data-tone='pending'][aria-pressed='true']:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--mx-evidence) 88%, var(--mx-ink));
+  border-color: color-mix(in srgb, var(--mx-evidence) 88%, var(--mx-ink));
   color: var(--mx-on-live);
 }
 .focusChip[data-tone='triage'] {
