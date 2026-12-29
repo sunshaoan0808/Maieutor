@@ -87,15 +87,44 @@ async def _resolve_or_create_concept(
     alias_to_id: dict[str, int],
     created_budget: list[int],
     detail: str | None = None,
+    rejected_norms: set[str] | None = None,
 ) -> int | None:
+    from app.services.concept_graph_service import is_valid_concept_candidate
+
     clean = clean_mindmap_concept_label(label)
-    if not clean:
+    if not clean or not is_valid_concept_candidate(clean):
         return None
     norm = normalize_concept_name(clean)
+    if rejected_norms is not None and norm in rejected_norms:
+        return None
     if norm in existing_by_norm:
         return existing_by_norm[norm]
     if norm in alias_to_id:
         return alias_to_id[norm]
+    if rejected_norms is None:
+        uid = int(user_id)
+        existing = await db.scalar(
+            select(Concept).where(
+                Concept.user_id == uid,
+                Concept.name_normalized == norm,
+            )
+        )
+        if existing is None:
+            existing = await db.scalar(
+                select(Concept)
+                .join(ConceptAlias, ConceptAlias.concept_id == Concept.id)
+                .where(
+                    Concept.user_id == uid,
+                    ConceptAlias.user_id == uid,
+                    ConceptAlias.alias_normalized == norm,
+                )
+            )
+        if existing is not None:
+            if existing.review_status == "rejected":
+                return None
+            cid = int(existing.id)
+            existing_by_norm[norm] = cid
+            return cid
     if created_budget[0] <= 0:
         return None
     concept = await upsert_concept(
@@ -128,17 +157,25 @@ async def harvest_mindmap_to_concept_graph(
     Zero LLM calls. Only creates bounded, cycle-safe edges and skips noisy labels.
     """
     uid = int(user_id)
-    existing_rows = list(
+    all_rows = list(
         (
             await db.execute(
-                select(Concept.id, Concept.name_normalized).where(
+                select(Concept.id, Concept.name_normalized, Concept.review_status).where(
                     Concept.user_id == uid,
-                    Concept.review_status != "rejected",
                 )
             )
         ).all()
     )
-    existing_by_norm = {str(norm): int(cid) for cid, norm in existing_rows if norm}
+    existing_by_norm: dict[str, int] = {}
+    rejected_ids: set[int] = set()
+    rejected_norms: set[str] = set()
+    for cid, norm, status in all_rows:
+        if status == "rejected":
+            rejected_ids.add(int(cid))
+            if norm:
+                rejected_norms.add(str(norm))
+        elif norm:
+            existing_by_norm[str(norm)] = int(cid)
 
     alias_rows = list(
         (
@@ -149,7 +186,14 @@ async def harvest_mindmap_to_concept_graph(
             )
         ).all()
     )
-    alias_to_id = {str(norm): int(cid) for norm, cid in alias_rows if norm}
+    alias_to_id: dict[str, int] = {}
+    for norm, cid in alias_rows:
+        if not norm:
+            continue
+        if int(cid) in rejected_ids:
+            rejected_norms.add(str(norm))
+        else:
+            alias_to_id[str(norm)] = int(cid)
 
     created_budget = [MAX_MINDMAP_HARVEST_CONCEPTS]
     node_id_to_concept_id: dict[str, int] = {}
@@ -175,11 +219,15 @@ async def harvest_mindmap_to_concept_graph(
                 alias_to_id=alias_to_id,
                 created_budget=created_budget,
                 detail=detail,
+                rejected_norms=rejected_norms,
             )
         if cid is not None:
             if nid:
                 node_id_to_concept_id[nid] = cid
             harvested_concept_ids.add(cid)
+            if material_id:
+                if await link_concept(db, uid, cid, "material", int(material_id), link_type="covers"):
+                    links_added += 1
             if chapter_id:
                 if await link_concept(db, uid, cid, "chapter", int(chapter_id), link_type="covers"):
                     links_added += 1
@@ -228,7 +276,6 @@ async def harvest_mindmap_to_concept_graph(
         ):
             edges_added += 1
 
-    del material_id
     return {
         "concepts_touched": len(harvested_concept_ids),
         "edges_added": edges_added,

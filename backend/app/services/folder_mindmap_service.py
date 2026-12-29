@@ -24,7 +24,7 @@ import re
 from typing import Any, Optional, Sequence
 
 from fastapi import HTTPException
-from sqlalchemy import select
+from sqlalchemy import and_, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.ai.base import close_provider_safely
@@ -36,6 +36,7 @@ from app.models.note import Note
 from app.services.chapter_mindmap_service import (
     _extract_mindmap_children,
     _group_chapter_tree,
+    build_distillation_concept_lines,
     is_non_knowledge_mindmap_label,
     normalize_mindmap_source,
     prune_non_knowledge_mindmap_source,
@@ -259,16 +260,49 @@ def extract_markdown_headings(
     return result
 
 
-def _collect_material_detail_lines(
+def _extract_material_distillation_bundle(
+    mat_distill: dict[str, Any] | None,
+) -> tuple[dict[int, dict[str, Any]], dict[str, Any] | None, dict[str, Any] | None]:
+    """Normalize a per-material distillation bundle into ``(chapters_by_id, document_payload, book_payload)``."""
+    if not isinstance(mat_distill, dict):
+        return {}, None, None
+    raw_chapters = mat_distill.get("chapters") or mat_distill.get("chapter_distillations") or {}
+    chapters_by_id: dict[int, dict[str, Any]] = {}
+    if isinstance(raw_chapters, dict):
+        for raw_cid, payload in raw_chapters.items():
+            if isinstance(payload, dict):
+                try:
+                    chapters_by_id[int(raw_cid)] = payload
+                except (TypeError, ValueError):
+                    continue
+    doc_payload = mat_distill.get("document") if isinstance(mat_distill.get("document"), dict) else None
+    if doc_payload is None and not chapters_by_id and isinstance(mat_distill.get("concepts"), list):
+        doc_payload = mat_distill
+    book_payload = mat_distill.get("book") if isinstance(mat_distill.get("book"), dict) else None
+    return chapters_by_id, doc_payload, book_payload
+
+
+def _collect_material_detail_lines_with_meta(
     material: Any,
     chapters: Sequence[Any],
     *,
     display_name: str,
-) -> list[tuple[int, str]]:
-    """Collect relative-depth ``(depth_step, label)`` lines under one material node."""
+    material_distillation: dict[str, Any] | None = None,
+    distillations_by_material: dict[int, dict[str, Any]] | None = None,
+) -> tuple[list[tuple[int, str]], dict[str, bool]]:
+    """Collect relative-depth ``(depth_step, label)`` lines and origin stats under one material node."""
+    bundle = material_distillation
+    if bundle is None and isinstance(distillations_by_material, dict):
+        mid = getattr(material, "id", None)
+        if mid is not None:
+            bundle = distillations_by_material.get(int(mid))
+    ch_distills, doc_payload, _book_payload = _extract_material_distillation_bundle(bundle)
+
+    stats = {"used_custom": False, "used_distillation": False, "used_outline": False}
     details: list[tuple[int, str]] = []
     if chapters:
         roots, children_map = _group_chapter_tree(chapters)
+        include_short_intuition = len(roots) <= 8
         kept_root_count = 0
         for ch in roots:
             ch_title = getattr(ch, "title", "")
@@ -276,39 +310,120 @@ def _collect_material_detail_lines(
             ch_sub_lines = _extract_mindmap_children(ch_src, base_indent=0) if ch_src else []
 
             ch_id = getattr(ch, "id", None)
+            ch_payload = ch_distills.get(int(ch_id)) if (not ch_sub_lines and ch_id is not None) else None
+            ch_distill_lines = (
+                build_distillation_concept_lines(
+                    ch_payload,
+                    base_indent=0,
+                    include_details=include_short_intuition,
+                    include_intuition_only=True,
+                    max_concepts=10,
+                )
+                if ch_payload
+                else []
+            )
+
             raw_subs = children_map.get(int(ch_id), []) if ch_id is not None else []
-            kept_subs: list[tuple[Any, list[str]]] = []
+            kept_subs: list[tuple[Any, list[str], list[str]]] = []
             for sub in raw_subs:
                 sub_title = getattr(sub, "title", "")
                 sub_src = (getattr(sub, "mindmap_source", None) or "").strip()
                 nested = _extract_mindmap_children(sub_src, base_indent=0) if sub_src else []
-                if not nested and is_non_knowledge_mindmap_label(sub_title):
+                sub_id = getattr(sub, "id", None)
+                sub_payload = ch_distills.get(int(sub_id)) if (not nested and sub_id is not None) else None
+                sub_distill = (
+                    build_distillation_concept_lines(
+                        sub_payload,
+                        base_indent=0,
+                        include_details=False,
+                        max_concepts=8,
+                    )
+                    if sub_payload
+                    else []
+                )
+                if not nested and not sub_distill and is_non_knowledge_mindmap_label(sub_title):
                     continue
-                kept_subs.append((sub, nested))
+                kept_subs.append((sub, nested, sub_distill))
                 if len(kept_subs) >= 12:
                     break
 
-            if not ch_sub_lines and not kept_subs and is_non_knowledge_mindmap_label(ch_title):
+            if not ch_sub_lines and not ch_distill_lines and not kept_subs and is_non_knowledge_mindmap_label(ch_title):
                 continue
 
             ch_label = sanitize_mindmap_label(ch_title, max_len=38)
             details.append((0, ch_label))
-            for line in ch_sub_lines[:16]:
-                lead = len(line) - len(line.lstrip(" "))
-                depth_step = min(3, 1 + max(0, round(lead / 2)))
-                details.append((depth_step, line.strip()))
-            for sub, nested in kept_subs:
+            if ch_sub_lines:
+                stats["used_custom"] = True
+                for line in ch_sub_lines[:16]:
+                    lead = len(line) - len(line.lstrip(" "))
+                    depth_step = min(3, 1 + max(0, round(lead / 2)))
+                    details.append((depth_step, line.strip()))
+            elif ch_distill_lines:
+                stats["used_distillation"] = True
+                for line in ch_distill_lines[:16]:
+                    lead = len(line) - len(line.lstrip(" "))
+                    depth_step = min(3, 1 + max(0, round(lead / 2)))
+                    details.append((depth_step, line.strip()))
+            elif len(roots) == 1 and not kept_subs and doc_payload:
+                doc_fallback_lines = build_distillation_concept_lines(
+                    doc_payload,
+                    base_indent=0,
+                    include_details=True,
+                    include_intuition_only=True,
+                    max_concepts=10,
+                )
+                if doc_fallback_lines:
+                    stats["used_distillation"] = True
+                    for line in doc_fallback_lines[:16]:
+                        lead = len(line) - len(line.lstrip(" "))
+                        depth_step = min(3, 1 + max(0, round(lead / 2)))
+                        details.append((depth_step, line.strip()))
+                else:
+                    stats["used_outline"] = True
+            elif not kept_subs:
+                stats["used_outline"] = True
+
+            for sub, nested, sub_distill in kept_subs:
                 sub_label = sanitize_mindmap_label(getattr(sub, "title", ""), max_len=34)
                 details.append((1, sub_label))
-                for line in nested[:10]:
-                    lead = len(line) - len(line.lstrip(" "))
-                    depth_step = min(3, 2 + max(0, round(lead / 2)))
-                    details.append((depth_step, line.strip()))
+                if nested:
+                    stats["used_custom"] = True
+                    for line in nested[:10]:
+                        lead = len(line) - len(line.lstrip(" "))
+                        depth_step = min(3, 2 + max(0, round(lead / 2)))
+                        details.append((depth_step, line.strip()))
+                elif sub_distill:
+                    stats["used_distillation"] = True
+                    for line in sub_distill[:10]:
+                        lead = len(line) - len(line.lstrip(" "))
+                        depth_step = min(3, 2 + max(0, round(lead / 2)))
+                        details.append((depth_step, line.strip()))
+                else:
+                    stats["used_outline"] = True
+
             kept_root_count += 1
             if kept_root_count >= 24:
                 break
-        return details
+        return details, stats
 
+    # Plain single docs without chapters: Priority 1 = document distillation concepts
+    if doc_payload:
+        doc_lines = build_distillation_concept_lines(
+            doc_payload,
+            base_indent=0,
+            include_details=True,
+            include_intuition_only=True,
+            max_concepts=12,
+        )
+        if doc_lines:
+            stats["used_distillation"] = True
+            for line in doc_lines[:18]:
+                lead = len(line) - len(line.lstrip(" "))
+                depth_step = min(2, max(0, round(lead / 2)))
+                details.append((depth_step, line.strip()))
+            return details, stats
+
+    # Priority 2 = existing Markdown headings / book_mindmap_source fallback
     headings = extract_markdown_headings(
         getattr(material, "content", None),
         display_name=display_name,
@@ -316,7 +431,8 @@ def _collect_material_detail_lines(
         max_children_per_top=4,
     )
     if headings:
-        return headings
+        stats["used_outline"] = True
+        return headings, stats
 
     book_src = (getattr(material, "book_mindmap_source", None) or "").strip()
     if book_src:
@@ -325,6 +441,27 @@ def _collect_material_detail_lines(
             lead = len(line) - len(line.lstrip(" "))
             depth_step = min(2, max(0, round(lead / 2)))
             details.append((depth_step, line.strip()))
+    if not stats["used_custom"] and not stats["used_distillation"]:
+        stats["used_outline"] = True
+    return details, stats
+
+
+def _collect_material_detail_lines(
+    material: Any,
+    chapters: Sequence[Any],
+    *,
+    display_name: str,
+    material_distillation: dict[str, Any] | None = None,
+    distillations_by_material: dict[int, dict[str, Any]] | None = None,
+) -> list[tuple[int, str]]:
+    """Collect relative-depth ``(depth_step, label)`` lines under one material node."""
+    details, _stats = _collect_material_detail_lines_with_meta(
+        material,
+        chapters,
+        display_name=display_name,
+        material_distillation=material_distillation,
+        distillations_by_material=distillations_by_material,
+    )
     return details
 
 
@@ -398,18 +535,84 @@ def _allocate_detail_caps(lengths: list[int], budget: int) -> list[int]:
     return caps
 
 
-def merge_folder_mindmaps(
+def _build_folder_synthesis_lines(
+    folder_distillation: dict[str, Any] | None,
+    *,
+    available_budget: int,
+    allow_details: bool = True,
+    max_items: int = 6,
+) -> list[str]:
+    """Build an optional compact ``跨资料核心脉络`` leading branch within ``available_budget`` lines."""
+    if not isinstance(folder_distillation, dict) or available_budget < 2 or max_items <= 0:
+        return []
+
+    candidates: list[tuple[str, str]] = []
+    seen: set[str] = set()
+
+    def _add_candidate(raw_title: Any, raw_detail: Any = "") -> None:
+        if len(candidates) >= max_items:
+            return
+        title_str = str(raw_title or "").strip()
+        if not title_str or is_non_knowledge_mindmap_label(title_str):
+            return
+        clean_title = sanitize_mindmap_label(title_str, max_len=36)
+        if not clean_title or is_non_knowledge_mindmap_label(clean_title):
+            return
+        key = clean_title.casefold()
+        if key in seen:
+            return
+        seen.add(key)
+        detail_str = str(raw_detail or "").strip()
+        clean_detail = sanitize_mindmap_label(detail_str, max_len=38) if detail_str else ""
+        candidates.append((clean_title, clean_detail))
+
+    for mm in (folder_distillation.get("mental_models") or []):
+        if isinstance(mm, dict):
+            _add_candidate(
+                mm.get("name") or mm.get("title"),
+                mm.get("mechanism") or mm.get("when_to_use") or "",
+            )
+        elif isinstance(mm, str):
+            _add_candidate(mm)
+
+    for theme in (folder_distillation.get("cross_material_themes") or []):
+        if isinstance(theme, dict):
+            _add_candidate(
+                theme.get("title") or theme.get("name") or theme.get("theme"),
+                theme.get("summary") or theme.get("description") or theme.get("mechanism") or "",
+            )
+        elif isinstance(theme, str):
+            _add_candidate(theme)
+
+    for step in (folder_distillation.get("concept_chain") or []):
+        if isinstance(step, str):
+            _add_candidate(step)
+
+    if not candidates:
+        return []
+
+    item_cap = min(len(candidates), available_budget - 1)
+    selected = candidates[:item_cap]
+    detail_slots = (available_budget - 1 - len(selected)) if allow_details else 0
+
+    lines: list[str] = ["    跨资料核心脉络"]
+    for title, detail in selected:
+        lines.append(f"      {title}")
+        if detail and detail_slots > 0:
+            lines.append(f"        {detail}")
+            detail_slots -= 1
+    return lines
+
+
+def _merge_folder_mindmaps_with_meta(
     folder_name: str,
     included_materials_with_chapters: Sequence[Any],
     *,
     max_lines: int = MAX_MERGED_LINES,
-) -> str:
-    """Deterministically merge included folder materials into one Mermaid ``mindmap``.
-
-    Each entry in ``included_materials_with_chapters`` can be either a dict with keys
-    ``material``, ``chapters``, and optional ``display_name``/``sub_folder``, or a
-    ``(material, chapters)`` tuple.
-    """
+    distillations_by_material: dict[int, dict[str, Any]] | None = None,
+    folder_distillation: dict[str, Any] | None = None,
+) -> tuple[str, dict[str, bool]]:
+    """Deterministically merge included folder materials into one Mermaid ``mindmap`` and return origin meta."""
     root_label = sanitize_mindmap_label(folder_name, max_len=40)
     lines = ["mindmap", f"  root(({root_label}))"]
 
@@ -435,9 +638,15 @@ def merge_folder_mindmaps(
             }
         )
 
+    meta = {
+        "used_folder_distillation": False,
+        "used_custom": False,
+        "used_distillation": False,
+        "used_outline": False,
+    }
     if not entries:
         lines.append("    暂无纳入导图的资料")
-        return "\n".join(lines)
+        return "\n".join(lines), meta
 
     # Build an ordered folder tree so nested subfolders are cleanly grouped without repetition.
     tree_root: dict[str, Any] = {"files": [], "subdirs": {}}
@@ -455,16 +664,34 @@ def merge_folder_mindmaps(
         node["files"].append(idx)
 
     # Collect raw detail lines per included file and apply fair budget cap.
-    all_details = [
-        _collect_material_detail_lines(
+    all_details: list[list[tuple[int, str]]] = []
+    for entry in entries:
+        details, stats = _collect_material_detail_lines_with_meta(
             entry["material"],
             entry["chapters"],
             display_name=entry["display_name"],
+            distillations_by_material=distillations_by_material,
         )
-        for entry in entries
-    ]
+        all_details.append(details)
+        meta["used_custom"] = meta["used_custom"] or stats["used_custom"]
+        meta["used_distillation"] = meta["used_distillation"] or stats["used_distillation"]
+        meta["used_outline"] = meta["used_outline"] or stats["used_outline"]
+
     skeleton_lines = 2 + subfolder_node_count + len(entries)
-    detail_budget = max(0, max_lines - skeleton_lines)
+    remaining_for_content = max(0, max_lines - skeleton_lines)
+    synthesis_budget = min(13, remaining_for_content)
+    allow_synthesis_details = (remaining_for_content - synthesis_budget) >= len(entries)
+    synthesis_lines = _build_folder_synthesis_lines(
+        folder_distillation,
+        available_budget=synthesis_budget,
+        allow_details=allow_synthesis_details,
+        max_items=6,
+    )
+    if synthesis_lines:
+        meta["used_folder_distillation"] = True
+        lines.extend(synthesis_lines)
+
+    detail_budget = max(0, max_lines - skeleton_lines - len(synthesis_lines))
     caps = _allocate_detail_caps([len(d) for d in all_details], detail_budget)
     trimmed_details = [
         _trim_detail_lines(details, cap)
@@ -485,7 +712,31 @@ def merge_folder_mindmaps(
             _emit_tree(child_node, base_indent + 2)
 
     _emit_tree(tree_root, base_indent=4)
-    return "\n".join(lines)
+    return "\n".join(lines), meta
+
+
+def merge_folder_mindmaps(
+    folder_name: str,
+    included_materials_with_chapters: Sequence[Any],
+    *,
+    max_lines: int = MAX_MERGED_LINES,
+    distillations_by_material: dict[int, dict[str, Any]] | None = None,
+    folder_distillation: dict[str, Any] | None = None,
+) -> str:
+    """Deterministically merge included folder materials into one Mermaid ``mindmap``.
+
+    Each entry in ``included_materials_with_chapters`` can be either a dict with keys
+    ``material``, ``chapters``, and optional ``display_name``/``sub_folder``, or a
+    ``(material, chapters)`` tuple.
+    """
+    merged_source, _meta = _merge_folder_mindmaps_with_meta(
+        folder_name,
+        included_materials_with_chapters,
+        max_lines=max_lines,
+        distillations_by_material=distillations_by_material,
+        folder_distillation=folder_distillation,
+    )
+    return merged_source
 
 
 async def _load_folder_context(
@@ -589,12 +840,113 @@ async def _load_folder_context(
     return target, folder_name, items, record
 
 
+async def _load_folder_distillations(
+    db: AsyncSession,
+    user_id: int,
+    folder_path: str,
+    *,
+    included_material_ids: Sequence[int],
+    all_folder_material_ids: Sequence[int],
+) -> tuple[dict[int, dict[str, Any]], dict[str, Any] | None]:
+    """Load active MaterialDistillation payloads for included folder materials + folder synthesis."""
+    inc_ids = [int(mid) for mid in included_material_ids]
+    if not inc_ids:
+        return {}, None
+
+    from app.models.material_distillation import MaterialDistillation
+    from app.services.material_distillation_service import prefer_current_extractor_version_order
+
+    folder_mat_ids = sorted({int(mid) for mid in all_folder_material_ids} | set(inc_ids))
+    slash_norm = _normalize_slash_folder(folder_path)
+    expected_folder_scope_key = (
+        f"folder:{hashlib.sha256(slash_norm.encode('utf-8')).hexdigest()[:16]}"
+        if slash_norm
+        else ""
+    )
+
+    scope_filters = [
+        and_(
+            MaterialDistillation.material_id.in_(inc_ids),
+            MaterialDistillation.scope.in_(("chapter", "document", "book")),
+        )
+    ]
+    if expected_folder_scope_key:
+        scope_filters.append(
+            and_(
+                MaterialDistillation.scope == "folder",
+                or_(
+                    MaterialDistillation.scope_key == expected_folder_scope_key,
+                    MaterialDistillation.material_id.in_(folder_mat_ids),
+                ),
+            )
+        )
+
+    rows = list(
+        (
+            await db.scalars(
+                select(MaterialDistillation)
+                .where(
+                    MaterialDistillation.user_id == int(user_id),
+                    MaterialDistillation.status.in_(("auto_verified", "human_confirmed")),
+                    or_(*scope_filters),
+                )
+                .order_by(
+                    prefer_current_extractor_version_order(),
+                    MaterialDistillation.updated_at.desc(),
+                    MaterialDistillation.id.desc(),
+                )
+            )
+        ).all()
+    )
+
+    distillations_by_material: dict[int, dict[str, Any]] = {}
+    folder_distillation: dict[str, Any] | None = None
+    seen_material_keys: set[tuple[int, str, int | None]] = set()
+
+    for row in rows:
+        payload = row.payload_json if isinstance(row.payload_json, dict) else None
+        if row.scope == "folder":
+            if folder_distillation is not None or not payload:
+                continue
+            row_folder_norm = _normalize_slash_folder(str(payload.get("folder_path") or ""))
+            if (
+                (expected_folder_scope_key and row.scope_key == expected_folder_scope_key)
+                or (slash_norm and row_folder_norm == slash_norm)
+            ):
+                folder_distillation = payload
+            continue
+
+        mid = int(row.material_id)
+        cid = int(row.chapter_id) if row.chapter_id is not None else None
+        dedupe_key = (mid, str(row.scope), cid)
+        if dedupe_key in seen_material_keys:
+            continue
+        seen_material_keys.add(dedupe_key)
+        if not payload:
+            continue
+
+        slot = distillations_by_material.setdefault(
+            mid,
+            {"chapters": {}, "document": None, "book": None},
+        )
+        if row.scope == "chapter" and cid is not None:
+            slot["chapters"][cid] = payload
+        elif row.scope == "document" and slot["document"] is None:
+            slot["document"] = payload
+        elif row.scope == "book" and slot["book"] is None:
+            slot["book"] = payload
+
+    return distillations_by_material, folder_distillation
+
+
 def _build_folder_mindmap_payload(
     *,
     folder_path: str,
     folder_name: str,
     items: list[dict[str, Any]],
     record: Optional[FolderMindmap],
+    distillations_by_material: dict[int, dict[str, Any]] | None = None,
+    folder_distillation: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     materials = [item["material"] for item in items]
     inclusion_map = resolve_folder_inclusion(materials, record, roles={i["material"].id: i["role"] for i in items})
@@ -645,9 +997,30 @@ def _build_folder_mindmap_payload(
     if saved:
         mindmap_source = normalize_mindmap_source(record.mindmap_source, fallback_root=folder_name)
         is_custom_edited = bool(record.is_custom_edited)
+        mindmap_origin = "custom" if is_custom_edited else "ai_reorganized"
     else:
-        mindmap_source = merge_folder_mindmaps(folder_name, included_items)
+        mindmap_source, merge_meta = _merge_folder_mindmaps_with_meta(
+            folder_name,
+            included_items,
+            distillations_by_material=distillations_by_material,
+            folder_distillation=folder_distillation,
+        )
         is_custom_edited = False
+        any_distill = merge_meta["used_folder_distillation"] or merge_meta["used_distillation"]
+        any_custom = merge_meta["used_custom"]
+        any_outline = merge_meta["used_outline"]
+        if any_custom and any_distill:
+            mindmap_origin = "hybrid"
+        elif any_distill:
+            mindmap_origin = (
+                "distillation"
+                if (merge_meta["used_folder_distillation"] or not any_outline)
+                else "hybrid"
+            )
+        elif any_custom:
+            mindmap_origin = "hybrid"
+        else:
+            mindmap_origin = "outline"
 
     return {
         "folder_path": folder_path,
@@ -655,6 +1028,7 @@ def _build_folder_mindmap_payload(
         "mindmap_source": mindmap_source,
         "is_custom_edited": is_custom_edited,
         "source_kind": "custom" if is_custom_edited else "ai" if saved else "merged",
+        "mindmap_origin": mindmap_origin,
         "reorganized_by_ai": saved and not is_custom_edited,
         "included_count": included_count,
         "skipped_exam_count": skipped_exam_count,
@@ -722,11 +1096,32 @@ async def get_folder_mindmap(
 ) -> dict[str, Any]:
     """Return the folder-level mindmap, inclusion breakdown, and file list."""
     target, folder_name, items, record = await _load_folder_context(db, user_id, folder_path)
+    saved = record is not None and bool((record.mindmap_source or "").strip())
+    distillations_by_material: dict[int, dict[str, Any]] | None = None
+    folder_distillation: dict[str, Any] | None = None
+    if not saved:
+        materials = [item["material"] for item in items]
+        inclusion_map = resolve_folder_inclusion(
+            materials,
+            record,
+            roles={i["material"].id: i["role"] for i in items},
+        )
+        included_ids = [int(m.id) for m in materials if inclusion_map.get(int(m.id), False)]
+        all_ids = [int(m.id) for m in materials]
+        distillations_by_material, folder_distillation = await _load_folder_distillations(
+            db,
+            int(user_id),
+            target,
+            included_material_ids=included_ids,
+            all_folder_material_ids=all_ids,
+        )
     return _build_folder_mindmap_payload(
         folder_path=target,
         folder_name=folder_name,
         items=items,
         record=record,
+        distillations_by_material=distillations_by_material,
+        folder_distillation=folder_distillation,
     )
 
 

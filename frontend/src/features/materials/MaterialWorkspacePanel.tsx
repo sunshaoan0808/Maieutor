@@ -53,6 +53,16 @@ function hasMapNodes(source: string) {
   })
 }
 
+function workspaceMindmapOriginLabel(origin?: string | null): string | null {
+  switch (origin) {
+    case 'distillation': return tr('基于蒸馏底座')
+    case 'hybrid': return tr('蒸馏 + 章节骨架')
+    case 'custom': return tr('已自定义导图')
+    case 'outline': return tr('章节目录骨架')
+    default: return null
+  }
+}
+
 function priorityLabel(priority: string, skippable: boolean): string {
   if (skippable) return tr('可跳过')
   if (priority === 'core') return tr('核心主干')
@@ -392,6 +402,12 @@ export function MaterialWorkspacePanel({
   }
 
   const hasStudiedMaps = workspace.chapters_with_mindmap > 0
+  const hasDistilledMaps = (workspace.chapters_from_distillation ?? 0) > 0
+    || workspace.mindmap_origin === 'distillation'
+    || workspace.mindmap_origin === 'hybrid'
+  const hasRichMergedMap = (hasStudiedMaps || hasDistilledMaps) && hasMapNodes(workspace.merged_mindmap_source)
+  const canSwitchMindmapMode = hasStudiedMaps
+    || (hasDistilledMaps && hasMapNodes(workspace.merged_mindmap_source) && workspace.merged_mindmap_source !== workspace.book_mindmap_source)
   const hasRoute = workspace.dynamic_roadmap.steps.length > 0
   const routeIds = workspace.dynamic_roadmap.steps.filter(step => !step.skippable).map(step => step.chapter_id)
   const schedule = async () => {
@@ -416,14 +432,30 @@ export function MaterialWorkspacePanel({
   const aiRoute = hasRoute && workspace.dynamic_roadmap.generated_by === 'ai'
   const routeTitle = tr('本书章节导读')
   const activeMindmapSource =
-    mindmapMode === 'merged' && hasStudiedMaps
+    mindmapMode === 'merged' && hasRichMergedMap
       ? workspace.merged_mindmap_source
       : workspace.book_mindmap_source
   const showMap = hasMapNodes(activeMindmapSource)
+  const displayedMindmapOrigin = workspace.mindmap_origin
+    ? (mindmapMode === 'outline' && canSwitchMindmapMode ? 'outline' : workspace.mindmap_origin)
+    : null
+  const mindmapOriginLabel = workspaceMindmapOriginLabel(displayedMindmapOrigin)
   const mapTitle = (
     <h2 className={s.sectionTitle}>
       <GitBranch size={16} aria-hidden />
       {tr('全书知识导图')}
+      {mindmapOriginLabel && (
+        <span
+          className={
+            displayedMindmapOrigin === 'distillation' || displayedMindmapOrigin === 'hybrid'
+              ? s.reorderedBadge
+              : s.stepBadge
+          }
+          data-mindmap-origin={displayedMindmapOrigin ?? undefined}
+        >
+          {mindmapOriginLabel}
+        </span>
+      )}
       {hasStudiedMaps && mindmapMode === 'merged' && (
         <span className={s.sectionSub}>{trf('已合并 {0} 章的学习导图', [workspace.chapters_with_mindmap])}</span>
       )}
@@ -431,7 +463,7 @@ export function MaterialWorkspacePanel({
   )
   const mapActions = (
     <>
-      {hasStudiedMaps && (
+      {canSwitchMindmapMode && (
         <Segmented size="sm" ariaLabel={tr('导图视图切换')} value={mindmapMode} onChange={setMindmapMode}
           options={[
             { value: 'merged', label: tr('全书合并总导图') },
@@ -589,7 +621,7 @@ export function MaterialWorkspacePanel({
                         <span className={s.stepBadge} data-priority={step.skippable ? 'skip' : step.priority}>
                           {priorityLabel(step.priority, step.skippable)}
                         </span>
-                        {ch?.has_mindmap && (
+                        {(ch?.has_mindmap || Boolean(ch?.distilled_mindmap_source)) && (
                           <span className={s.stepDoneBadge}>
                             <CheckCircle2 size={11} aria-hidden />
                             {tr('已有导图')}

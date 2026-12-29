@@ -67,6 +67,8 @@ export interface MaterialChapter {
   ai_summary?: { source: 'ai_unverified'; key_points: string[]; question_types: string[] } | null
   has_mindmap?: boolean
   mindmap_source?: string | null
+  distilled_mindmap_source?: string | null
+  mindmap_origin?: 'custom' | 'distillation' | 'outline' | string | null
   mindmap_updated_at?: string | null
   mastery_level?: number | null
   mastery_projection?: import('./learningApi').ChapterMasteryProjection
@@ -320,6 +322,8 @@ export interface MaterialWorkspace {
   book_mindmap_source: string
   merged_mindmap_source: string
   chapters_with_mindmap: number
+  chapters_from_distillation?: number
+  mindmap_origin?: 'custom' | 'distillation' | 'hybrid' | 'outline' | string | null
   dynamic_roadmap: DynamicMaterialRoadmap
   roadmap_status?: 'generated' | 'retained' | 'rules' | 'empty' | 'cached'
   chapters: MaterialChapter[]
@@ -535,6 +539,7 @@ export interface FolderMindmapResponse {
   revision?: string
   reorganized_by_ai?: boolean
   source_kind?: 'custom' | 'ai' | 'merged'
+  mindmap_origin?: 'custom' | 'ai_reorganized' | 'distillation' | 'hybrid' | 'outline' | string | null
   reorganization_status?: 'generated' | 'custom_preserved' | 'changed' | 'no_content' | 'unavailable' | 'invalid' | 'timeout' | 'failed'
 }
 

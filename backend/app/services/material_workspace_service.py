@@ -29,7 +29,9 @@ from app.models.material import Chapter, Material
 from app.services.chapter_mastery_service import get_chapter_masteries
 from app.services.chapter_mindmap_service import (
     _extract_mindmap_children,
+    build_book_distillation_mindmap,
     build_book_outline_mindmap,
+    build_chapter_distillation_mindmap,
     merge_material_mindmaps,
 )
 from app.services.chapter_source import looks_like_summary, source_slice
@@ -531,6 +533,58 @@ async def _ensure_active_material_goal(db: AsyncSession, user_id: int, material:
     return int(goal.id)
 
 
+async def _load_material_distillations(
+    db: AsyncSession,
+    user_id: int,
+    material_id: int,
+) -> tuple[dict[int, dict[str, Any]], dict[str, Any] | None, dict[str, Any] | None]:
+    """Load active MaterialDistillation payloads for one material, preferring v2 over v1."""
+    from app.models.material_distillation import MaterialDistillation
+    from app.services.material_distillation_service import prefer_current_extractor_version_order
+
+    rows = list(
+        (
+            await db.scalars(
+                select(MaterialDistillation)
+                .where(
+                    MaterialDistillation.user_id == int(user_id),
+                    MaterialDistillation.material_id == int(material_id),
+                    MaterialDistillation.scope.in_(("chapter", "book", "document")),
+                    MaterialDistillation.status.in_(("auto_verified", "human_confirmed")),
+                )
+                .order_by(
+                    prefer_current_extractor_version_order(),
+                    MaterialDistillation.updated_at.desc(),
+                    MaterialDistillation.id.desc(),
+                )
+            )
+        ).all()
+    )
+
+    ch_distills: dict[int, dict[str, Any]] = {}
+    book_distill: dict[str, Any] | None = None
+    doc_distill: dict[str, Any] | None = None
+    seen_keys: set[tuple[str, int | None]] = set()
+
+    for row in rows:
+        cid = int(row.chapter_id) if row.chapter_id is not None else None
+        key = (str(row.scope), cid)
+        if key in seen_keys:
+            continue
+        seen_keys.add(key)
+        payload = row.payload_json if isinstance(row.payload_json, dict) else None
+        if not payload:
+            continue
+        if row.scope == "chapter" and cid is not None:
+            ch_distills[cid] = payload
+        elif row.scope == "book" and book_distill is None:
+            book_distill = payload
+        elif row.scope == "document" and doc_distill is None:
+            doc_distill = payload
+
+    return ch_distills, book_distill, doc_distill
+
+
 async def _serialize_workspace(
     db: AsyncSession,
     user_id: int,
@@ -542,12 +596,43 @@ async def _serialize_workspace(
     projections = await get_chapter_masteries(
         db, int(user_id), [int(ch.id) for ch in chapters], include_concepts=True
     ) if chapters else {}
-    book_mindmap = material.book_mindmap_source or build_book_outline_mindmap(material.title, chapters)
+    ch_distills, book_distill, doc_distill = await _load_material_distillations(
+        db, int(user_id), int(material.id)
+    )
+
+    default_book_outline = build_book_outline_mindmap(material.title, chapters)
+    empty_book_outline = build_book_outline_mindmap(material.title, [])
+    raw_book_mindmap = (material.book_mindmap_source or "").strip()
+    has_custom_book_mindmap = bool(
+        raw_book_mindmap
+        and raw_book_mindmap != default_book_outline
+        and raw_book_mindmap != empty_book_outline
+    )
+    book_mindmap = material.book_mindmap_source or default_book_outline
+
     # A saved root, comment or pruned exercise alone is not a studied chapter.
     # Filter only the projection; never rewrite the learner's saved source.
-    usable_maps = {ch.id for ch in chapters if ch.mindmap_source
-                   and _extract_mindmap_children(ch.mindmap_source, base_indent=0)}
-    merged = merge_material_mindmaps(material.title, chapters)
+    usable_maps = {
+        int(ch.id)
+        for ch in chapters
+        if ch.mindmap_source and _extract_mindmap_children(ch.mindmap_source, base_indent=0)
+    }
+    distilled_chapter_maps: dict[int, str] = {}
+    for ch in chapters:
+        cid = int(ch.id)
+        payload = ch_distills.get(cid)
+        if payload:
+            distilled_src = build_chapter_distillation_mindmap(ch.title, payload)
+            if distilled_src:
+                distilled_chapter_maps[cid] = distilled_src
+
+    merged = build_book_distillation_mindmap(
+        material.title,
+        chapters,
+        chapter_distillations_by_id=ch_distills,
+        book_distillation=book_distill,
+        document_distillation=doc_distill,
+    )
     from app.services.doc_role_service import can_corroborate, effective_role
 
     doc_role = effective_role(material, headings=(ch.title for ch in chapters))
@@ -571,8 +656,11 @@ async def _serialize_workspace(
         "is_scanned": (material.outline_status == "scanned"),
         "goal_id": goal_id,
         "book_mindmap_source": book_mindmap,
+        "has_custom_book_mindmap": has_custom_book_mindmap,
         "merged_mindmap_source": merged["merged_mindmap_source"],
         "chapters_with_mindmap": merged["chapters_with_mindmap"],
+        "chapters_from_distillation": merged["chapters_from_distillation"],
+        "mindmap_origin": merged["mindmap_origin"],
         "dynamic_roadmap": dynamic_roadmap,
         "chapters": [
             {
@@ -584,8 +672,15 @@ async def _serialize_workspace(
                 "page_end": ch.page_end,
                 "content_status": ch.content_status or "ready",
                 "has_content": bool(ch.content and ch.content.strip()),
-                "has_mindmap": ch.id in usable_maps,
+                "has_mindmap": int(ch.id) in usable_maps,
+                "has_distilled_mindmap": int(ch.id) in distilled_chapter_maps,
                 "mindmap_source": ch.mindmap_source,
+                "distilled_mindmap_source": distilled_chapter_maps.get(int(ch.id)),
+                "mindmap_origin": (
+                    "custom"
+                    if int(ch.id) in usable_maps
+                    else ("distillation" if int(ch.id) in distilled_chapter_maps else "outline")
+                ),
                 "mindmap_updated_at": to_utc_iso(ch.mindmap_updated_at) if ch.mindmap_updated_at else None,
                 "mastery_level": projections.get(int(ch.id), {}).get("estimate"),
                 "mastery_projection": projections.get(int(ch.id)),

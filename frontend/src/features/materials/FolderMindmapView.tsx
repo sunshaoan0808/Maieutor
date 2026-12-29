@@ -130,6 +130,13 @@ export function FolderMindmapView({
   const savedAI = !custom && (data?.source_kind === 'ai' || (!data?.source_kind && data?.reorganized_by_ai === true))
   const locked = busy !== null || roleUpdatingId != null
   const hasMap = !!data && hasBranches(data.mindmap_source)
+  const distilledOriginLabel = !custom && !savedAI && hasMap
+    ? data?.mindmap_origin === 'distillation'
+      ? tr('基于蒸馏底座')
+      : data?.mindmap_origin === 'hybrid'
+        ? tr('蒸馏 + 目录骨架')
+        : null
+    : null
   const editConflict = editing && (data?.mindmap_source !== editBase?.mindmap_source
     || data?.revision !== editBase?.revision || data?.updated_at !== editBase?.updated_at)
 
@@ -415,6 +422,11 @@ export function FolderMindmapView({
               {savedAI && hasMap && (
                 <span className={s.folderMindmapTag} data-tone="ai">
                   {tr('AI 逻辑重组')}
+                </span>
+              )}
+              {distilledOriginLabel && (
+                <span className={s.folderMindmapTag} data-mindmap-origin={data?.mindmap_origin ?? undefined}>
+                  {distilledOriginLabel}
                 </span>
               )}
             </div>

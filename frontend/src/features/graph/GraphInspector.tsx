@@ -1,7 +1,8 @@
 import { useMemo, useState, type CSSProperties } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Check, ChevronDown, Focus, GitMerge, Globe2, MessageSquareText, Pencil, Plus, RefreshCw, SlidersHorizontal, Tags, Timer, Trash2, Undo2, X } from 'lucide-react'
+import { Ban, Check, ChevronDown, Focus, GitMerge, Globe2, MessageSquareText, Pencil, Plus, RefreshCw, SlidersHorizontal, Tags, Timer, Trash2, Undo2, X } from 'lucide-react'
+import { tr } from '../../i18n'
 import { Badge, Button, Confirm, IconButton, MasteryPips, Segmented, Tooltip, toast } from '../../ui'
 import { getApiErrorMessage } from '../../services/apiClient'
 import { createConceptEdge, reviewConceptEdge, type EdgeType, type GraphEdge, type GraphNode } from '../../services/graphApi'
@@ -40,6 +41,13 @@ import s from './graph.module.css'
  */
 
 export const GRAPH_QUERY_ROOT = ['concepts', 'graph'] as const
+
+function sourceOriginLabel(source: string): string | null {
+  if (source === 'distillation') return tr('来自蒸馏')
+  if (source === 'mindmap') return tr('来自导图')
+  if (source === 'manual') return tr('手动添加')
+  return null
+}
 
 function useGraphInvalidation() {
   const qc = useQueryClient()
@@ -292,6 +300,7 @@ export function GraphInspector({
   })
 
   const section = { byId, highlightEdgeId, onSelect }
+  const sourceLabel = sourceOriginLabel(node.source)
 
   return (
     <article className={s.inspector} aria-labelledby="graph-concept-name">
@@ -299,6 +308,7 @@ export function GraphInspector({
         <div className={s.inspEyebrow}>
           知识点
           {node.review_status === 'pending' && <Badge tone="evidence">待确认</Badge>}
+          {sourceLabel && <Badge tone="neutral" className={s.sourceTag}>{sourceLabel}</Badge>}
         </div>
         <h2 id="graph-concept-name" className={s.inspName}>
           {node.name}
@@ -323,6 +333,32 @@ export function GraphInspector({
           {level > 0 && risk.tone !== 'neutral' && <Badge tone={risk.tone}>{risk.text}</Badge>}
         </div>
 
+        {node.review_status === 'confirmed' && (
+          <div className={s.confirmedActions}>
+            <Button
+              size="sm"
+              variant="ghost"
+              icon={<Ban />}
+              className={s.quickAction}
+              loading={reviewNode.isPending && reviewNode.variables === 'rejected'}
+              disabled={reviewNode.isPending || manageBusy}
+              onClick={() => reviewNode.mutate('rejected')}
+            >
+              不是知识点
+            </Button>
+            <Button
+              size="sm"
+              variant="ghost"
+              icon={<Trash2 />}
+              className={s.quickDelete}
+              disabled={reviewNode.isPending || manageBusy}
+              onClick={() => setRemoving(true)}
+            >
+              删除概念
+            </Button>
+          </div>
+        )}
+
         {node.review_status === 'pending' && (
           <div className={s.pendingCard}>
             <p>这个知识点是从资料里自动抽取的。确认后，它和它的关系才会被教练用来安排学习。</p>
@@ -330,7 +366,7 @@ export function GraphInspector({
               <Button size="sm" variant="primary" loading={reviewNode.isPending && reviewNode.variables === 'confirmed'} disabled={reviewNode.isPending} onClick={() => reviewNode.mutate('confirmed')}>
                 确认
               </Button>
-              <Button size="sm" variant="ghost" disabled={reviewNode.isPending} onClick={() => reviewNode.mutate('rejected')}>
+              <Button size="sm" variant="ghost" loading={reviewNode.isPending && reviewNode.variables === 'rejected'} disabled={reviewNode.isPending} onClick={() => reviewNode.mutate('rejected')}>
                 不是知识点
               </Button>
             </div>
@@ -454,9 +490,11 @@ export function GraphInspector({
                   恢复自动估计
                 </Button>
               )}
-              <Button size="sm" variant="danger" icon={<Trash2 />} disabled={manageBusy} onClick={() => setRemoving(true)}>
-                删除概念
-              </Button>
+              {node.review_status !== 'confirmed' && (
+                <Button size="sm" variant="danger" icon={<Trash2 />} disabled={manageBusy} onClick={() => setRemoving(true)}>
+                  删除概念
+                </Button>
+              )}
             </div>
           </div>
         </details>

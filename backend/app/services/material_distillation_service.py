@@ -2767,6 +2767,18 @@ async def run_chapter_distillation(
             row = existing_row
         await db.flush()
 
+        if row.status in ("auto_verified", "human_confirmed"):
+            try:
+                from app.services.concept_graph_service import sync_distillation_to_concept_graph
+                async with db.begin_nested():
+                    await sync_distillation_to_concept_graph(db, int(user_id), row)
+            except Exception:
+                logger.debug(
+                    "Tier 1 distillation concept graph sync skipped for chapter=%s",
+                    chapter_id,
+                    exc_info=True,
+                )
+
         # Index chapter exercises/examples into Tier 0 question_sources (0 LLM tokens)
         # so prose distillation and question distillation stay cleanly partitioned.
         if has_exercise_partition:
@@ -3068,6 +3080,17 @@ async def run_book_distillation(
             )
             db.add(row)
         await db.flush()
+        if row.status in ("auto_verified", "human_confirmed"):
+            try:
+                from app.services.concept_graph_service import sync_distillation_to_concept_graph
+                async with db.begin_nested():
+                    await sync_distillation_to_concept_graph(db, int(user_id), row)
+            except Exception:
+                logger.debug(
+                    "Tier 1 distillation concept graph sync skipped for book material=%s",
+                    material_id,
+                    exc_info=True,
+                )
         return {
             "status": "completed",
             "distillation_id": int(row.id),
@@ -3293,6 +3316,17 @@ async def run_document_distillation(
             )
             db.add(row)
         await db.flush()
+        if row.status in ("auto_verified", "human_confirmed"):
+            try:
+                from app.services.concept_graph_service import sync_distillation_to_concept_graph
+                async with db.begin_nested():
+                    await sync_distillation_to_concept_graph(db, int(user_id), row)
+            except Exception:
+                logger.debug(
+                    "Tier 1 distillation concept graph sync skipped for document material=%s",
+                    material_id,
+                    exc_info=True,
+                )
         if has_doc_exercise_partition:
             try:
                 from app.services.question_source_service import sync_material_question_sources
@@ -3806,6 +3840,17 @@ async def update_material_distillation_by_user(
     row.status = "human_confirmed"
     row.updated_at = current
     await db.flush()
+    if row.status in ("auto_verified", "human_confirmed"):
+        try:
+            from app.services.concept_graph_service import sync_distillation_to_concept_graph
+            async with db.begin_nested():
+                await sync_distillation_to_concept_graph(db, int(user_id), row)
+        except Exception:
+            logger.debug(
+                "Tier 1 distillation concept graph sync skipped after user edit distillation=%s",
+                row.id,
+                exc_info=True,
+            )
     return {
         "distillation_id": int(row.id),
         "material_id": int(row.material_id),

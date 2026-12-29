@@ -7884,5 +7884,13 @@
   "AI 筛查排队中": "AI screening queued",
   "AI 筛查中 {0}%": "AI screening {0}%",
   "AI 智能筛查进度": "AI smart screening progress",
-  "后台正在进行 AI 智能筛查，点击查看进度或停止": "AI smart screening is running in the background; click to view progress or stop"
+  "后台正在进行 AI 智能筛查，点击查看进度或停止": "AI smart screening is running in the background; click to view progress or stop",
+  "来自蒸馏": "From distillation",
+  "来自导图": "From mindmap",
+  "手动添加": "Added manually",
+  "基于蒸馏底座": "Distilled foundation",
+  "蒸馏 + 章节骨架": "Distilled + chapter outline",
+  "已自定义导图": "Custom mindmap",
+  "章节目录骨架": "Chapter outline",
+  "蒸馏 + 目录骨架": "Distilled + folder outline"
 }

@@ -470,7 +470,13 @@ class MaterialService:
 
         try:
             graph = await sync_material_concepts(self.db, int(user_id), material)
-            if int(graph.get("created_concepts") or 0) > 0:
+            created_concepts = int(graph.get("created_concepts") or 0)
+            pending_concepts = (
+                int(graph["pending_concepts"] or 0)
+                if "pending_concepts" in graph
+                else (0 if graph.get("status") in ("distillation_synced", "confirmed") else created_concepts)
+            )
+            if created_concepts > 0 and pending_concepts > 0:
                 from app.services.concept_ai_triage_service import enqueue_concept_triage
 
                 await enqueue_concept_triage(self.db, int(user_id), material_id=int(material.id))
@@ -619,7 +625,13 @@ class MaterialService:
             logger.warning("资料已保存，检索更新待重试 id=%s: %s", material_id, safe_exception_summary(exc))
         try:
             graph = await sync_material_concepts(self.db, int(user_id), material)
-            if int(graph.get("created_concepts") or 0) > 0:
+            created_concepts = int(graph.get("created_concepts") or 0)
+            pending_concepts = (
+                int(graph["pending_concepts"] or 0)
+                if "pending_concepts" in graph
+                else (0 if graph.get("status") in ("distillation_synced", "confirmed") else created_concepts)
+            )
+            if created_concepts > 0 and pending_concepts > 0:
                 from app.services.concept_ai_triage_service import enqueue_concept_triage
 
                 await enqueue_concept_triage(self.db, int(user_id), material_id=int(material.id))

@@ -120,19 +120,19 @@ export function ChapterFocusHero({
         </div>
       )}
 
-      {chapter.mindmap_source && (
+      {(chapter.mindmap_source || chapter.distilled_mindmap_source) && (
         <div className={s.mindmapPreview}>
           <RichVisualBlock
             lang="mindmap"
             kind="mermaid"
             autoPreview
-            code={chapter.mindmap_source}
+            code={chapter.mindmap_source || chapter.distilled_mindmap_source || ''}
             onSaveMindmap={async nextSource => {
               await saveChapterMindmap(materialId, chapterId, nextSource)
               void qc.invalidateQueries({ queryKey: ['material', 'workspace', materialId] })
             }}
           >
-            <pre>{chapter.mindmap_source}</pre>
+            <pre>{chapter.mindmap_source || chapter.distilled_mindmap_source}</pre>
           </RichVisualBlock>
         </div>
       )}

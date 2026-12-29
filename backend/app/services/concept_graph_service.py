@@ -5,7 +5,7 @@ import asyncio
 import re
 from typing import Any
 
-from sqlalchemy import delete, func, or_, select
+from sqlalchemy import case, delete, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.utils.utc import to_utc_iso
@@ -19,6 +19,7 @@ from app.models.concept import (
 )
 from app.models.learner_model import LearnerEvidence, ProjectionOutbox, UserConceptState
 from app.models.material import Chapter, Material
+from app.models.material_distillation import MaterialDistillation
 from app.models.knowledge import ClaimConceptLink, EntityResolutionCandidate
 from app.models.question import WrongQuestion
 from app.models.retrieval import RetrievalProjection
@@ -39,13 +40,15 @@ from app.services.learner_model_service import recompute_concept_state
 
 
 MAX_MATERIAL_CONCEPTS = 24
+MAX_OUTLINE_FALLBACK_CONCEPTS = 16
+MAX_DISTILLATION_CHAPTER_RELATED_EDGES = 15
 _TERM = r"[A-Za-z\u4e00-\u9fff][A-Za-z0-9\u4e00-\u9fff_+./ -]{1,58}"
 _HEADING = re.compile(r"^#{1,6}\s+(?P<name>.{2,60}?)\s*#*\s*$", re.MULTILINE)
 _KNOWLEDGE_POINT_HEADING = re.compile(
     r"^\s*(?:知识点|考点|核心概念|基本概念)[一二三四五六七八九十\d]+\s*[：:]\s*(?P<name>.{2,40}?)\s*$",
     re.MULTILINE,
 )
-_DEFINITION = re.compile(rf"^\s*(?:[-*]\s*)?(?P<name>{_TERM})\s*[：:]\s*(?P<body>.{{4,240}})$", re.MULTILINE)
+_DEFINITION = re.compile(rf"^[ ]{{0,3}}(?:[-*]\s*)?(?P<name>{_TERM})\s*(?P<sep>[：:])\s*(?P<body>.{{4,240}})$", re.MULTILINE)
 # Only treat bold text as a concept candidate when it introduces an explicit definition
 # (prevents grabbing every bold emphasis word or inline code token in Markdown notes/READMEs).
 _INLINE = re.compile(
@@ -56,6 +59,28 @@ _ARROW = re.compile(rf"(?P<first>{_TERM}?)\s*(?:→|->)\s*(?P<second>{_TERM})(?=
 _PREREQUISITE = re.compile(
     rf"(?P<first>{_TERM}?)\s*(?:是|为)\s*(?P<second>{_TERM}?)\s*(?:的)?(?:先修|前置)(?:知识|概念|条件)?"
 )
+_FENCED_CODE_BLOCK_RE = re.compile(
+    r"^[ \t]*(```|~~~)[^\n]*\n[\s\S]*?(?:^[ \t]*\1[ \t]*$|\Z)",
+    re.MULTILINE,
+)
+_SNAKE_CASE_KEY_RE = re.compile(r"^[A-Za-z][A-Za-z0-9]*(?:_[A-Za-z0-9]+)+$")
+_LOWER_YAML_KEY_RE = re.compile(r"^[a-z][a-z0-9_-]{1,30}$")
+_CODE_ALIAS_FRAGMENT_RE = re.compile(r"[`={}\[\]\"'<>]|->|=>|::|//|/\*")
+_DISTILLED_PREFIX_PATTERNS = (
+    re.compile(r"^[-*•·]+\s*"),
+    re.compile(r"^[（(]\s*(?:[一二三四五六七八九十百]+|\d+)\s*[）)]\s*[:：.、\-–—·\s]*"),
+    re.compile(r"^第\s*[一二三四五六七八九十百\d]+\s*[章节部分节讲课篇单元模块]\s*[:：.、\-–—·\s]*"),
+    re.compile(
+        r"^(?:范式|模块|阶段|专题|主题|部分|章节|小节|要点|知识点|概念|考点|核心概念|原理|方法|策略|机制|层次|层级|维度)"
+        r"\s*[一二三四五六七八九十百\d]+\s*(?:[·•:：、.．\-–—]\s*|\s+)"
+    ),
+    re.compile(r"^\d+(?:\.\d+)*\s*(?:[.、．)）\-–—:：]\s*|\s+(?=[\u4e00-\u9fffA-Za-z]))"),
+    re.compile(r"^[一二三四五六七八九十百]+\s*[、.．)）:：]\s*"),
+)
+_TRAILING_PARENS_ALIAS_RE = re.compile(r"^(?P<main>.+?)\s*[（(](?P<alias>[^()（）]{2,48})[）)]\s*$")
+_ASCII_ALIAS_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_+./\- ]{1,47}$")
+_CONCEPT_CHAIN_SPLIT_RE = re.compile(r"\s*(?:->|→|=>|⇒|⟶|—>)\s*")
+_REQ_LEAD_VERB_RE = re.compile(r"^(?:先修|前置|需要|掌握|理解|了解|熟悉|具备|学习|先学|基于)\s*[:：]?\s*")
 _MD_IMAGE_RE = re.compile(r"!\[[^\]]*\]\([^)]*\)")
 _BLOCK_MATH_RE = re.compile(r"\$\$[\s\S]*?\$\$")
 _CJK_INLINE_MATH_RE = re.compile(r"(?<=[\u4e00-\u9fff])\$[^$\n]{1,200}\$(?=[\u4e00-\u9fff])")
@@ -457,9 +482,648 @@ async def _source_version(db: AsyncSession, user_id: int, material_id: int) -> i
     return max(1, int(version or 1))
 
 
+def _is_clean_distilled_alias(inner: str) -> bool:
+    alias = re.sub(r"\s+", " ", str(inner or "")).strip()
+    if not (2 <= len(alias) <= 48):
+        return False
+    if any(p in alias for p in ("，", ",", "。", "；", ";", "？", "?", "！", "!", "：", ":")):
+        return False
+    if _CODE_ALIAS_FRAGMENT_RE.search(alias) or _SNAKE_CASE_KEY_RE.fullmatch(alias):
+        return False
+    if _ALIAS_NOISE_INNER_RE.match(alias):
+        return False
+    lower = alias.lower()
+    if lower in _CODE_KEYWORD_NOISE or lower in _FILE_FORMAT_NOISE or lower in _LATEX_COMMAND_NOISE:
+        return False
+    if _ASCII_ALIAS_RE.fullmatch(alias):
+        return True
+    return is_valid_concept_candidate(alias)
+
+
+def _normalize_distilled_concept_name(raw_title: str) -> tuple[str, str | None]:
+    """Normalize a distilled concept title into ``(clean_name, optional_alias)``."""
+    text = re.sub(r"\s+", " ", str(raw_title or "")).strip()
+    if not text:
+        return "", None
+    for _ in range(4):
+        prev = text
+        for pattern in _DISTILLED_PREFIX_PATTERNS:
+            text = pattern.sub("", text).strip()
+        if text == prev:
+            break
+    alias: str | None = None
+    paren_match = _TRAILING_PARENS_ALIAS_RE.match(text)
+    if paren_match:
+        main_part = paren_match.group("main").strip()
+        inner_part = re.sub(r"\s+", " ", paren_match.group("alias")).strip()
+        if main_part:
+            text = main_part
+            if _is_clean_distilled_alias(inner_part):
+                alias = inner_part
+    name = re.sub(r"\s+", " ", text).strip(" -–—:：#.,，。；;·•()（）[]【】\"'“”‘’")[:MAX_NAME_LENGTH]
+    if not is_valid_concept_candidate(name):
+        return "", None
+    if alias is not None and normalize_concept_name(alias) == normalize_concept_name(name):
+        alias = None
+    return name, alias
+
+
+async def _find_existing_concept_any_status(
+    db: AsyncSession,
+    user_id: int,
+    normalized_name: str,
+) -> Concept | None:
+    """Look up an existing owned concept by canonical name or alias across all review statuses."""
+    uid = int(user_id)
+    existing = await db.scalar(
+        select(Concept).where(
+            Concept.user_id == uid,
+            Concept.name_normalized == normalized_name,
+        )
+    )
+    if existing is not None:
+        return existing
+    return await db.scalar(
+        select(Concept)
+        .join(ConceptAlias, ConceptAlias.concept_id == Concept.id)
+        .where(
+            Concept.user_id == uid,
+            ConceptAlias.user_id == uid,
+            ConceptAlias.alias_normalized == normalized_name,
+        )
+    )
+
+
+def _match_existing_concept_ids(
+    raw_text: str,
+    *,
+    primary_by_norm: dict[str, int],
+    primary_alias_by_norm: dict[str, int],
+    secondary_by_norm: dict[str, int] | None = None,
+    secondary_alias_by_norm: dict[str, int] | None = None,
+    exclude_id: int | None = None,
+    max_matches: int = 2,
+) -> list[int]:
+    """Match a prerequisite/chain text strictly against existing non-rejected concepts."""
+    raw = str(raw_text or "").strip()
+    if not raw:
+        return []
+    lookup_maps = [primary_by_norm, primary_alias_by_norm]
+    if secondary_by_norm:
+        lookup_maps.append(secondary_by_norm)
+    if secondary_alias_by_norm:
+        lookup_maps.append(secondary_alias_by_norm)
+
+    exact_candidates: list[str] = []
+    raw_norm = normalize_concept_name(raw)
+    if len(raw_norm) >= 2:
+        exact_candidates.append(raw_norm)
+    stripped_req = _REQ_LEAD_VERB_RE.sub("", raw).strip()
+    stripped_norm = normalize_concept_name(stripped_req)
+    if len(stripped_norm) >= 2 and stripped_norm not in exact_candidates:
+        exact_candidates.append(stripped_norm)
+    cleaned_name, cleaned_alias = _normalize_distilled_concept_name(stripped_req or raw)
+    for part in (cleaned_name, cleaned_alias):
+        if part:
+            pnorm = normalize_concept_name(part)
+            if len(pnorm) >= 2 and pnorm not in exact_candidates:
+                exact_candidates.append(pnorm)
+
+    for cand in exact_candidates:
+        for table in lookup_maps:
+            cid = table.get(cand)
+            if cid is not None and cid != exclude_id:
+                return [cid]
+
+    if len(raw_norm) < 2:
+        return []
+    found: list[int] = []
+    seen_cids: set[int] = set()
+    for table in lookup_maps:
+        for key in sorted(table.keys(), key=len, reverse=True):
+            if len(key) < 2:
+                continue
+            cid = table[key]
+            if cid == exclude_id or cid in seen_cids:
+                continue
+            if key.isascii():
+                if not re.search(rf"(?<![a-z0-9]){re.escape(key)}(?![a-z0-9])", raw_norm):
+                    continue
+            else:
+                if key not in raw_norm:
+                    continue
+            seen_cids.add(cid)
+            found.append(cid)
+            if len(found) >= max_matches:
+                return found
+    return found
+
+
+async def _upsert_distilled_concept_protected(
+    db: AsyncSession,
+    *,
+    user_id: int,
+    clean_name: str,
+    description: str,
+    distillation: MaterialDistillation,
+) -> tuple[Concept | None, bool]:
+    """Create or confirm a concept from distillation while strictly protecting rejected rows and user edits."""
+    uid = int(user_id)
+    norm = normalize_concept_name(clean_name)
+    if len(norm) < 2:
+        return None, False
+    existing = await _find_existing_concept_any_status(db, uid, norm)
+    if existing is not None:
+        if existing.review_status == "rejected":
+            return None, True
+        if existing.review_status == "pending":
+            existing.review_status = "confirmed"
+            if description and not (existing.description or "").strip():
+                existing.description = description[:500]
+            await db.flush()
+            await _audit(
+                db,
+                uid,
+                int(existing.id),
+                "distillation_confirmed",
+                actor="distillation",
+                payload={
+                    "distillation_id": int(distillation.id),
+                    "material_id": int(distillation.material_id),
+                    "scope": str(distillation.scope),
+                },
+            )
+            return existing, False
+        if description and not (existing.description or "").strip():
+            existing.description = description[:500]
+            await db.flush()
+        return existing, False
+
+    concept = await upsert_concept(
+        db,
+        uid,
+        clean_name,
+        description=(description[:500] if description else None),
+        source="distillation",
+        review_status="confirmed",
+    )
+    return concept, False
+
+
+async def sync_distillation_to_concept_graph(
+    db: AsyncSession,
+    user_id: int,
+    distillation: MaterialDistillation,
+) -> dict[str, int]:
+    """Tier 1: Synchronize verified Distillation v2 concepts and relations into the Knowledge Graph (0 LLM calls)."""
+    if (
+        distillation is None
+        or str(distillation.status or "") not in ("auto_verified", "human_confirmed")
+        or str(distillation.scope or "") not in ("chapter", "document", "book")
+        or not isinstance(distillation.payload_json, dict)
+    ):
+        return {"concepts_synced": 0, "edges_added": 0, "skipped_rejected": 0}
+
+    uid = int(user_id)
+    material_id = int(distillation.material_id)
+    chapter_id = int(distillation.chapter_id) if distillation.chapter_id is not None else None
+    payload = distillation.payload_json
+    version = await _source_version(db, uid, material_id)
+
+    concepts_synced = 0
+    edges_added = 0
+    skipped_rejected = 0
+
+    if distillation.scope in ("chapter", "document"):
+        raw_concepts = payload.get("concepts") if isinstance(payload.get("concepts"), list) else []
+        synced_records: list[tuple[Concept, list[str]]] = []
+        synced_ids: list[int] = []
+        seen_synced_ids: set[int] = set()
+
+        for item in raw_concepts:
+            if not isinstance(item, dict):
+                continue
+            clean_name, alias = _normalize_distilled_concept_name(str(item.get("title") or ""))
+            if not clean_name:
+                continue
+            desc = (str(item.get("core_intuition") or "").strip() or str(item.get("supports") or "").strip())[:300]
+            quote = (str(item.get("quote") or "").strip() or desc or clean_name)[:280]
+            concept, was_rejected = await _upsert_distilled_concept_protected(
+                db,
+                user_id=uid,
+                clean_name=clean_name,
+                description=desc,
+                distillation=distillation,
+            )
+            if was_rejected:
+                skipped_rejected += 1
+                continue
+            if concept is None:
+                continue
+            cid = int(concept.id)
+            if cid not in seen_synced_ids:
+                seen_synced_ids.add(cid)
+                synced_ids.append(cid)
+                concepts_synced += 1
+            reqs = (
+                [str(r).strip() for r in item.get("requires") if str(r).strip()]
+                if isinstance(item.get("requires"), list)
+                else []
+            )
+            synced_records.append((concept, reqs))
+
+            await link_concept(db, uid, cid, "material", material_id)
+            if chapter_id is not None:
+                await link_concept(db, uid, cid, "chapter", chapter_id)
+            await record_concept_source_evidence(
+                db,
+                uid,
+                cid,
+                source_type="material",
+                source_id=material_id,
+                source_version=version,
+                excerpt=quote,
+                confidence=0.90,
+                review_status="confirmed",
+            )
+            if alias:
+                try:
+                    await add_concept_alias(db, uid, cid, alias, source="distillation", audit=False)
+                except ValueError:
+                    pass
+            await _enqueue_concept_projection(db, user_id=uid, concept_id=cid)
+
+        # Build non-rejected lookup maps for verified prerequisite matching (NEVER create nodes from raw requires text)
+        known_rows = list(
+            (
+                await db.execute(
+                    select(Concept.id, Concept.name_normalized).where(
+                        Concept.user_id == uid,
+                        Concept.review_status != "rejected",
+                    )
+                )
+            ).all()
+        )
+        known_by_norm = {str(norm): int(cid) for cid, norm in known_rows if norm}
+        alias_rows = list(
+            (
+                await db.execute(
+                    select(ConceptAlias.alias_normalized, ConceptAlias.concept_id)
+                    .join(Concept, Concept.id == ConceptAlias.concept_id)
+                    .where(
+                        ConceptAlias.user_id == uid,
+                        Concept.user_id == uid,
+                        Concept.review_status != "rejected",
+                    )
+                )
+            ).all()
+        )
+        alias_by_norm = {str(norm): int(cid) for norm, cid in alias_rows if norm}
+
+        for concept, reqs in synced_records:
+            target_cid = int(concept.id)
+            for req_str in reqs:
+                matched_ids = _match_existing_concept_ids(
+                    req_str,
+                    primary_by_norm=known_by_norm,
+                    primary_alias_by_norm=alias_by_norm,
+                    exclude_id=target_cid,
+                )
+                for req_cid in matched_ids:
+                    if await add_edge(
+                        db,
+                        uid,
+                        req_cid,
+                        target_cid,
+                        "prerequisite_of",
+                        confidence=0.82,
+                        source="distillation",
+                        review_status="confirmed",
+                    ):
+                        edges_added += 1
+
+        if len(synced_ids) >= 2:
+            related_added = 0
+            for idx in range(len(synced_ids) - 1):
+                if related_added >= MAX_DISTILLATION_CHAPTER_RELATED_EDGES:
+                    break
+                if await add_edge(
+                    db,
+                    uid,
+                    synced_ids[idx],
+                    synced_ids[idx + 1],
+                    "related_to",
+                    confidence=0.72,
+                    source="distillation",
+                    review_status="confirmed",
+                ):
+                    edges_added += 1
+                    related_added += 1
+
+        return {
+            "concepts_synced": concepts_synced,
+            "edges_added": edges_added,
+            "skipped_rejected": skipped_rejected,
+        }
+
+    # scope == "book": sync clean valid mental_models and connect concept_chain via prerequisite_of
+    raw_models = payload.get("mental_models") if isinstance(payload.get("mental_models"), list) else []
+    seen_book_cids: set[int] = set()
+    for mm in raw_models:
+        if not isinstance(mm, dict):
+            continue
+        clean_name, alias = _normalize_distilled_concept_name(str(mm.get("name") or ""))
+        if not clean_name:
+            continue
+        desc = str(mm.get("mechanism") or "").strip()[:300]
+        concept, was_rejected = await _upsert_distilled_concept_protected(
+            db,
+            user_id=uid,
+            clean_name=clean_name,
+            description=desc,
+            distillation=distillation,
+        )
+        if was_rejected:
+            skipped_rejected += 1
+            continue
+        if concept is None:
+            continue
+        cid = int(concept.id)
+        if cid not in seen_book_cids:
+            seen_book_cids.add(cid)
+            concepts_synced += 1
+        await link_concept(db, uid, cid, "material", material_id)
+        await record_concept_source_evidence(
+            db,
+            uid,
+            cid,
+            source_type="material",
+            source_id=material_id,
+            source_version=version,
+            excerpt=(desc or clean_name)[:280],
+            confidence=0.90,
+            review_status="confirmed",
+        )
+        if alias:
+            try:
+                await add_concept_alias(db, uid, cid, alias, source="distillation", audit=False)
+            except ValueError:
+                pass
+        await _enqueue_concept_projection(db, user_id=uid, concept_id=cid)
+
+    chapter_ids = list(
+        (
+            await db.execute(
+                select(Chapter.id).where(Chapter.material_id == material_id)
+            )
+        ).scalars().all()
+    )
+    mat_cid_set: set[int] = set(seen_book_cids)
+    mat_link_cids = list(
+        (
+            await db.execute(
+                select(ConceptLink.concept_id).where(
+                    ConceptLink.user_id == uid,
+                    or_(
+                        (ConceptLink.target_type == "material") & (ConceptLink.target_id == material_id),
+                        (
+                            (ConceptLink.target_type == "chapter") & ConceptLink.target_id.in_(chapter_ids)
+                            if chapter_ids
+                            else False
+                        ),
+                    ),
+                )
+            )
+        ).scalars().all()
+    )
+    mat_cid_set.update(int(c) for c in mat_link_cids)
+    ev_cids = list(
+        (
+            await db.execute(
+                select(ConceptSourceEvidence.concept_id).where(
+                    ConceptSourceEvidence.user_id == uid,
+                    ConceptSourceEvidence.source_type == "material",
+                    ConceptSourceEvidence.source_id == material_id,
+                )
+            )
+        ).scalars().all()
+    )
+    mat_cid_set.update(int(c) for c in ev_cids)
+
+    all_concept_rows = list(
+        (
+            await db.execute(
+                select(Concept.id, Concept.name_normalized, Concept.review_status).where(
+                    Concept.user_id == uid,
+                )
+            )
+        ).all()
+    )
+    user_by_norm: dict[str, int] = {}
+    mat_by_norm: dict[str, int] = {}
+    rejected_ids: set[int] = set()
+    rejected_norms: set[str] = set()
+    for cid_val, norm_val, status_val in all_concept_rows:
+        if not norm_val:
+            continue
+        cid_int = int(cid_val)
+        norm_str = str(norm_val)
+        if status_val == "rejected":
+            rejected_ids.add(cid_int)
+            rejected_norms.add(norm_str)
+            continue
+        user_by_norm[norm_str] = cid_int
+        if cid_int in mat_cid_set:
+            mat_by_norm[norm_str] = cid_int
+
+    all_alias_rows = list(
+        (
+            await db.execute(
+                select(ConceptAlias.alias_normalized, ConceptAlias.concept_id).where(
+                    ConceptAlias.user_id == uid,
+                )
+            )
+        ).all()
+    )
+    user_alias_by_norm: dict[str, int] = {}
+    mat_alias_by_norm: dict[str, int] = {}
+    for norm_val, cid_val in all_alias_rows:
+        if not norm_val:
+            continue
+        cid_int = int(cid_val)
+        norm_str = str(norm_val)
+        if cid_int in rejected_ids:
+            rejected_norms.add(norm_str)
+            continue
+        user_alias_by_norm[norm_str] = cid_int
+        if cid_int in mat_cid_set:
+            mat_alias_by_norm[norm_str] = cid_int
+
+    raw_chain = payload.get("concept_chain") if isinstance(payload.get("concept_chain"), list) else []
+    chains_to_link: list[list[str]] = []
+    plain_steps: list[str] = []
+    for entry in raw_chain:
+        entry_text = str(entry or "").strip()
+        if not entry_text:
+            continue
+        if _CONCEPT_CHAIN_SPLIT_RE.search(entry_text):
+            steps = [part.strip() for part in _CONCEPT_CHAIN_SPLIT_RE.split(entry_text) if part.strip()]
+            if len(steps) >= 2:
+                chains_to_link.append(steps)
+        else:
+            plain_steps.append(entry_text)
+    if len(plain_steps) >= 2:
+        chains_to_link.append(plain_steps)
+
+    for steps in chains_to_link:
+        resolved_ids: list[int] = []
+        for step in steps:
+            step_norm = normalize_concept_name(step)
+            cleaned_step, _ = _normalize_distilled_concept_name(step)
+            cleaned_step_norm = normalize_concept_name(cleaned_step) if cleaned_step else ""
+            if step_norm in rejected_norms or (cleaned_step_norm and cleaned_step_norm in rejected_norms):
+                skipped_rejected += 1
+                continue
+            matched = _match_existing_concept_ids(
+                step,
+                primary_by_norm=mat_by_norm,
+                primary_alias_by_norm=mat_alias_by_norm,
+                secondary_by_norm=user_by_norm,
+                secondary_alias_by_norm=user_alias_by_norm,
+                max_matches=1,
+            )
+            if matched:
+                cid = matched[0]
+                if not resolved_ids or resolved_ids[-1] != cid:
+                    resolved_ids.append(cid)
+        for idx in range(len(resolved_ids) - 1):
+            src_cid, dst_cid = resolved_ids[idx], resolved_ids[idx + 1]
+            if src_cid == dst_cid:
+                continue
+            if await add_edge(
+                db,
+                uid,
+                src_cid,
+                dst_cid,
+                "prerequisite_of",
+                confidence=0.85,
+                source="distillation",
+                review_status="confirmed",
+            ):
+                edges_added += 1
+
+    return {
+        "concepts_synced": concepts_synced,
+        "edges_added": edges_added,
+        "skipped_rejected": skipped_rejected,
+    }
+
+
+async def backfill_distilled_concepts_for_material(
+    db: AsyncSession,
+    user_id: int,
+    material_id: int,
+) -> dict[str, int]:
+    """Synchronize all active distillations (document -> chapter -> book, preferring v2) for a material."""
+    uid = int(user_id)
+    mid = int(material_id)
+    rows = list(
+        (
+            await db.execute(
+                select(MaterialDistillation)
+                .where(
+                    MaterialDistillation.user_id == uid,
+                    MaterialDistillation.material_id == mid,
+                    MaterialDistillation.status.in_(("auto_verified", "human_confirmed")),
+                    MaterialDistillation.scope.in_(("chapter", "document", "book")),
+                )
+                .order_by(
+                    case((MaterialDistillation.extractor_version == "v2", 0), else_=1).asc(),
+                    case((MaterialDistillation.status == "human_confirmed", 0), else_=1).asc(),
+                    MaterialDistillation.updated_at.desc(),
+                    MaterialDistillation.id.desc(),
+                )
+            )
+        ).scalars().all()
+    )
+    active_by_scope_key: dict[str, MaterialDistillation] = {}
+    for row in rows:
+        key = str(row.scope_key or f"{row.scope}:{row.chapter_id or 0}")
+        if key not in active_by_scope_key:
+            active_by_scope_key[key] = row
+
+    scope_rank = {"document": 0, "chapter": 1, "book": 2}
+    ordered_rows = sorted(
+        active_by_scope_key.values(),
+        key=lambda r: (scope_rank.get(str(r.scope), 9), int(r.chapter_id or 0), int(r.id or 0)),
+    )
+
+    total_concepts = 0
+    total_edges = 0
+    total_skipped = 0
+    for row in ordered_rows:
+        res = await sync_distillation_to_concept_graph(db, uid, row)
+        total_concepts += int(res["concepts_synced"])
+        total_edges += int(res["edges_added"])
+        total_skipped += int(res["skipped_rejected"])
+
+    return {
+        "concepts_synced": total_concepts,
+        "edges_added": total_edges,
+        "skipped_rejected": total_skipped,
+        "distillations_processed": len(ordered_rows),
+    }
+
+
+def _parse_mermaid_mindmap_to_tree(mindmap_source: str, *, fallback_root: str = "") -> dict[str, Any] | None:
+    """Convert a saved Mermaid ``mindmap`` string into a nested tree dict for zero-LLM harvesting."""
+    from app.services.chapter_mindmap_service import (
+        _STANDALONE_CLASS_RE,
+        _strip_node_shape,
+        prune_non_knowledge_mindmap_source,
+    )
+
+    pruned = prune_non_knowledge_mindmap_source(mindmap_source, fallback_root=fallback_root or "知识导图")
+    lines = [line for line in pruned.splitlines() if line.strip()]
+    if len(lines) <= 2:
+        return None
+
+    root_line = lines[1]
+    root_indent = len(root_line) - len(root_line.lstrip(" "))
+    root_label = _strip_node_shape(root_line)
+    if not root_label:
+        return None
+    root_node: dict[str, Any] = {"id": "m0", "label": root_label, "children": []}
+    stack: list[tuple[int, dict[str, Any]]] = [(root_indent, root_node)]
+    counter = 1
+
+    for line in lines[2:]:
+        stripped = line.strip()
+        if (
+            not stripped
+            or stripped.lower().startswith("::icon(")
+            or stripped.startswith("%%")
+            or _STANDALONE_CLASS_RE.match(stripped)
+        ):
+            continue
+        label = _strip_node_shape(stripped)
+        if not label:
+            continue
+        indent = len(line) - len(line.lstrip(" "))
+        while len(stack) > 1 and stack[-1][0] >= indent:
+            stack.pop()
+        node: dict[str, Any] = {"id": f"m{counter}", "label": label, "children": []}
+        counter += 1
+        stack[-1][1]["children"].append(node)
+        stack.append((indent, node))
+
+    return root_node if root_node["children"] else None
+
+
 def _extract_candidates(content: str) -> tuple[list[tuple[str, str]], list[tuple[str, str]], list[tuple[str, str, str]]]:
     raw_text = str(content or "")[:80_000]
-    text = _MD_IMAGE_RE.sub("", raw_text)
+    text = _FENCED_CODE_BLOCK_RE.sub("\n", raw_text)
+    text = _MD_IMAGE_RE.sub("", text)
     text = _BLOCK_MATH_RE.sub(" ", text)
     text = _CJK_INLINE_MATH_RE.sub("", text)
     text = _INLINE_MATH_RE.sub(" ", text)
@@ -482,13 +1146,31 @@ def _extract_candidates(content: str) -> tuple[list[tuple[str, str]], list[tuple
     for match in _KNOWLEDGE_POINT_HEADING.finditer(text):
         add(match.group("name"), match.group(0))
     for match in _DEFINITION.finditer(text):
-        add(match.group("name"), match.group(0))
+        name = match.group("name").strip()
+        sep = match.group("sep")
+        body = match.group("body").strip()
+        if _SNAKE_CASE_KEY_RE.fullmatch(name):
+            continue
+        if sep == ":" and _LOWER_YAML_KEY_RE.fullmatch(name):
+            continue
+        if sep == ":" and name.isascii() and body.startswith(("{", "[", '"', "'")):
+            continue
+        add(name, match.group(0))
     for match in _INLINE.finditer(text):
         add(match.group("name"), match.group(0))
     for match in _ALIAS.finditer(text):
         name = match.group("name").strip()
         alias = match.group("alias").strip()
-        if "：" in name or ":" in name or len(alias) > 50:
+        if "：" in name or ":" in name or not (2 <= len(alias) <= 32):
+            continue
+        if any(p in alias for p in ("，", ",", "。", "；", ";", "？", "?", "！", "!", "：", ":")):
+            continue
+        if _CODE_ALIAS_FRAGMENT_RE.search(alias) or _SNAKE_CASE_KEY_RE.fullmatch(alias):
+            continue
+        alias_lower = alias.lower()
+        if alias_lower in _CODE_KEYWORD_NOISE or alias_lower in _FILE_FORMAT_NOISE or alias_lower in _LATEX_COMMAND_NOISE:
+            continue
+        if _DECLARATIVE_PROSE_NOISE_RE.search(alias) or _VERB_OBJECT_TASK_NOISE_RE.search(alias):
             continue
         if add(name, match.group(0), from_alias=True, alias_inner=alias):
             aliases.append((name, alias))
@@ -616,7 +1298,7 @@ async def forget_material_concepts(
         concept = await db.scalar(
             select(Concept).where(Concept.id == concept_id, Concept.user_id == int(user_id))
         )
-        if concept is None or concept.source != "material_extract" or concept.review_status != "pending":
+        if concept is None or concept.source not in ("material_extract", "chapter_outline") or concept.review_status != "pending":
             continue
         has_source = await db.scalar(
             select(ConceptSourceEvidence.id).where(ConceptSourceEvidence.concept_id == concept_id).limit(1)
@@ -644,7 +1326,12 @@ async def forget_material_concepts(
 
 
 async def sync_material_concepts(db: AsyncSession, user_id: int, material: Material) -> dict[str, Any]:
-    """Extract bounded local candidates without any model call or network access."""
+    """Extract bounded local candidates without any model call or network access.
+
+    Tier 1: Prefer verified Distillation v2 rows when available (zero regex scraping).
+    Tier 2: For chaptered undistilled materials, harvest saved mindmaps + clean chapter outlines only.
+    Fallback: For short unchaptered documents, run hardened regex extraction (code blocks stripped).
+    """
     if int(material.user_id) != int(user_id):
         raise LookupError("资料不存在")
     if settings.KNOWLEDGE_V2_ENABLED:
@@ -667,33 +1354,156 @@ async def sync_material_concepts(db: AsyncSession, user_id: int, material: Mater
             "pending_claim_count": summary["pending_claim_count"],
             "extraction": summary,
         }
-    version = await _source_version(db, user_id, int(material.id))
+
+    uid = int(user_id)
+    mid = int(material.id)
+    version = await _source_version(db, uid, mid)
+
+    # Tier 1: If active verified distillations exist, sync directly from distillation (skip regex completely!)
+    has_distillation = await db.scalar(
+        select(MaterialDistillation.id).where(
+            MaterialDistillation.user_id == uid,
+            MaterialDistillation.material_id == mid,
+            MaterialDistillation.status.in_(("auto_verified", "human_confirmed")),
+            MaterialDistillation.scope.in_(("chapter", "document", "book")),
+        ).limit(1)
+    )
+    if has_distillation is not None:
+        synced = await backfill_distilled_concepts_for_material(db, uid, mid)
+        return {
+            "material_id": mid,
+            "source_version": version,
+            "created_concepts": int(synced["concepts_synced"]),
+            "pending_concepts": 0,
+            "created_aliases": 0,
+            "created_edges": int(synced["edges_added"]),
+            "skipped_rejected": int(synced["skipped_rejected"]),
+            "source": "distillation",
+            "status": "distillation_synced" if synced["concepts_synced"] > 0 else "empty",
+        }
+
     source_rows = list((
         await db.execute(
             select(ConceptSourceEvidence).where(
-                ConceptSourceEvidence.user_id == int(user_id),
+                ConceptSourceEvidence.user_id == uid,
                 ConceptSourceEvidence.source_type == "material",
-                ConceptSourceEvidence.source_id == int(material.id),
+                ConceptSourceEvidence.source_id == mid,
             )
         )
     ).scalars().all())
     if source_rows and all(int(row.source_version) == version for row in source_rows):
-        return {"material_id": int(material.id), "source_version": version, "created_concepts": 0, "status": "unchanged"}
+        return {
+            "material_id": mid,
+            "source_version": version,
+            "created_concepts": 0,
+            "pending_concepts": 0,
+            "status": "unchanged",
+        }
     if source_rows:
-        await forget_material_concepts(db, user_id, int(material.id))
+        await forget_material_concepts(db, uid, mid)
+
+    # Tier 2: Chaptered material without distillations yet — harvest saved mindmaps + clean chapter outline only
+    chapters = list(
+        (
+            await db.execute(
+                select(Chapter)
+                .where(Chapter.material_id == mid)
+                .order_by(Chapter.order_index.asc(), Chapter.id.asc())
+            )
+        ).scalars().all()
+    )
+    if chapters:
+        from app.services.chapter_mindmap_service import is_non_knowledge_mindmap_label
+        from app.services.mindmap_graph_service import harvest_mindmap_to_concept_graph
+
+        mindmap_concepts = 0
+        mindmap_edges = 0
+        for ch in chapters:
+            raw_mm = str(ch.mindmap_source or "").strip()
+            if not raw_mm:
+                continue
+            tree = _parse_mermaid_mindmap_to_tree(raw_mm, fallback_root=str(ch.title or ""))
+            if tree is None:
+                continue
+            harvest = await harvest_mindmap_to_concept_graph(
+                db,
+                user_id=uid,
+                root=tree,
+                material_id=mid,
+                chapter_id=int(ch.id),
+            )
+            mindmap_concepts += int(harvest.get("concepts_touched") or 0)
+            mindmap_edges += int(harvest.get("edges_added") or 0)
+
+        outline_by_name: dict[str, Concept] = {}
+        for ch in chapters:
+            if len(outline_by_name) >= MAX_OUTLINE_FALLBACK_CONCEPTS:
+                break
+            raw_title = str(ch.title or "").strip()
+            if not raw_title or is_non_knowledge_mindmap_label(raw_title):
+                continue
+            clean_title, _ = _normalize_distilled_concept_name(raw_title)
+            if not clean_title or is_non_knowledge_mindmap_label(clean_title):
+                continue
+            norm = normalize_concept_name(clean_title)
+            if norm in outline_by_name:
+                continue
+            existing = await _find_existing_concept_any_status(db, uid, norm)
+            if existing is not None and existing.review_status == "rejected":
+                continue
+            concept = await upsert_concept(
+                db, uid, clean_title, source="chapter_outline", review_status="pending",
+            )
+            if concept is None:
+                continue
+            outline_by_name[norm] = concept
+            await link_concept(db, uid, int(concept.id), "material", mid)
+            await link_concept(db, uid, int(concept.id), "chapter", int(ch.id))
+            await record_concept_source_evidence(
+                db, uid, int(concept.id), source_type="material", source_id=mid,
+                source_version=version, excerpt=raw_title[:280], confidence=0.72,
+                review_status=("confirmed" if concept.review_status == "confirmed" else "pending"),
+            )
+
+        pending_count = sum(1 for c in outline_by_name.values() if c.review_status == "pending")
+        total_created = len(outline_by_name) + mindmap_concepts
+        if outline_by_name:
+            await _audit(
+                db, uid, int(next(iter(outline_by_name.values())).id), "material_extracted", actor="system",
+                payload={
+                    "material_id": mid,
+                    "source_version": version,
+                    "concept_count": len(outline_by_name),
+                    "source": "chapter_outline",
+                },
+            )
+        return {
+            "material_id": mid,
+            "source_version": version,
+            "created_concepts": total_created,
+            "pending_concepts": pending_count,
+            "created_aliases": 0,
+            "created_edges": mindmap_edges,
+            "source": "chapter_outline",
+            "status": "pending_review" if pending_count > 0 else ("confirmed" if total_created > 0 else "empty"),
+        }
 
     candidates, aliases, relations = await asyncio.to_thread(_extract_candidates, str(material.content or ""))
     by_name: dict[str, Concept] = {}
     for name, excerpt in candidates:
+        norm = normalize_concept_name(name)
+        existing = await _find_existing_concept_any_status(db, uid, norm)
+        if existing is not None and existing.review_status == "rejected":
+            continue
         concept = await upsert_concept(
-            db, user_id, name, source="material_extract", review_status="pending",
+            db, uid, name, source="material_extract", review_status="pending",
         )
         if concept is None:
             continue
-        by_name[normalize_concept_name(name)] = concept
-        await link_concept(db, user_id, int(concept.id), "material", int(material.id))
+        by_name[norm] = concept
+        await link_concept(db, uid, int(concept.id), "material", mid)
         await record_concept_source_evidence(
-            db, user_id, int(concept.id), source_type="material", source_id=int(material.id),
+            db, uid, int(concept.id), source_type="material", source_id=mid,
             source_version=version, excerpt=excerpt or name, confidence=0.78,
             review_status=("confirmed" if concept.review_status == "confirmed" else "pending"),
         )
@@ -705,7 +1515,7 @@ async def sync_material_concepts(db: AsyncSession, user_id: int, material: Mater
             continue
         try:
             result = await add_concept_alias(
-                db, user_id, int(concept.id), alias, source="material_extract", audit=False,
+                db, uid, int(concept.id), alias, source="material_extract", audit=False,
             )
             created_aliases += int(bool(result.get("created")))
         except ValueError:
@@ -717,29 +1527,31 @@ async def sync_material_concepts(db: AsyncSession, user_id: int, material: Mater
         if start is None or end is None:
             continue
         if await add_edge(
-            db, user_id, int(start.id), int(end.id), "prerequisite_of", confidence=0.72,
+            db, uid, int(start.id), int(end.id), "prerequisite_of", confidence=0.72,
             source="material_extract", review_status="pending",
         ):
             created_edges += 1
         edge = await db.scalar(
             select(ConceptEdge).where(
-                ConceptEdge.user_id == int(user_id), ConceptEdge.from_concept_id == int(start.id),
+                ConceptEdge.user_id == uid, ConceptEdge.from_concept_id == int(start.id),
                 ConceptEdge.to_concept_id == int(end.id), ConceptEdge.edge_type == "prerequisite_of",
             )
         )
         if edge is not None:
             await record_concept_source_evidence(
-                db, user_id, int(end.id), source_type="material", source_id=int(material.id),
+                db, uid, int(end.id), source_type="material", source_id=mid,
                 edge_id=int(edge.id), source_version=version, excerpt=excerpt, confidence=0.72,
                 review_status=("confirmed" if edge.review_status == "confirmed" else "pending"),
             )
     if by_name:
         await _audit(
-            db, user_id, int(next(iter(by_name.values())).id), "material_extracted", actor="system",
-            payload={"material_id": int(material.id), "source_version": version, "concept_count": len(by_name)},
+            db, uid, int(next(iter(by_name.values())).id), "material_extracted", actor="system",
+            payload={"material_id": mid, "source_version": version, "concept_count": len(by_name)},
         )
+    pending_count = sum(1 for c in by_name.values() if c.review_status == "pending")
     return {
-        "material_id": int(material.id), "source_version": version, "created_concepts": len(by_name),
+        "material_id": mid, "source_version": version, "created_concepts": len(by_name),
+        "pending_concepts": pending_count,
         "created_aliases": created_aliases, "created_edges": created_edges,
         "status": "pending_review" if by_name else "empty",
     }
