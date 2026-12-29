@@ -96,7 +96,6 @@ export function ProgressPage() {
           </>
         }
         title="进度引擎"
-        lead="把章节掌握、做题、错题修复和输出质量按权重合成一份资料的进度，看清每本教材学到了哪里、下一步补什么。"
         actions={
           <>
             <label className={s.toggle}>

@@ -162,7 +162,6 @@ export function ReportPage() {
       <header className={s.head}>
         <div>
           <h1 className={s.title}>学习报告</h1>
-          <p className={s.lead}>教练根据近期记录持续提炼你的高效时段、专注节律与动态变化，让建议越来越贴合你。</p>
         </div>
         {report && (
           <span className={s.range}>

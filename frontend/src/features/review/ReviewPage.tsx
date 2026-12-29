@@ -196,7 +196,6 @@ export function ReviewPage() {
       <PageHeader
         kicker={<><BookOpenCheck aria-hidden />主动回忆</>}
         title="复习"
-        lead="先别看答案。用自己的话把记得的说出来，再对照答案给自己打分，间隔会据此调整。"
         actions={
           list.length > 0 && (
             <Button variant="primary" icon={<BookOpen />} onClick={() => setSession(list)}>

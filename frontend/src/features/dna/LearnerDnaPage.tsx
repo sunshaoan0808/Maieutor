@@ -236,7 +236,6 @@ export function LearnerDnaPage() {
         <header className={s.pageHeader}>
           <div>
             <h1 className={s.pageTitle}>{tr('学习 DNA')}</h1>
-            <p className={s.pageSubtitle}>{tr('教练从你的深度对话、错题与复测中沉淀出的专属认知档案')}</p>
           </div>
         </header>
         <div className={s.skeletonStack} aria-busy="true" aria-label={tr('正在加载学习 DNA')}>
@@ -257,7 +256,6 @@ export function LearnerDnaPage() {
         <header className={s.pageHeader}>
           <div>
             <h1 className={s.pageTitle}>{tr('学习 DNA')}</h1>
-            <p className={s.pageSubtitle}>{tr('教练从你的深度对话、错题与复测中沉淀出的专属认知档案')}</p>
           </div>
         </header>
 
@@ -304,7 +302,6 @@ export function LearnerDnaPage() {
         <header className={s.pageHeader}>
           <div>
             <h1 className={s.pageTitle}>{tr('学习 DNA')}</h1>
-            <p className={s.pageSubtitle}>{tr('教练从你的深度对话、错题与复测中沉淀出的专属认知档案')}</p>
           </div>
         </header>
 
@@ -376,9 +373,6 @@ export function LearnerDnaPage() {
       <header className={s.pageHeader}>
         <div className={s.headerLeft}>
           <h1 className={s.pageTitle}>{tr('学习 DNA')}</h1>
-          <p className={s.pageSubtitle}>
-            {tr('教练每次开口前都会先读这份档案——顺着你的节奏讲透，避开你反感的讲法，并悄悄帮你补齐盲区。')}
-          </p>
         </div>
         <div className={s.headerActions}>
           <Button size="sm" variant="secondary" icon={<Pencil />} onClick={openEditDialog}>
@@ -422,16 +416,14 @@ export function LearnerDnaPage() {
         <article className={s.thesisSheet}>
           <span className={s.quoteWatermark} aria-hidden>“</span>
           <div className={s.thesisTop}>
-            <span className={s.liveBadge} data-tone={isActive ? 'active' : 'ready'}>
-              <i className={s.liveDot} aria-hidden />
-              <span>
-                {isActive
-                  ? jobStatus === 'running'
-                    ? tr('后台重新提纯中…')
-                    : tr('排队提纯中…')
-                  : `v${versionNum} · ${tr('已自动注入教练')}`}
+            {isActive && (
+              <span className={s.liveBadge} data-tone="active">
+                <i className={s.liveDot} aria-hidden />
+                <span>
+                  {jobStatus === 'running' ? tr('后台重新提纯中…') : tr('排队提纯中…')}
+                </span>
               </span>
-            </span>
+            )}
             {updatedLabel && (
               <span className={s.updatedStamp}>{trf('更新于 {0}', [updatedLabel])}</span>
             )}

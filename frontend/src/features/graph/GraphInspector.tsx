@@ -361,7 +361,7 @@ export function GraphInspector({
 
         {node.review_status === 'pending' && (
           <div className={s.pendingCard}>
-            <p>这个知识点是从资料里自动抽取的。确认后，它和它的关系才会被教练用来安排学习。</p>
+            <p>自动抽取，待确认</p>
             <div className={s.pendingActions}>
               <Button size="sm" variant="primary" loading={reviewNode.isPending && reviewNode.variables === 'confirmed'} disabled={reviewNode.isPending} onClick={() => reviewNode.mutate('confirmed')}>
                 确认

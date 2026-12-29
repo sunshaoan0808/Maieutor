@@ -47,9 +47,6 @@ export function LearnerDnaCard() {
                 {jobStatus === 'running' ? tr('提纯中…') : tr('排队中')}
               </span>
             </div>
-            <p className={s.excerpt}>
-              {tr('正在后台自动提炼专属认知档案，完成后自动生效。')}
-            </p>
           </div>
         </div>
         <Link to="/dna" className={s.actionLink}>
@@ -59,8 +56,6 @@ export function LearnerDnaCard() {
       </section>
     )
   }
-
-  const versionNum = item?.version ?? dna.version ?? 1
 
   return (
     <section className={s.ribbon} role="region" aria-label={tr('我的学习 DNA')}>
@@ -75,14 +70,12 @@ export function LearnerDnaCard() {
         <div className={s.copy}>
           <div className={s.metaLine}>
             <span className={s.title}>{tr('我的学习 DNA')}</span>
-            <span className={s.pill} data-tone={isActive ? 'active' : 'ready'}>
-              <i className={s.dot} aria-hidden />
-              {isActive
-                ? jobStatus === 'running'
-                  ? tr('重新提纯中…')
-                  : tr('排队中')
-                : `v${versionNum} · ${tr('已自动注入教练')}`}
-            </span>
+            {isActive && (
+              <span className={s.pill} data-tone="active">
+                <i className={s.dot} aria-hidden />
+                {jobStatus === 'running' ? tr('重新提纯中…') : tr('排队中')}
+              </span>
+            )}
           </div>
           {dna.absorption_style && (
             <p className={s.excerpt}>{dna.absorption_style}</p>

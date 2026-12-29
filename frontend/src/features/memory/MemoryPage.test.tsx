@@ -388,7 +388,8 @@ describe('MemoryPage Option A Learner DNA gating, mental-model shifts, and auto-
     await settle()
 
     expect(host.textContent).toContain('我的学习 DNA')
-    expect(host.textContent).toContain('v3 · 已自动注入教练')
+    expect(host.textContent).not.toContain('已自动注入教练')
+    expect(host.textContent).not.toContain('教练会在日常学习中')
     expect(host.textContent).toContain('先事故反例与直观类比，再进机制与代码。')
     expect(host.textContent).toContain('查看完整档案')
     expect(host.textContent).not.toContain('立即提纯')

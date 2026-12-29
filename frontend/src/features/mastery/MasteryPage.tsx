@@ -71,26 +71,21 @@ export function MasteryPage() {
       <header className={s.head}>
         <div>
           <h1 className={s.title}>掌握度</h1>
-          <p className={s.lead}>
-            每个估计都来自你的作答、回忆和复习记录，点开就能看到依据。
-            {ov.confirmed > 0 && (
-              <>
-                {' '}
-                已确认 <strong>{ov.confirmed}</strong> 个概念
-                {ov.average != null && (
-                  <>
-                    ，平均 <strong>{ov.average}</strong>
-                  </>
-                )}
-                {ov.weak > 0 && (
-                  <>
-                    ，<strong>{ov.weak}</strong> 个还不牢
-                  </>
-                )}
-                。
-              </>
-            )}
-          </p>
+          {ov.confirmed > 0 && (
+            <p className={s.lead}>
+              已确认 <strong>{ov.confirmed}</strong> 个概念
+              {ov.average != null && (
+                <>
+                  ，平均 <strong>{ov.average}</strong>
+                </>
+              )}
+              {ov.weak > 0 && (
+                <>
+                  ，<strong>{ov.weak}</strong> 个还不牢
+                </>
+              )}
+            </p>
+          )}
         </div>
         <div className={s.legend} aria-hidden>
           不牢

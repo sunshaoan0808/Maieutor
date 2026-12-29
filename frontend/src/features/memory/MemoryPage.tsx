@@ -343,20 +343,16 @@ export function MemoryPage() {
       <header className={s.head}>
         <div>
           <h1 className={s.title}>长期记忆</h1>
-          <p className={s.lead}>
-            教练会在日常学习中自动记住你的习惯与偏好；只有影响方向的关键变动或说法冲突，才会请你决定。
-            {!loading && !list.isError && (
-              <>
-                {' '}当前已记住 <strong>{active.length}</strong> 条
-                {pendingCount > 0 && (
-                  <>
-                    ，<strong>{pendingCount}</strong> 项关键变动等你拍板
-                  </>
-                )}
-                。
-              </>
-            )}
-          </p>
+          {!loading && !list.isError && (
+            <p className={s.lead}>
+              已记住 <strong>{active.length}</strong> 条
+              {pendingCount > 0 && (
+                <>
+                  {' '}· <strong>{pendingCount}</strong> 项待确认
+                </>
+              )}
+            </p>
+          )}
         </div>
         <div className={s.headActions}>
           <Menu
