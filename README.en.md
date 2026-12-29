@@ -15,7 +15,7 @@
 [![Backend](https://img.shields.io/badge/Backend-FastAPI%20%2B%20SQLAlchemy%202-009688.svg)](#tech-stack--repository-map)
 [![Frontend](https://img.shields.io/badge/Frontend-React%2018%20%2B%20TypeScript-3178c6.svg)](#tech-stack--repository-map)
 
-[Live Demo](https://maieutor.com) · [Windows v2.5.3](https://github.com/wlohf/Maieutor/releases/tag/v2.5.3) · [Why Maieutor](#why-maieutor) · [Core Capabilities](#core-capabilities--differentiators) · [Agent Deployment](#deployment-copy-to-your-ai-agent) · [Common Pitfalls](#common-pitfalls)
+[Live Demo](https://maieutor.com) · [Windows v2.5.3](https://github.com/wlohf/Maieutor/releases/tag/v2.5.3) · [Why Maieutor](#why-maieutor) · [Philosophy & Fit](#our-philosophy-and-how-to-choose) · [Core Capabilities](#core-capabilities--differentiators) · [Agent Deployment](#deployment-copy-to-your-ai-agent) · [Common Pitfalls](#common-pitfalls)
 
 Try a sample exercise after signup without a key. Chat requires your own model. Preparation and follow-up may use your model credits. The web app updates separately from Windows releases.
 
@@ -37,6 +37,32 @@ Real learning takes effort, yet most study apps and generic AI chats fail in fou
 4. **Isolated Flashcards Don't Transfer**: Drilling disconnected prompts teaches verbatim recall rather than understanding how concepts connect and applying them in new scenarios.
 
 **Maieutor's philosophy**: You decide what to learn. Maieutor helps organize the chapters, plan the next lesson, practice recall, review original answers and try a variation later.
+
+---
+
+## Our Philosophy and How to Choose
+
+> Today there is no shortage of AI study products — generic chat assistants, AI note apps, and mature AI tutoring suites (e.g., various "AI Tutor" platforms). Maieutor naturally shares overlapping features with them, and many mature tools excel at parts of that workflow. So with so many options out there, **how do you know which one actually fits you?**
+
+The real dividing line comes down to one question: **Are you optimizing for moving faster *with* a tool, or learning effectively even *after you step away from* the tool?**
+
+- If your primary goal is **instant answers, rapid document summaries, or an always-on study copilot to speed up daily work**, many mature AI study tools already serve that need very well.
+- If what you truly care about is **upgrading your own learning ability and thinking habits** — so that your clarity, rigor, and self-checking instincts stay sharp even without AI assistance — that is what Maieutor is built around.
+
+To deliver on that goal, Maieutor focuses on two core differentiators:
+
+1. **Proactively Surfacing Cognitive Blind Spots Through Counterexamples — Before You Even Know What to Ask**
+   Most of the time, learners do not realize when their understanding is incomplete. You may feel completely confident that your study notes are right, while quietly missing an implicit assumption or boundary condition — and **when you do not notice a gap, you never think to ask an AI about it**.
+   While many AI tutor tools also offer note analysis and study assistance, Maieutor emphasizes a **proactive coach**: overnight, the system silently cross-checks your recent notes against your original source materials. When it detects a likely misconception, instead of dumping a dry correction, it waits for your next session and uses a **targeted counterexample** or **Socratic follow-up** to help you uncover the flaw yourself.
+2. **Shaping Lasting Thinking Habits from Long-Term Behavior — With Scaffolds That Fade as You Grow**
+   By continuously synthesizing your study history, past answers, notes, and recurring mistakes across topics, Maieutor builds an evolving **Learner DNA** that informs future lesson prep and coaching.
+   For instance, if the coach notices you repeatedly overlook preconditions across different chapters, it deliberately trains a repeatable mental checklist in future discussions:
+   - *What preconditions must hold for this conclusion to be true?*
+   - *If we change one condition, does the conclusion still stand?*
+   - *Can you construct a counterexample that breaks it?*
+   Just as importantly, these prompts run on **fading scaffolds**: once you internalize the habit and consistently pass hint-free transfer retests, the coach steps back and removes the training wheels.
+
+> **Our ultimate goal is to help you learn how to learn. Even if one day you stop using Maieutor altogether, the thinking habits and learning discipline you built along the way remain yours for good.**
 
 ---
 
