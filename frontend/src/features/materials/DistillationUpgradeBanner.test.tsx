@@ -281,8 +281,7 @@ describe('DistillationUpgradeBanner', () => {
     expect(sessionStorage.getItem('maieutor:dismiss-distill-upgrade:v2')).toBe('1')
   })
 
-  it('shows live wave progress in dock and locked popover button even if idle prompt was dismissed', async () => {
-    sessionStorage.setItem('maieutor:dismiss-distill-upgrade:v2', '1')
+  it('hides the bottom-left sidebar dock while upgrading so progress is only shown once in the reading pane', async () => {
     apiMocks.getDistillationUpgradeStatus.mockResolvedValue(
       makeUpgradeStatus({
         is_upgrading: true,
@@ -299,29 +298,12 @@ describe('DistillationUpgradeBanner', () => {
     renderWithQuery(<DistillationUpgradeBanner />)
     await flushUi()
 
-    expect(host.textContent).toContain('蒸馏升级中')
-    expect(host.textContent).toContain('35%')
-    expect(host.textContent).toContain('正在处理：02-上下文工程')
-    const bar = host.querySelector('[role="progressbar"]')
-    expect(bar?.getAttribute('aria-valuenow')).toBe('35')
-
-    const dockBtn = host.querySelector<HTMLButtonElement>('button[aria-haspopup="dialog"]')
-    act(() => {
-      dockBtn!.click()
-    })
-
-    const dialog = host.querySelector('[role="dialog"]')
-    expect(dialog?.textContent).toContain('已完成 3 / 10 项')
-    expect(dialog?.textContent).toContain('进行中 1 · 排队 6')
-    expect(dialog?.textContent).toContain('离开此页也会在后台继续运行')
-
-    const lockedBtn = Array.from(dialog!.querySelectorAll('button')).find(btn =>
-      btn.textContent?.includes('升级进行中 35%'),
-    )
-    expect(lockedBtn?.disabled).toBe(true)
+    expect(host.textContent).toBe('')
+    expect(host.querySelector('[role="region"]')).toBeNull()
+    expect(host.querySelector('[role="progressbar"]')).toBeNull()
   })
 
-  it('shows calm completion pill when recently_completed_count > 0 and dismisses cleanly', async () => {
+  it('stays hidden after completion when no legacy upgrades remain', async () => {
     apiMocks.getDistillationUpgradeStatus.mockResolvedValue(
       makeUpgradeStatus({
         has_legacy_upgrades: false,
@@ -336,13 +318,8 @@ describe('DistillationUpgradeBanner', () => {
     renderWithQuery(<DistillationUpgradeBanner />)
     await flushUi()
 
-    expect(host.textContent).toContain('蒸馏升级完成 · 5 项')
-    const closeBtn = host.querySelector<HTMLButtonElement>('button[aria-label="关闭升级完成提示"]')
-    expect(closeBtn).toBeTruthy()
-    act(() => {
-      closeBtn!.click()
-    })
     expect(host.textContent).toBe('')
+    expect(host.querySelector('[role="region"]')).toBeNull()
   })
 })
 
