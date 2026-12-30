@@ -5,6 +5,21 @@
 
 ---
 
+## 2026-12-30 修复资料库顶栏「蒸馏引擎升级」浮层被拉满全屏高度及底部大面积留白
+
+- **发现来源**：站长实操截图反馈（点击资料库顶栏「升级 2」胶囊弹出的「蒸馏引擎升级」浮层从顶部一直拉到屏幕最底部，按钮下方出现大面积空白，且背景文字略微透出影响阅读）。
+- **问题现象（用户痛点）**：
+  1. **浮层纵向拉长到屏幕底部、下半截全空**：虽然浮层内只有统计格、2 条预览文档和底部操作按钮，但弹窗框体一直延伸到视口底部上方约 `10px`；
+  2. **浮层背景偏透、层叠优先级被拉低**：底层正文标题与侧栏标签文字透过浮层显得杂乱，且弹出动画方向从底部而非顶栏胶囊向下展开。
+- **真实根因**：`frontend/src/features/materials/distillationProgress.module.css` 中，`.upgradeHeaderPopover`（原第 712 行）声明在 `.upgradePopover`（第 957 行）**之前**且选择器权重相同（`(0, 1, 0)`），导致后声明的 `.upgradePopover` 把 `bottom: auto` 覆盖成 `bottom: 0.625rem`、`position: fixed` 覆盖成 `absolute`、`z-index` 从 `65`（`--mx-z-dropdown`）降级到 `28`（`--mx-z-popover`），并覆盖了展开原点与动画；配合内联 `top: popoverPos.top`，浮层被 `top` + `bottom` 同时锚定而强行拉伸至整个视口高度。同时 `@media (max-width: 820px)` 规则也未排除顶栏浮层。
+- **解决思路与落地方式**：
+  1. 将 `.upgradePopover.upgradeHeaderPopover` 移至 `.upgradePopover` 与媒体查询之后并提升权重（`(0, 2, 0)`），锁定 `position: fixed`、`right: auto`、`bottom: auto`、`height: auto`、`max-height: calc(100dvh - 4.5rem)`、`overflow-y: auto` 与 `z-index: var(--mx-z-dropdown)`，恢复 `top left` 展开原点与向下入场弹簧动画；
+  2. 将 `@media (max-width: 820px)` 限定为 `.upgradePopover:not(.upgradeHeaderPopover)`，避免窄屏重新覆盖顶栏浮层位置；
+  3. 浮层背景由 `--mx-glass-thick` 提亮至 `--mx-glass-crisp`（浅色 `0.95` / 深色 `0.94`），保留毛玻璃质感同时消除底部文字透出干扰。
+- **宣传 / 复盘亮点**：资料库顶栏「蒸馏引擎升级」浮层现已紧凑贴合内容高度、从胶囊下方干脆弹出，玻璃底色更通透清晰，告别全屏拉长留白。
+
+---
+
 ## 2026-12-30 发布 v2.5.4：三层蒸馏模式、Distillation v2 统一底座与 README / 版本清单同步
 
 - **发现来源**：站长发布确认（确认最新三层蒸馏模式与线上 `2ba36705` 一致后，同步更新 GitHub、中英文 README 与 Release 版本号）。

@@ -709,14 +709,6 @@
   background: color-mix(in srgb, var(--mx-live) 15%, var(--mx-raised));
 }
 
-.upgradeHeaderPopover {
-  position: fixed;
-  bottom: auto;
-  z-index: var(--mx-z-dropdown);
-  transform-origin: top left;
-  animation: mx-upgrade-header-popover-in var(--mx-t-spring-snap) var(--mx-spring-soft) both;
-}
-
 @keyframes mx-upgrade-header-popover-in {
   from {
     opacity: 0;
@@ -1230,13 +1222,28 @@
 }
 
 @media (max-width: 820px) {
-  .upgradePopover {
+  .upgradePopover:not(.upgradeHeaderPopover) {
     left: 0.625rem;
     right: 0.625rem;
     bottom: calc(100% + 0.5rem);
     width: auto;
     transform-origin: bottom center;
   }
+}
+
+/* Portal popover anchored below the library header pill — placed after .upgradePopover so it wins the cascade */
+.upgradePopover.upgradeHeaderPopover {
+  position: fixed;
+  right: auto;
+  bottom: auto;
+  height: auto;
+  max-height: calc(100dvh - 4.5rem);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  z-index: var(--mx-z-dropdown);
+  background: var(--mx-glass-crisp);
+  transform-origin: top left;
+  animation: mx-upgrade-header-popover-in var(--mx-t-spring-snap) var(--mx-spring-soft) both;
 }
 
 .materialUpgradeInfo {
