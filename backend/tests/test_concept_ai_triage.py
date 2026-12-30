@@ -211,7 +211,7 @@ async def test_enqueue_dedupes_and_background_worker_processes_triage_job(triage
     })
 
     async def _fake_cfg(db, user_id):
-        return True, "fp_test"
+        return "fp_test", utc_now_db()
 
     async def _fake_create_provider(db=None, user_id=None, scenario=None):
         return fake_provider
@@ -307,7 +307,7 @@ async def test_background_triage_start_idempotent_live_progress_and_status_api(m
         )
 
         async def _fake_cfg(db, user_id):
-            return True, "fp_bg_test"
+            return "fp_bg_test", utc_now_db()
 
         monkeypatch.setattr("app.services.concept_ai_triage_service.get_active_ai_config_state", _fake_cfg)
 
@@ -449,7 +449,7 @@ async def test_background_triage_start_idempotent_live_progress_and_status_api(m
 @pytest.mark.asyncio
 async def test_background_triage_cancel_queued_and_inflight_preserves_cancelled_status(triage_sessions, monkeypatch):
     async def _fake_cfg(db, user_id):
-        return True, "fp_cancel_test"
+        return "fp_cancel_test", utc_now_db()
 
     monkeypatch.setattr("app.services.concept_ai_triage_service.get_active_ai_config_state", _fake_cfg)
 
@@ -568,7 +568,7 @@ async def test_background_triage_cancel_endpoint_and_no_provider_rule_only(monke
 
                 # Without AI config -> rule_only immediately, sweeps 阅读定位, keeps 验收测试
                 async def _no_cfg(db, user_id):
-                    return False, None
+                    return None, None
 
                 monkeypatch.setattr("app.services.concept_ai_triage_service.get_active_ai_config_state", _no_cfg)
                 r_ro = await client.post("/api/concepts/ai-triage/start", json={}, headers=headers)
@@ -583,7 +583,7 @@ async def test_background_triage_cancel_endpoint_and_no_provider_rule_only(monke
 
                 # Now enable config, start, and cancel via POST /api/concepts/ai-triage/cancel
                 async def _has_cfg(db, user_id):
-                    return True, "fp_ok"
+                    return "fp_ok", utc_now_db()
 
                 monkeypatch.setattr("app.services.concept_ai_triage_service.get_active_ai_config_state", _has_cfg)
                 r_q = await client.post("/api/concepts/ai-triage/start", json={}, headers=headers)
@@ -599,3 +599,74 @@ async def test_background_triage_cancel_endpoint_and_no_provider_rule_only(monke
         finally:
             app.dependency_overrides.pop(get_db, None)
             await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_phase2_timeout_persists_string_fingerprint_and_passes_config_updated_at(
+    triage_sessions,
+    monkeypatch,
+):
+    """Regression: get_active_ai_config_state returns (fingerprint, updated_at).
+
+    Previously mis-unpacking it placed a datetime in cfg_fp, which crashed JSON
+    serialization on AgentJob.result with StatementError on Phase 2 TimeoutError
+    and left the concept_triage job stranded in status='running'.
+    """
+    cfg_updated_at = utc_now_db() - timedelta(minutes=5)
+
+    async def _real_shape_cfg(db, user_id):
+        return "fp_real_hex_1234", cfg_updated_at
+
+    backoff_calls: list[dict] = []
+
+    async def _spy_backoff(db, user_id, *, agent, now, config_fingerprint=None, config_updated_at=None):
+        backoff_calls.append({
+            "agent": agent,
+            "config_fingerprint": config_fingerprint,
+            "config_updated_at": config_updated_at,
+        })
+        return False
+
+    class _TimeoutProvider:
+        async def chat(self, *args, **kwargs):
+            raise asyncio.TimeoutError("simulated cloud reasoning timeout")
+
+        async def close(self):
+            return None
+
+    async def _fake_create_provider(db=None, user_id=None, scenario=None):
+        return _TimeoutProvider()
+
+    monkeypatch.setattr("app.services.concept_ai_triage_service.get_active_ai_config_state", _real_shape_cfg)
+    monkeypatch.setattr("app.services.concept_ai_triage_service.is_silent_agent_in_backoff", _spy_backoff)
+    monkeypatch.setattr("app.services.concept_ai_triage_service.AIProviderFactory.create_provider", _fake_create_provider)
+
+    async with triage_sessions.begin() as db:
+        db.add(Concept(user_id=1, name="傅里叶变换", name_normalized="傅里叶变换", review_status="pending"))
+        await db.flush()
+        enqueued = await enqueue_concept_triage(db, 1, delay_seconds=0)
+        assert enqueued is True
+        job = await db.scalar(
+            select(AgentJob)
+            .where(AgentJob.user_id == 1, AgentJob.agent == CONCEPT_TRIAGE_AGENT)
+            .order_by(AgentJob.created_at.desc())
+            .limit(1)
+        )
+        assert job is not None
+        job_id = str(job.id)
+
+    processed = await run_due_concept_triages(triage_sessions, limit=2)
+    assert processed == 1
+    assert len(backoff_calls) == 1
+    assert backoff_calls[0]["config_fingerprint"] == "fp_real_hex_1234"
+    assert backoff_calls[0]["config_updated_at"] == cfg_updated_at
+
+    async with triage_sessions() as db:
+        saved = await db.get(AgentJob, job_id)
+        assert saved is not None
+        assert saved.status == "failed"
+        assert saved.finished_at is not None
+        assert isinstance(saved.result, dict)
+        assert saved.result.get("provider_fingerprint") == "fp_real_hex_1234"
+        assert isinstance(saved.result.get("provider_fingerprint"), str)
+        assert saved.result.get("error") == "TimeoutError"

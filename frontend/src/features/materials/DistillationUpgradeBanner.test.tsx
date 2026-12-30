@@ -696,4 +696,51 @@ describe('BookDistillationBar upgrade notice', () => {
     expect(popover?.textContent).toContain('上次升级未成功')
     expect(popover?.textContent).toContain('模型响应超时')
   })
+
+  it('renders non-shrinking batch distillation pill (蒸馏 13/28) and slider for ordinary bulk uploads', async () => {
+    apiMocks.getDistillationUpgradeStatus.mockResolvedValue(
+      makeUpgradeStatus({
+        has_legacy_upgrades: false,
+        is_upgrading: false,
+        legacy_material_count: 0,
+        legacy_item_count: 0,
+        queued_or_running_count: 0,
+        materials: [],
+        batch_progress: {
+          is_active: true,
+          running_count: 5,
+          queued_count: 10,
+          completed_jobs: 13,
+          failed_jobs: 0,
+          total_jobs: 28,
+          percent: 46,
+          current_titles: ['深入理解agent / 讲义A.pdf', '深入理解agent / 讲义B.pdf'],
+        },
+      }),
+    )
+
+    renderWithQuery(<DistillationUpgradeBanner variant="header-pill" />)
+    await flushUi()
+
+    const trigger = host.querySelector<HTMLButtonElement>('button[aria-haspopup="dialog"]')
+    expect(trigger).toBeTruthy()
+    expect(trigger?.textContent).toContain('蒸馏 13/28')
+    expect(trigger?.textContent).not.toContain('升级')
+
+    act(() => {
+      trigger!.click()
+    })
+    await flushUi()
+
+    const popover = document.body.querySelector('[role="dialog"]')
+    expect(popover).toBeTruthy()
+    expect(popover?.textContent).toContain('后台蒸馏总进度')
+    expect(popover?.textContent).toContain('已完成 13 / 28 项')
+    expect(popover?.textContent).toContain('13/28')
+    expect(popover?.textContent).toContain('进行中 5 · 排队 10')
+    expect(popover?.textContent).toContain('讲义A')
+    expect(popover?.textContent).toContain('蒸馏进行中 46%')
+    const slider = popover?.querySelector<HTMLInputElement>('input[type="range"][aria-label="蒸馏并发数"]')
+    expect(slider).toBeTruthy()
+  })
 })

@@ -351,7 +351,11 @@ export function useDistillationUpgradeStatus() {
     staleTime: 30_000,
     refetchInterval: query => {
       const data = query.state.data
-      return data?.is_upgrading || (data?.queued_or_running_count ?? 0) > 0 ? 3_000 : false
+      return data?.is_upgrading ||
+        (data?.queued_or_running_count ?? 0) > 0 ||
+        Boolean(data?.batch_progress?.is_active)
+        ? 3_000
+        : false
     },
     queryFn: async () => {
       if (typeof getDistillationUpgradeStatus !== 'function') return null
@@ -383,12 +387,20 @@ export function DistillationUpgradeBanner({
   const popoverRef = useRef<HTMLDivElement | null>(null)
   const prevUpgradingRef = useRef(false)
   const prevCompletedRef = useRef(0)
+  const prevBatchActiveRef = useRef(false)
+  const prevBatchCompletedRef = useRef(0)
 
   const isUpgrading = Boolean(
     status && (status.is_upgrading || (status.queued_or_running_count ?? 0) > 0),
   )
   const completedJobs = status?.upgrade_completed_jobs ?? 0
   const hasLegacyUpgrades = Boolean(status?.has_legacy_upgrades)
+  const batch = status?.batch_progress ?? null
+  const batchCompletedJobs = batch?.completed_jobs ?? 0
+  const isBatchActive = Boolean(
+    batch?.is_active &&
+      (batch.total_jobs > 0 || batch.running_count > 0 || batch.queued_count > 0),
+  )
 
   const updatePopoverPosition = useCallback(() => {
     const el = triggerRef.current
@@ -423,9 +435,33 @@ export function DistillationUpgradeBanner({
           : tr('升级暂未完成，请展开查看原因或点击重试'),
       )
     }
+    if (isBatchActive && batchCompletedJobs > prevBatchCompletedRef.current) {
+      void qc.invalidateQueries({ queryKey: ['material', 'distillation'] })
+      void qc.invalidateQueries({ queryKey: ['material', 'workspace'] })
+      void qc.invalidateQueries({ queryKey: ['material', 'folder-distillation'] })
+      void qc.invalidateQueries({ queryKey: ['materials'] })
+    }
+    if (prevBatchActiveRef.current && !isBatchActive && !isUpgrading) {
+      void qc.invalidateQueries({ queryKey: ['material', 'distillation'] })
+      void qc.invalidateQueries({ queryKey: ['material', 'workspace'] })
+      void qc.invalidateQueries({ queryKey: ['material', 'folder-distillation'] })
+      void qc.invalidateQueries({ queryKey: ['materials'] })
+      void qc.invalidateQueries({ queryKey: ['concepts', 'graph'] })
+      toast.success(tr('后台知识蒸馏已完成'))
+    }
     prevUpgradingRef.current = isUpgrading
     prevCompletedRef.current = completedJobs
-  }, [status, isUpgrading, completedJobs, hasLegacyUpgrades, qc])
+    prevBatchActiveRef.current = isBatchActive
+    prevBatchCompletedRef.current = batchCompletedJobs
+  }, [
+    status,
+    isUpgrading,
+    completedJobs,
+    hasLegacyUpgrades,
+    isBatchActive,
+    batchCompletedJobs,
+    qc,
+  ])
 
   // Close floating glass popover on outside click or Escape, and keep portal anchored on resize/scroll.
   useEffect(() => {
@@ -473,16 +509,42 @@ export function DistillationUpgradeBanner({
         ? Math.max(2, Math.min(99, Math.round((completedJobs / totalJobs) * 100)))
         : 12
   const busy = submitting || isUpgrading
-  const pct = useMonotonicActivePercent(`upgrade:${totalJobs}`, rawUpgradePct, busy)
+  const isHeaderPill = variant === 'header-pill'
+  const showBatchLive = isHeaderPill && !busy && isBatchActive
+  const isLiveHeader = busy || showBatchLive
+  const batchRunningCount = batch?.running_count ?? 0
+  const batchQueuedCount = batch?.queued_count ?? 0
+  const batchTotalJobs = Math.max(
+    batch?.total_jobs ?? 0,
+    batchCompletedJobs + batchRunningCount + batchQueuedCount,
+  )
+  const rawBatchPct =
+    typeof batch?.percent === 'number'
+      ? Math.max(0, Math.min(100, Math.round(batch.percent)))
+      : batchTotalJobs > 0
+        ? Math.max(2, Math.min(99, Math.round((batchCompletedJobs / batchTotalJobs) * 100)))
+        : 12
+  const liveTotalJobs = showBatchLive ? batchTotalJobs : totalJobs
+  const liveCompletedJobs = showBatchLive ? batchCompletedJobs : completedJobs
+  const liveRunningCount = showBatchLive ? batchRunningCount : runningCount
+  const liveQueuedCount = showBatchLive ? batchQueuedCount : queuedCount
+  const liveRawPct = showBatchLive ? rawBatchPct : rawUpgradePct
+  const liveProgressKey = showBatchLive ? `batch:${batchTotalJobs}` : `upgrade:${totalJobs}`
+  const pct = useMonotonicActivePercent(liveProgressKey, liveRawPct, isLiveHeader)
 
   if (!status) return null
 
   const version = status.current_version || 'current'
 
-  // Legacy sidebar-dock only surfaces idle upgrades; header-pill shows both idle upgrade & compact live wave counter.
+  // Legacy sidebar-dock only surfaces idle upgrades; header-pill shows idle upgrade, live upgrade, & bulk distillation waves.
   if (variant === 'sidebar-dock') {
     if (busy || !hasLegacyUpgrades) return null
     if (dismissedVersion === version || readUpgradeDismissed(version)) return null
+  } else if (variant === 'header-pill') {
+    if (!hasLegacyUpgrades && !isLiveHeader) return null
+    if (!isLiveHeader && (dismissedVersion === version || readUpgradeDismissed(version))) {
+      return null
+    }
   } else {
     if (!hasLegacyUpgrades && !busy) return null
     if (!busy && (dismissedVersion === version || readUpgradeDismissed(version))) {
@@ -491,6 +553,9 @@ export function DistillationUpgradeBanner({
   }
 
   const activeTitles = (status.current_upgrading_titles ?? []).filter(Boolean)
+  const liveActiveTitles = showBatchLive
+    ? (batch?.current_titles ?? []).filter(Boolean)
+    : activeTitles
 
   const formattedTotal = formatEstimatedTokens(status.estimated_total_tokens)
   const tokenTooltip = trf('输入约 {0} · 输出约 {1}，按字符估算', [
@@ -582,24 +647,42 @@ export function DistillationUpgradeBanner({
   if (variant === 'header-pill') {
     const previewItems = (status.materials ?? []).slice(0, 4)
     const remainingPreviewCount = Math.max(0, status.legacy_material_count - previewItems.length)
+    const liveHeaderTitle = showBatchLive ? tr('后台蒸馏总进度') : tr('全库升级总进度')
     const liveStatusMeta =
-      runningCount > 0
-        ? trf('进行中 {0} · 排队 {1}', [runningCount, queuedCount])
-        : trf('排队 {0} 项', [Math.max(queuedCount, status.queued_or_running_count)])
+      liveRunningCount > 0
+        ? trf('进行中 {0} · 排队 {1}', [liveRunningCount, liveQueuedCount])
+        : trf('排队 {0} 项', [
+            Math.max(
+              liveQueuedCount,
+              showBatchLive ? batchRunningCount + batchQueuedCount : status.queued_or_running_count,
+            ),
+          ])
 
     const pillLabel = busy
       ? totalJobs > 1
         ? trf('总 {0}/{1}', [completedJobs, totalJobs])
         : tr('升级中')
-      : status.legacy_material_count > 0
-        ? trf('升级 {0}', [status.legacy_material_count])
-        : tr('可升级')
+      : showBatchLive
+        ? liveTotalJobs > 1
+          ? trf('蒸馏 {0}/{1}', [liveCompletedJobs, liveTotalJobs])
+          : tr('蒸馏中')
+        : status.legacy_material_count > 0
+          ? trf('升级 {0}', [status.legacy_material_count])
+          : tr('可升级')
 
     const pillTitle = busy
       ? totalJobs > 0
         ? trf('全库升级总进度：已完成 {0}/{1} 项（{2}%），点击查看详情', [completedJobs, totalJobs, pct])
         : tr('正在后台升级蒸馏，点击查看详情')
-      : `${scopeText} · ${trf('预估约 {0} Token', [formattedTotal])}`
+      : showBatchLive
+        ? liveTotalJobs > 0
+          ? trf('后台蒸馏总进度：已完成 {0}/{1} 项（{2}%），点击查看详情', [
+              liveCompletedJobs,
+              liveTotalJobs,
+              pct,
+            ])
+          : tr('正在后台知识蒸馏，点击查看详情')
+        : `${scopeText} · ${trf('预估约 {0} Token', [formattedTotal])}`
 
     const popoverNode =
       popoverOpen && typeof document !== 'undefined'
@@ -613,16 +696,16 @@ export function DistillationUpgradeBanner({
                   : undefined
               }
               role="dialog"
-              aria-label={busy ? tr('全库升级总进度') : tr('蒸馏引擎升级')}
+              aria-label={isLiveHeader ? liveHeaderTitle : tr('蒸馏引擎升级')}
             >
               <div className={s.upgradePopoverHead}>
                 <div className={s.upgradePopoverTitleRow}>
                   <span
                     className={s.upgradeMedallion}
-                    data-tone={busy ? 'live' : 'evidence'}
+                    data-tone={isLiveHeader ? 'live' : 'evidence'}
                     aria-hidden
                   >
-                    {busy ? (
+                    {isLiveHeader ? (
                       <Loader2 size={13} strokeWidth={1.7} className={s.spin} />
                     ) : (
                       <Sparkles size={13} strokeWidth={1.5} />
@@ -630,11 +713,11 @@ export function DistillationUpgradeBanner({
                   </span>
                   <div className={s.upgradePopoverTitleBlock}>
                     <span className={s.upgradePopoverTitle}>
-                      {busy ? tr('全库升级总进度') : tr('蒸馏引擎升级')}
+                      {isLiveHeader ? liveHeaderTitle : tr('蒸馏引擎升级')}
                     </span>
                     <span className={`${s.upgradePopoverSubtitle} mx-num`}>
-                      {busy && totalJobs > 0
-                        ? trf('已完成 {0} / {1} 项', [completedJobs, totalJobs])
+                      {isLiveHeader && liveTotalJobs > 0
+                        ? trf('已完成 {0} / {1} 项', [liveCompletedJobs, liveTotalJobs])
                         : extraFolderText
                           ? `${scopeText} · ${extraFolderText}`
                           : scopeText}
@@ -651,13 +734,13 @@ export function DistillationUpgradeBanner({
                 </button>
               </div>
 
-              {busy ? (
+              {isLiveHeader ? (
                 <div className={s.upgradePopoverBody}>
                   <div className={s.upgradePopoverProgressRow}>
                     <div
                       className={s.track}
                       role="progressbar"
-                      aria-label={tr('全库升级总进度')}
+                      aria-label={liveHeaderTitle}
                       aria-valuemin={0}
                       aria-valuemax={100}
                       aria-valuenow={pct}
@@ -676,7 +759,7 @@ export function DistillationUpgradeBanner({
                     <div className={s.upgradeStatCell}>
                       <span className={s.upgradeStatLabel}>{tr('已完成')}</span>
                       <span className={`${s.upgradeStatValue} mx-num`}>
-                        {totalJobs > 0 ? `${completedJobs}/${totalJobs}` : '0'}
+                        {liveTotalJobs > 0 ? `${liveCompletedJobs}/${liveTotalJobs}` : '0'}
                       </span>
                     </div>
                     <div className={s.upgradeStatCell}>
@@ -685,9 +768,9 @@ export function DistillationUpgradeBanner({
                     </div>
                   </div>
 
-                  {activeTitles.length > 0 && (
+                  {liveActiveTitles.length > 0 && (
                     <div className={s.upgradeActiveBox}>
-                      {activeTitles.slice(0, 2).map((title, idx) => (
+                      {liveActiveTitles.slice(0, 2).map((title, idx) => (
                         <div key={`${title}-${idx}`} className={s.upgradeActiveItem}>
                           <Loader2
                             size={11}
@@ -714,7 +797,11 @@ export function DistillationUpgradeBanner({
                       disabled
                     >
                       <Loader2 size={12} strokeWidth={1.7} className={s.spin} aria-hidden />
-                      <span className="mx-num">{trf('升级进行中 {0}%', [pct])}</span>
+                      <span className="mx-num">
+                        {showBatchLive
+                          ? trf('蒸馏进行中 {0}%', [pct])
+                          : trf('升级进行中 {0}%', [pct])}
+                      </span>
                     </button>
                   </div>
                 </div>
@@ -797,15 +884,15 @@ export function DistillationUpgradeBanner({
           ref={triggerRef}
           type="button"
           className={className ? `${s.upgradeHeaderPill} ${className}` : s.upgradeHeaderPill}
-          data-state={busy ? 'upgrading' : 'available'}
+          data-state={isLiveHeader ? 'upgrading' : 'available'}
           data-open={popoverOpen ? 'true' : undefined}
           aria-expanded={popoverOpen}
           aria-haspopup="dialog"
-          aria-label={tr('蒸馏引擎升级提示')}
+          aria-label={showBatchLive ? tr('后台蒸馏总进度') : tr('蒸馏引擎升级提示')}
           title={pillTitle}
           onClick={() => setPopoverOpen(v => !v)}
         >
-          {busy ? (
+          {isLiveHeader ? (
             <Loader2 size={11} strokeWidth={1.8} className={s.spin} aria-hidden />
           ) : (
             <Sparkles size={11} strokeWidth={1.65} aria-hidden />

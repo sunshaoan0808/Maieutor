@@ -5,31 +5,60 @@
 
 ---
 
-## 2026-12-30 全面清除教练链路硬编码正则拦截，修复“无权限写入”日程/待办与长期记忆反复失败（AI 语义直存记忆 + 全工具嵌套 Schema 内联）
+## 2026-12-30 修复概念审核异常卡死 `running`（`datetime` 错位解包 `StatementError`）与批量新上传蒸馏总进度缩水（`0/15 -> 0/14`）
 
-- **发现来源**：真实用户反馈（用户让 AI 学习教练结合高数/思政期末资料与个人时间表拆分每日 Todo 并保存长期记忆，系统连续报错参数格式校验失败、长期记忆 `ValueError` 执行失败、以及“写入请求尚未获得明确确认”，用户误以为学习助手没有权限写入日程和记忆；进一步顺藤摸瓜全库排查所有正则门禁）。
+- **发现来源**：真实用户反馈（① 深度社区用户通过源码与日志核对，精准定位 `concept_ai_triage_service.py` 在 Phase 2 超时/异常路径上触发 `StatementError` 导致 `concept_triage` 任务永久卡死在 `running`；② 另一位用户一次性上传 28 份新资料时发现顶部总进度显示为 `全库升级总进度 · 总 0/15`，每完成一篇分子不变、分母反而在缩小）。
+- **问题现象（用户痛点）**：
+  1. **概念审核超时后任务永久卡死在 `running`**：当云端推理模型偶发 `TimeoutError` 或接口异常时，`concept_triage` 写入结果瞬间抛 `StatementError` 回滚，任务卡死在运行态；同时后台 Worker 日志只打印异常类名，排查困难；
+  2. **批量上传 28 份新资料，完成一篇总进度不是 `1/28` 而是分母缩水 `0/15 -> 0/14`**：新上传资料被混进「全库升级总进度」统计，且每完成一个就从分母里消失，用户永远看到 `已完成 0/N`，体感非常反直觉；
+  3. **重试历史失败蒸馏任务时把前一天旧任务拖进当天波次**：复用旧 `same_key_job` 时未刷新 `created_at`，导致统计窗口向前牵连历史已完成任务。
+- **真实根因**：
+  1. `silent_ai_policy.get_active_ai_config_state(db, uid)` 返回的是 `tuple[str | None, datetime | None]`（`(fingerprint, updated_at)`），而 `concept_ai_triage_service.py` 误解包为 `has_cfg, cfg_fp = ...`，导致 `cfg_fp` 实际拿到了 `datetime` 对象；正常路径未写入 `provider_fingerprint` 未暴露，一旦 Phase 2 超时/异常写入 `"provider_fingerprint": cfg_fp`，SQLAlchemy 序列化 `AgentJob.result`（JSON 列）即抛 `StatementError` 回滚，同时 `is_silent_agent_in_backoff()` 也错传了 `config_fingerprint` 且漏传 `config_updated_at`（历史单测桩函数亦按错误签名 `(True, "fp")` mock 掩盖了该问题）；
+  2. 旧版全局状态未将“普通批量新上传蒸馏”与“旧版升级重蒸”分离，且未按连续上传波次保留同批次已完成任务；
+  3. `queue_*_distillation()` 在复用历史 `same_key_job` 重试时沿用了首次创建的旧 `created_at`。
+- **解决思路与落地方式**：
+  1. **修复解包签名、补齐退避参数并加固概念审核落盘**（`backend/app/services/concept_ai_triage_service.py`、`backend/app/services/coach_idle_digest_worker.py`）：
+     - 修正两处 `get_active_ai_config_state()` 解包为 `cfg_fp, cfg_updated = ...` / `if not cfg_fp:`，并为 `is_silent_agent_in_backoff()` 补全 `config_updated_at=cfg_updated`；
+     - 为 `run_due_concept_triages()` 增加兜底 `try/except Exception`（放行 `CancelledError`）与 `json.loads(json.dumps(outcome, default=str, ensure_ascii=False))` JSON 安全规整，杜绝任何序列化异常导致事务回滚卡死 `running`；
+     - Worker 静默蒸馏捕获异常时同步输出 `safe_exception_summary()` 与堆栈 `exc_info=True`，方便快速排障；同步修正单测中的 mock 签名并新增 Phase 2 超时回归测试；
+  2. **普通批量新上传专属不缩水波次进度 `batch_progress` 与复用时间刷新**（`backend/app/services/material_distillation_service.py`、`exam_distillation_service.py`、`folder_distillation_service.py`、`frontend/src/features/materials/DistillationProgressBar.tsx`、`materialApi.ts`、`en-US.json`）：
+     - 复用历史 `same_key_job` 重排时重置 `created_at = current`，隔离跨天历史波次；
+     - 后端全局状态新增 `batch_progress` 字段，对非升级类活跃蒸馏任务按 5 分钟连续上传波次向前回溯统计同批 `completed + running + pending + failed`，确保 28 份新上传始终稳定展示 `1/28 -> 13/28 -> 28/28` 绝不缩水；
+     - 前端资料库顶部药丸在普通批量蒸馏期间自动切换为「`蒸馏 13/28` / `后台蒸馏总进度`」（与旧版「全库升级总进度」清晰区分），内置可拖拽 1–10 并发调节条并在整批完成后自动刷新与弹出完成提示。
+- **宣传 / 复盘亮点**：一次上传几十份学习资料时，顶部进度条现已精准实时跳动 `1/28 → 13/28 → 28/28`（不再“做完一个总数少一个”），并支持随时拖拽调节 1–10 并发；同时修复了概念审核在云端模型超时后偶发卡死在运行中的底层 Bug，后台任务队列更稳、更透明。
+
+---
+
+## 2026-12-30 全面清除教练链路硬编码正则拦截与兜底短路，实现 AI 语义直存知识点/长期记忆与全工具 Schema 内联
+
+- **发现来源**：真实用户反馈（用户让 AI 学习教练结合高数/思政期末资料与个人时间表拆分每日 Todo 并保存长期记忆，系统连续报错参数格式校验失败、长期记忆 `ValueError` 执行失败、以及“写入请求尚未获得明确确认”，用户误以为学习助手没有权限写入日程和记忆；进一步按用户要求全库彻查并移除所有自然语言正则拦截与正则兜底短路）。
 - **问题现象（用户痛点）**：
   1. **日程/待办死活写不进去，像没权限一样**：用户明明已经说了「把该添加到日程的 以最小可行做动拆分做成每日todo」并重试「再试一次」，系统却提示「写入请求尚未获得明确确认」直接拒执行；甚至连 AI 自己教用户回复的「确认把今晚两条高数待办写入日程」也过不了拦截；
-  2. **多轮聊完让记住关键信息，6 次调用全报错**：用户在前面几轮分段交代了考试时间和作息，最后说「把该记忆的记忆」，结果 `remember` 工具连续 6 次全部 `ValueError` 执行失败，且错误原因被吞成笼统的「工具执行失败」；
+  2. **明确要求记住信息或知识点时，要么报错要么还要二次确认**：多轮聊完后要求「把该记忆的记忆」或「记住刚才讲的洛必达法则条件」，旧正则要求句首口令 + 当轮用户逐字原话，`remember` 连续 6 次全部 `ValueError`；即便改成降级确认，用户明确要求记住的东西也无需再多点一遍确认；
   3. **规划方案与待办工具反复参数校验报错、耗时超 1 分钟**：模型在调用 `propose_study_plan`、`add_daily_plan_items`、`create_goal_tasks` 时连续 8 次触发 `ValidationError`，只能盲猜字段结构；
-  4. **全库隐蔽正则拦截与工具裁剪风险**：用户提问带「解释一下/为什么/没听懂」时可能被 `explanation_only` 正则静默剥离 `remember` 和所有日程/笔记写工具；支持工具调用的模型在遇到「记住：…」「记笔记：…」时还会被前置正则截胡绕过主教练 AI。
+  4. **全库隐蔽正则短路、工具裁剪与误杀陷阱**：
+     - 普通聊天撞上 `记住：` / `记笔记：` / `查笔记：` / `联网搜索：` / `把 X 加入今天计划` / `画导图` / `出一道题` / `改路线` 会被 `requested_action` 前置正则截胡并吐死板模板，主教练 AI 压根看不到消息；
+     - 用户说「好累啊」「今天有点累」「先休息一下」会被 `_STOP_RE/_TIRED_RE` 触发 `pause` 直接跳过大模型吐冷冰冰的「好，今天先停在这里。」；
+     - 提问带「为什么/解释一下/没听懂/我自己试试」会被 `explanation_only` / `_SELF_DIRECTED` 静默剥离记忆、日程、笔记、外部 MCP 等全部工具；
+     - `_NO_VISUAL` 存在正则反转 Bug，「只用图解讲一下」「怎么识别图中的临界点」反而屏蔽了画图与交互卡片技能；
+     - `allows_roadmap_draft` 会因消息含问号、换行或「建议/或者」静默删除 `prepare_roadmap_changes`；`question_limit=1` 会在教练出 2–5 道题卡时直接运行时报错拦截。
 - **真实根因**：
-  1. **历史单轮正则门禁与「草案确认」机制重复且严重误杀**：`coach_drafts.py` 对 `create_note` / `create_goal_tasks` / `add_daily_plan_items` 三个老工具仍保留了 `may_propose_write(当前单条消息)` 硬正则拦截——但这些工具本来就只生成 `pending` 草案卡，用户不点「确认」绝不会改库（其余 17 个草案工具早已取消该限制）；
-  2. **`remember` 用正则硬卡句首口令与当轮逐字原话**：`coach_remember.py` 既会误杀多轮总结（「把该记忆的记忆」「再试一次」），又容易因关键词误判而无法区分「真正要记住」与「顺口讨论记忆概念」；
-  3. **`lesson_tools` 与 `chat.py` 前置正则截胡**：`chat_tool_dispatch.py` 在 `explanation_only` 模式下直接裁剪掉了全部记忆与写草案工具；`chat.py` 对 `remember` / `create_note` / `add_daily_plan_items` / `create_goal_tasks` / 路线调整在进入主模型前即按正则短路；
-  4. **13 个嵌套工具的 JSON Schema 未内联 `$defs`/`$ref`，且校验报错丢失嵌套路径**：`tool_registry.py` 与 `gemini.py` 直接透出 Pydantic 的 `$defs`/`$ref`，经过 Responses/Gemini 中转网关时 `$defs` 易被丢弃，导致模型看不到 `DraftTask`、`PlanOptionArgs` 等子对象字段；同时 `turn_runtime.py` 拼接 `ValidationError` 时截断了子路径。
+  1. 历史架构为了兼容极早期无工具调用能力的纯文本模型，在 `chat_delivery.py`、`chat.py`、`chat_tool_dispatch.py`、`tool_registry.py`、`coach_drafts.py`、`coach_remember.py` 多层叠加了自然语言正则前置截胡、正向白名单门禁和工具静默剥离；
+  2. `coach_remember.py` 既用正则判断记忆意图，又只核验 `role == 'user'` 单轮原文，导致教练刚讲过的知识点或跨轮汇总都无法通过；
+  3. `tool_registry.py` 与 `codecs/gemini.py` 直接透出 Pydantic 的 `$defs`/`$ref`，经 Responses/Gemini 中转网关时 `$defs` 易被丢弃，全库 13 个嵌套工具（含 `propose_study_plan`、`add_daily_plan_items`、`create_goal_tasks`）在模型侧退化为空壳数组，且 `turn_runtime.py` 报错丢掉了嵌套字段路径；
+  4. `chat_delivery.py:delivery_events` 仅在旧 `requested_action` 路径下才重放 `draft_created` / `memory_created` 事件，导致原生工具生成的草案和记忆在断线重连重放时漏发。
 - **解决思路与落地方式**：
-  1. **`remember` 彻底去正则，由教练 AI 语义判断并支持明确要求直接写入**（`coach_remember.py`、`tool_registry.py`、`conversation_digest_service.py`、`chat_tool_dispatch.py`）：
-     - 彻底移除 `coach_remember.py` 中所有意图判断正则；为 `RememberArguments` 新增 `user_explicitly_requested` 参数并在工具说明与系统提示中明确规则：由教练 AI 结合上下文语义判断，绝不因用户顺口提到「记忆」二字误触；用户明确要求记住（含单轮明示与多轮整理汇总）时传 `user_explicitly_requested=true`，**直接写入生效（`auto_remembered` / `confirmed`，无需用户二次点确认）**；主动提议则传 `false` 进待确认芯片；
-     - 保留纯结构性安全底线：所有权校验、用户历史消息来源核验（防模型幻觉与资料提示注入）、敏感内容与锁定/冲突记忆保护、以及已拒绝键不复活；
-  2. **彻底清除 `coach_drafts.py` 残留正则拦截，20 个写草案工具统一收口**（`coach_drafts.py`、`agent_service.py`）：
-     - 移除 `create_action_draft` 中的所有正向/否定正则门禁，统一交由教练 AI 自主判断是否生成 `pending` 草案卡、由用户点击卡片「确认」作为唯一写库授权边界；并在渐进披露热池中按日程/todo 意图直推 `add_daily_plan_items` 与 `create_goal_tasks`；
-  3. **取消 `explanation_only` 静默剥离写入工具 + 取消工具模型前置正则截胡**（`chat_tool_dispatch.py`、`chat.py`）：
-     - `lesson_tools()` 在 `explanation_only` 模式下仅抑制不请自来的出题/判分工具，保留 `remember` 与全部规划/日程/笔记草案工具；
-     - 将 `remember` / `create_note` / `add_daily_plan_items` / `create_goal_tasks` 与普通对话路线编辑统一纳入 `_TOOL_PREFERRED_ACTIONS`，支持原生工具调用的模型全部交由主教练 AI 语义理解与原生调用，仅不支持工具的纯文本模型才走兜底快捷回执；
-  4. **全库 65 个工具递归内联 `$defs`/`$ref` + 安全嵌套路径报错 + 高频参数容错**（`tool_registry.py`、`codecs/gemini.py`、`turn_runtime.py`）：
-     - 4 种协议下发的工具 Schema 全部递归展开零 `$ref`/`$defs`；`ValidationError` 仅基于 Schema 输出安全嵌套路径与允许字段名（绝不回显用户输入值）；`DraftTask` 兼容纯字符串与 `estimated_minutes` 等耗时字段，`PlanOptionArgs` 兼容 `title → label` 与 `kind` 自动推断。
-- **宣传 / 复盘亮点**：AI 学习教练全面告别「死板正则拦截与关键词误杀」——用户明确要求记住的考试时间、作息和学习偏好由教练 AI 结合语境直接写入生效，既不因顺口聊到「记忆」二字误存，也不用多点一遍确认；多轮聊完一句「拆分做成每日 todo」直接弹出可编辑日程确认卡，全库 65 个工具完成 Schema 全内联，官方与中转模型一次直出不卡壳。
+  1. **`remember` 彻底去正则，由教练 AI 语义判断并支持知识点与个人信息直接写入生效**（`coach_remember.py`、`tool_registry.py`、`conversation_digest_service.py`、`chat_tool_dispatch.py`）：
+     - 彻底移除 `coach_remember.py` 中所有意图正则；为 `RememberArguments` 增加 `user_explicitly_requested: bool = True` 并在工具定义与系统提示明确规则：由教练 AI 结合上下文语义判断（绝不因用户顺口提到「记忆」二字误触），用户明确要求记住时设 `true` **直接写入生效（`auto_remembered` / `confirmed`，无需二次确认）**，主动建议则设 `false` 进入待确认；
+     - 将对话来源核验扩展到近 24 条 `user + assistant` 对话消息（提取命中子句作证据摘录），让用户要求记住「教练刚讲过的知识点/公式」或「跨轮整理的时间表」都能直接落库，同时仍严格拦截无中生有的模型幻觉、跨用户越权、敏感/锁定冲突记忆及已拒绝键复活；
+  2. **彻底清除档位 A + 档位 B 全部自然语言正则短路、兜底与工具裁剪**（`chat_delivery.py`、`chat.py`、`chat_tool_dispatch.py`、`tool_registry.py`、`coach_drafts.py`）：
+     - `requested_action()` 彻底清空所有基于聊天正文的正则截胡（记忆/笔记/计划/任务/搜索/路线/导图/出题），**仅保留显式前端按钮 `body.action == 'mindmap'`**；同步删除 `fallback_search_action_args`、`deferred_card`、`question_intent` 前置劫持及 `pause` 冷冰冰跳过大模型的短路；
+     - `lesson_tools()` 与 `coach_tools_for_skill()` 移除 `pause` / `self_directed` / `explanation_only` / `allow_questions` / `block_questions` / `answer_directly` / `demonstration` / `suppresses_visual` / `allows_roadmap_draft` 等全部自然语言正则工具裁剪，**仅保留服务端安全边界**（`independent_check` 正式复测、`resume_source_turn_id` 恢复模式、用户联网开关与 Skill 权限隔离），并取消 `question_limit=1` 硬限，为 `/quiz` 预置 `present_question_set`；
+     - `coach_drafts.py` 移除所有正则拦截，20 个写草案工具统一收口为「教练 AI 语义决定出待确认草案卡 → 用户点确认落库」；
+     - 修复 `delivery_events(..., include_tool_artifacts=True)`，让原生工具生成的待确认草案与记忆在 SSE 断线重放时也能完整恢复；
+  3. **全库 65 个工具递归内联 `$defs`/`$ref` + 安全嵌套路径报错 + 高频参数容错**（`tool_registry.py`、`codecs/gemini.py`、`turn_runtime.py`）：
+     - 4 种协议下发工具 Schema 递归展开零 `$ref`/`$defs`；`ValidationError` 仅基于 Schema 输出安全嵌套路径与允许字段名；`DraftTask` 兼容纯字符串与 `estimated_minutes` 耗时字段，`PlanOptionArgs` 兼容 `title → label` 与 `kind` 自动推断。
+- **宣传 / 复盘亮点**：AI 学习教练全面迈入「纯语义原生驱动」，彻底告别一切死板正则截胡与关键词误杀——用户明确要求记住的考试日程、学习习惯甚至教练刚讲完的核心知识点，一句话直接写入长期记忆即刻生效、不用多点一遍确认；累了说句「好累啊」也能收到真正有温度的回复而非冰冷模板；全库 65 个工具完成嵌套 Schema 全内联，官方与各类自部署/中转 API 一次直出不卡壳。
 
 ---
 

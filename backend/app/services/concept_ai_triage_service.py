@@ -17,6 +17,8 @@ Design principles:
 """
 from __future__ import annotations
 
+import asyncio
+import json
 import logging
 from datetime import datetime, timedelta
 from typing import Any, Literal
@@ -995,8 +997,8 @@ async def start_background_concept_triage(
         await db.flush()
         return _format_job_triage_status(job, remaining_pending=remaining_total, now=current)
 
-    has_cfg, _ = await get_active_ai_config_state(db, uid)
-    if not has_cfg:
+    cfg_fp, _ = await get_active_ai_config_state(db, uid)
+    if not cfg_fp:
         job_id = uuid4().hex
         rule_only_msg = "暂未配置可用 AI 模型，已先通过严格规则清理明显非知识点。"
         rule_only_result = {
@@ -1284,8 +1286,8 @@ async def run_silent_concept_triage(
         remaining_batches_needed = (total_ai_remaining_scope + TRIAGE_BATCH_SIZE - 1) // TRIAGE_BATCH_SIZE
         total_batches = max(seed_total_batches, seed_completed_batches + remaining_batches_needed)
 
-        has_cfg, cfg_fp = await get_active_ai_config_state(db, uid)
-        if not has_cfg:
+        cfg_fp, cfg_updated = await get_active_ai_config_state(db, uid)
+        if not cfg_fp:
             if manual_triggered:
                 return {
                     "status": "rule_only",
@@ -1316,6 +1318,7 @@ async def run_silent_concept_triage(
                 agent=CONCEPT_TRIAGE_AGENT,
                 now=current,
                 config_fingerprint=cfg_fp,
+                config_updated_at=cfg_updated,
             ):
                 return {
                     "status": "skipped",
@@ -1586,14 +1589,42 @@ async def run_due_concept_triages(sessions, *, limit: int = 2) -> int:
                 claimed_res["updated_at"] = to_utc_iso(claim_now)
                 locked.result = claimed_res
 
-        outcome = await run_silent_concept_triage(
-            sessions,
-            uid,
-            material_id=mid,
-            now=now,
-            job_id=str(job.id),
-            manual_triggered=manual_triggered,
-        )
+        try:
+            outcome = await run_silent_concept_triage(
+                sessions,
+                uid,
+                material_id=mid,
+                now=now,
+                job_id=str(job.id),
+                manual_triggered=manual_triggered,
+            )
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            err_code, _ = classify_silent_ai_failure(exc)
+            logger.warning(
+                "Silent concept triage runner caught unexpected error job_id=%s err=%s",
+                job.id,
+                err_code,
+                exc_info=True,
+            )
+            outcome = {
+                "status": "failed",
+                "phase": "failed",
+                "error": err_code,
+                "message": "后台知识点审核遇到异常，可稍后重试。",
+                "updated_at": to_utc_iso(utc_now_db()),
+            }
+        # Guarantee JSON-serializable result payload so persistence can never roll back and strand running jobs.
+        try:
+            outcome = json.loads(json.dumps(outcome, default=str, ensure_ascii=False))
+        except Exception:
+            outcome = {
+                "status": "failed",
+                "phase": "failed",
+                "error": "ResultSerializationError",
+                "updated_at": to_utc_iso(utc_now_db()),
+            }
         has_more_after_run = bool(outcome.pop("_has_more_after_run", False))
         continuation_mid = outcome.pop("_continuation_material_id", None)
         status = str(outcome.get("status") or "")

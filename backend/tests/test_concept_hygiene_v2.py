@@ -369,7 +369,7 @@ async def test_stage_a_sweep_exceeds_300_row_cap_in_silent_and_manual_triage(hyg
         confirmed_id = int(confirmed_keep.id)
 
     async def _no_cfg(db, user_id):
-        return False, None
+        return None, None
 
     monkeypatch.setattr("app.services.concept_ai_triage_service.get_active_ai_config_state", _no_cfg)
 

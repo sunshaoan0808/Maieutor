@@ -1822,6 +1822,7 @@ async def queue_chapter_distillation(
         if same_key_job.status != "failed" and not force_retry and not force:
             return False
         same_key_job.status = "pending"
+        same_key_job.created_at = current
         same_key_job.scheduled_for = scheduled_at
         same_key_job.started_at = None
         same_key_job.finished_at = None
@@ -1975,6 +1976,7 @@ async def queue_document_distillation(
         if same_key_job.status != "failed" and not force_retry and not force:
             return False
         same_key_job.status = "pending"
+        same_key_job.created_at = current
         same_key_job.scheduled_for = scheduled_at
         same_key_job.started_at = None
         same_key_job.finished_at = None
@@ -2115,6 +2117,7 @@ async def queue_book_distillation(
         if same_key_job.status != "failed" and not force_retry and not force:
             return False
         same_key_job.status = "pending"
+        same_key_job.created_at = current
         same_key_job.scheduled_for = scheduled_at
         same_key_job.started_at = None
         same_key_job.finished_at = None
@@ -4858,6 +4861,115 @@ async def _collect_legacy_upgrade_plan(
             latest_res = recent_failed[0].result if isinstance(recent_failed[0].result, dict) else {}
             last_failure_reason = _format_upgrade_failure_reason(str(latest_res.get("error") or ""))
 
+    # Contiguous wave progress for ordinary (non-upgrade) bulk distillation (e.g. uploading 28 new files),
+    # so completed count climbs 1/28 -> 13/28 -> 28/28 instead of shrinking 0/15 -> 0/14.
+    batch_progress: dict[str, Any] = {
+        "is_active": False,
+        "running_count": 0,
+        "queued_count": 0,
+        "completed_jobs": 0,
+        "failed_jobs": 0,
+        "total_jobs": 0,
+        "percent": 0,
+        "current_titles": [],
+    }
+    if target_mid is None:
+        normal_active_jobs = [
+            job for job in active_jobs
+            if _job_matches_scope(job) and not _is_active_upgrade_job(job)
+        ]
+        if normal_active_jobs:
+            now_b = utc_now_db()
+            normal_running = [j for j in normal_active_jobs if j.status == "running"]
+            normal_queued = [j for j in normal_active_jobs if j.status == "pending"]
+            lookback_cutoff = now_b - timedelta(hours=6)
+            recent_normal_rows = list((await db.scalars(
+                select(AgentJob).where(
+                    AgentJob.user_id == uid,
+                    AgentJob.agent.in_((CHAPTER_DISTILL_AGENT, "exam_distill")),
+                    AgentJob.task.in_(("distill_chapter", "distill_book", "distill_document", "distill_folder", "distill_exam")),
+                    AgentJob.created_at >= lookback_cutoff,
+                )
+                .order_by(AgentJob.created_at.desc(), AgentJob.id.desc())
+            )).all())
+            active_id_set = {str(j.id) for j in normal_active_jobs}
+            active_created = [to_db_utc(j.created_at) for j in normal_active_jobs if j.created_at is not None]
+            wave_floor = min(active_created) if active_created else (now_b - timedelta(minutes=10))
+            wave_ceiling = max(active_created) if active_created else now_b
+
+            # Walk backwards from the active wave to include earlier jobs from the same contiguous
+            # bulk upload/trigger burst (gaps <= 5 min) so completed jobs stay in numerator & denominator.
+            batch_wave_jobs: list[AgentJob] = []
+            for j in recent_normal_rows:
+                jid = str(j.id)
+                if jid in active_id_set:
+                    batch_wave_jobs.append(j)
+                    continue
+                if _is_upgrade_job(j) or j.status == "cancelled":
+                    continue
+                j_created = to_db_utc(j.created_at) if j.created_at is not None else None
+                j_finished = to_db_utc(j.finished_at) if j.finished_at is not None else None
+                if j_created is None:
+                    continue
+                if j_created >= wave_floor - timedelta(minutes=5):
+                    batch_wave_jobs.append(j)
+                    if j_created < wave_floor:
+                        wave_floor = j_created
+                elif j_finished is not None and j_finished >= wave_floor - timedelta(minutes=2) and j_created >= wave_ceiling - timedelta(hours=2):
+                    batch_wave_jobs.append(j)
+
+            b_done = sum(1 for j in batch_wave_jobs if j.status == "completed")
+            b_fail = sum(1 for j in batch_wave_jobs if j.status == "failed")
+            b_run = len(normal_running)
+            b_pend = len(normal_queued)
+            b_total = max(len(normal_active_jobs), b_done + b_fail + b_run + b_pend)
+            b_seg_frac = 0.0
+            for rj in normal_running:
+                rres = rj.result if isinstance(rj.result, dict) else {}
+                st = int(rres.get("segments_total") or 0)
+                sd = int(rres.get("segments_done") or 0)
+                if st > 1 and sd > 0:
+                    b_seg_frac += min(0.95, min(sd, st) / st)
+            b_pct = min(99, max(2, round(((b_done + b_seg_frac) / max(1, b_total)) * 100)))
+
+            b_running_mids: list[int] = []
+            for job in normal_running:
+                try:
+                    jmid = int((job.payload or {}).get("material_id") or 0)
+                except (TypeError, ValueError):
+                    jmid = 0
+                if jmid > 0 and jmid not in b_running_mids:
+                    b_running_mids.append(jmid)
+            missing_bmids = [m_id for m_id in b_running_mids if m_id not in mat_map]
+            if missing_bmids:
+                extra_bmats = list((await db.scalars(
+                    select(Material).where(Material.user_id == uid, Material.id.in_(missing_bmids))
+                )).all())
+                for em in extra_bmats:
+                    mat_map[int(em.id)] = em
+            b_titles: list[str] = []
+            for m_id in b_running_mids:
+                mat_obj = mat_map.get(m_id)
+                if mat_obj is None:
+                    continue
+                _, leaf, _ = parse_material_folder_parts(mat_obj.title or "")
+                short_title = (leaf or mat_obj.title or "").strip()[:40]
+                if short_title and short_title not in b_titles:
+                    b_titles.append(short_title)
+                if len(b_titles) >= 2:
+                    break
+
+            batch_progress = {
+                "is_active": True,
+                "running_count": b_run,
+                "queued_count": b_pend,
+                "completed_jobs": b_done,
+                "failed_jobs": b_fail,
+                "total_jobs": b_total,
+                "percent": b_pct,
+                "current_titles": b_titles,
+            }
+
     return {
         "entries": eligible_entries,
         "mat_map": mat_map,
@@ -4874,6 +4986,7 @@ async def _collect_legacy_upgrade_plan(
         "recently_completed_count": recently_completed_count,
         "recent_failed_count": recent_failed_count,
         "last_failure_reason": last_failure_reason,
+        "batch_progress": batch_progress,
     }
 
 
@@ -4947,6 +5060,7 @@ async def get_legacy_distillation_upgrade_status(
         "recently_completed_count": int(plan["recently_completed_count"]),
         "recent_failed_count": int(plan["recent_failed_count"]),
         "last_failure_reason": plan["last_failure_reason"],
+        "batch_progress": plan["batch_progress"],
         "estimated_input_tokens": int(total_input),
         "estimated_output_tokens": int(total_output),
         "estimated_total_tokens": int(total_input + total_output),

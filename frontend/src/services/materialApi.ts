@@ -649,6 +649,17 @@ export interface LegacyMaterialUpgradeItem {
   estimated_total_tokens: number
 }
 
+export interface DistillationBatchProgress {
+  is_active: boolean
+  running_count: number
+  queued_count: number
+  completed_jobs: number
+  failed_jobs: number
+  total_jobs: number
+  percent: number
+  current_titles: string[]
+}
+
 export interface DistillationUpgradeStatus {
   current_version: string
   has_legacy_upgrades: boolean
@@ -672,6 +683,7 @@ export interface DistillationUpgradeStatus {
   recently_completed_count?: number
   recent_failed_count?: number
   last_failure_reason?: string | null
+  batch_progress?: DistillationBatchProgress | null
 }
 
 export interface DistillationUpgradeTriggerResult {

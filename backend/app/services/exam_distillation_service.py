@@ -639,6 +639,7 @@ async def queue_exam_distillation(
         if same_key_job.status != "failed" and not force_retry and not force:
             return False
         same_key_job.status = "pending"
+        same_key_job.created_at = current
         same_key_job.scheduled_for = current
         same_key_job.started_at = None
         same_key_job.finished_at = None

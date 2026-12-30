@@ -475,6 +475,7 @@ async def queue_folder_distillation(
         if same_key is not None:
             if force_retry or force or same_key.status == "failed":
                 same_key.status = "pending"
+                same_key.created_at = current
                 same_key.scheduled_for = sched
                 same_key.started_at = None
                 same_key.finished_at = None

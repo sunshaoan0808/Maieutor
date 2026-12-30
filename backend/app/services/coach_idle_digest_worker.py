@@ -658,7 +658,14 @@ class CoachIdleDigestWorker:
                     except asyncio.CancelledError:
                         raise
                     except Exception as _dexc:
-                        logger.warning('Silent distillation runner %s skipped: %s', _distill_fn, type(_dexc).__name__)
+                        from app.utils.error_safety import safe_exception_summary
+                        logger.warning(
+                            'Silent distillation runner %s skipped: %s (%s)',
+                            _distill_fn,
+                            type(_dexc).__name__,
+                            safe_exception_summary(_dexc),
+                            exc_info=True,
+                        )
                 if not self._stopping.is_set():
                     try:
                         from app.services.material_distillation_service import next_pending_distillation_delay_seconds

@@ -724,3 +724,136 @@ async def test_monolithic_book_splits_even_on_1m_context_and_upgrade_failure_sur
             assert st["last_failure_reason"] and "超时" in st["last_failure_reason"]
     finally:
         await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_bulk_new_uploads_batch_progress_never_shrinks_and_retry_resets_created_at(tmp_path):
+    """Bulk new uploads keep a stable 13/28 denominator instead of shrinking 0/15 -> 0/14,
+    and retrying an old failed job refreshes created_at so yesterday's wave isn't pulled in.
+    """
+    from app.services import material_distillation_service as mds
+
+    engine, sessions = await _make_sessions(tmp_path, "bulk_batch_wave.db")
+    try:
+        now = utc_now_db()
+        wave_t0 = now - timedelta(minutes=8)
+        async with sessions.begin() as db:
+            db.add(User(id=1, username="bulk_u", email="bulk@test.invalid", hashed_password="x"))
+            await db.flush()
+            # 28 newly uploaded materials in one contiguous wave
+            for i in range(1, 29):
+                db.add(Material(
+                    id=100 + i,
+                    user_id=1,
+                    title=f"课程合集 / 讲义{i:02d}.pdf",
+                    file_type="pdf",
+                    content=f"讲义{i}核心内容：向量数据库检索与注意力机制。" * 8,
+                    content_status="extracted",
+                ))
+            # Plus 1 unrelated old material completed 3 hours ago (must NOT be counted in this 28-file wave)
+            db.add(Material(
+                id=999,
+                user_id=1,
+                title="旧资料.pdf",
+                file_type="pdf",
+                content="旧资料内容。" * 10,
+                content_status="extracted",
+            ))
+            await db.flush()
+
+            db.add(AgentJob(
+                id="old-wave-999",
+                user_id=1,
+                agent=mds.CHAPTER_DISTILL_AGENT,
+                task="distill_document",
+                scenario=mds.CHAPTER_DISTILL_SCENARIO,
+                status="completed",
+                run_key=f"docdistill:1:999:old:{mds.EXTRACTOR_VERSION}",
+                payload={"material_id": 999},
+                created_at=now - timedelta(hours=3),
+                started_at=now - timedelta(hours=3),
+                finished_at=now - timedelta(hours=2, minutes=55),
+                result={"status": "completed"},
+            ))
+
+            # 13 completed + 5 running + 10 pending = 28 in the current wave
+            for i in range(1, 29):
+                mid = 100 + i
+                created = wave_t0 + timedelta(seconds=i * 2)
+                if i <= 13:
+                    st_val = "completed"
+                    started = created + timedelta(seconds=5)
+                    finished = created + timedelta(seconds=40)
+                    res = {"status": "completed"}
+                elif i <= 18:
+                    st_val = "running"
+                    started = now - timedelta(seconds=20)
+                    finished = None
+                    res = {"phase": "distilling", "segments_done": 1, "segments_total": 2}
+                else:
+                    st_val = "pending"
+                    started = None
+                    finished = None
+                    res = None
+                db.add(AgentJob(
+                    id=f"bulk-job-{i:02d}",
+                    user_id=1,
+                    agent=mds.CHAPTER_DISTILL_AGENT,
+                    task="distill_document",
+                    scenario=mds.CHAPTER_DISTILL_SCENARIO,
+                    status=st_val,
+                    run_key=f"docdistill:1:{mid}:h{i}:{mds.EXTRACTOR_VERSION}",
+                    payload={"material_id": mid},
+                    created_at=created,
+                    started_at=started,
+                    finished_at=finished,
+                    result=res,
+                ))
+
+        async with sessions() as db:
+            status = await mds.get_legacy_distillation_upgrade_status(db, 1)
+            assert status["has_legacy_upgrades"] is False
+            assert status["is_upgrading"] is False
+            assert status["queued_or_running_count"] == 0
+            bp = status["batch_progress"]
+            assert bp["is_active"] is True
+            assert bp["completed_jobs"] == 13
+            assert bp["running_count"] == 5
+            assert bp["queued_count"] == 10
+            assert bp["total_jobs"] == 28
+            assert bp["percent"] >= 46
+            assert len(bp["current_titles"]) >= 1
+            assert any("讲义" in t for t in bp["current_titles"])
+
+        # Re-queuing a failed job from 2 days ago must refresh created_at to current time
+        old_retry_ts = now - timedelta(days=2)
+        retry_now = now + timedelta(minutes=1)
+        async with sessions.begin() as db:
+            mat = await db.get(Material, 999)
+            src_h = mds.content_hash(mat.content or "")
+            old_run_key = f"docdistill:1:999:{src_h[:16]}:{mds.EXTRACTOR_VERSION}"
+            db.add(AgentJob(
+                id="retry-old-999",
+                user_id=1,
+                agent=mds.CHAPTER_DISTILL_AGENT,
+                task="distill_document",
+                scenario=mds.CHAPTER_DISTILL_SCENARIO,
+                status="failed",
+                run_key=old_run_key,
+                payload={"material_id": 999},
+                created_at=old_retry_ts,
+                started_at=old_retry_ts,
+                finished_at=old_retry_ts + timedelta(minutes=1),
+                result={"status": "failed", "error": "TimeoutError"},
+            ))
+            await db.flush()
+            queued = await mds.queue_document_distillation(
+                db, 1, 999, source_hash_val=src_h, now=retry_now, delay_seconds=0, force=True,
+            )
+            assert queued is True
+            refreshed = await db.get(AgentJob, "retry-old-999")
+            assert refreshed is not None
+            assert refreshed.status == "pending"
+            assert refreshed.created_at == retry_now
+    finally:
+        await engine.dispose()
