@@ -616,6 +616,8 @@ export interface BookDistillationProgress {
   can_trigger: boolean
   queue_position?: number | null
   is_upgrading?: boolean
+  deferred_reason?: string | null
+  next_retry_at?: string | null
 }
 
 export interface MaterialDistillationProgress {

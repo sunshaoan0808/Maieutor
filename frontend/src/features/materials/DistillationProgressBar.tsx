@@ -13,10 +13,16 @@ import {
   Play,
   RotateCw,
   ShieldCheck,
+  SlidersHorizontal,
   Sparkles,
   X,
 } from 'lucide-react'
 import { getLocale, tr, trf } from '../../i18n'
+import {
+  getDistillationSettings,
+  updateDistillationSettings,
+  type DistillationConcurrencySettings,
+} from '../../services/aiSettingsApi'
 import { getApiErrorMessage } from '../../services/apiClient'
 import {
   cancelFolderDistillation,
@@ -39,6 +45,259 @@ import { toast } from '../../ui'
 import s from './distillationProgress.module.css'
 
 const UPGRADE_DISMISS_PREFIX = 'maieutor:dismiss-distill-upgrade:'
+
+/**
+ * Prevent visible progress percentages from ticking backwards within a single active
+ * distillation/upgrade run (e.g. during transient retries or refetch races), while
+ * resetting cleanly whenever the target scope changes or the run terminates.
+ */
+function useMonotonicActivePercent(scopeKey: string, rawPct: number, isActive: boolean): number {
+  const clamped = Math.max(0, Math.min(100, Math.round(Number.isFinite(rawPct) ? rawPct : 0)))
+  const stateRef = useRef<{ scope: string; maxPct: number }>({ scope: scopeKey, maxPct: clamped })
+  if (stateRef.current.scope !== scopeKey || !isActive || clamped >= 100) {
+    stateRef.current = { scope: scopeKey, maxPct: clamped }
+    return clamped
+  }
+  const next = Math.max(stateRef.current.maxPct, clamped)
+  stateRef.current = { scope: scopeKey, maxPct: next }
+  return next
+}
+
+const DEFAULT_CONCURRENCY_SETTINGS: DistillationConcurrencySettings = {
+  concurrency: null,
+  effective_concurrency: 5,
+  is_local_provider: false,
+  default_cloud: 5,
+  default_local: 1,
+  min: 1,
+  max: 10,
+}
+
+export function useDistillationConcurrency(enabled = true) {
+  return useQuery<DistillationConcurrencySettings>({
+    queryKey: ['ai', 'distillation-settings'],
+    enabled: enabled && typeof getDistillationSettings === 'function',
+    staleTime: 30_000,
+    retry: false,
+    queryFn: async () => {
+      if (typeof getDistillationSettings !== 'function') return DEFAULT_CONCURRENCY_SETTINGS
+      try {
+        return await getDistillationSettings()
+      } catch {
+        return DEFAULT_CONCURRENCY_SETTINGS
+      }
+    },
+  })
+}
+
+function concurrencySpeedTag(val: number, defaultVal: number): { text: string; tone: 'calm' | 'default' | 'fast' } {
+  if (val === defaultVal) return { text: tr('默认'), tone: 'default' }
+  if (val <= 2) return { text: tr('稳健'), tone: 'calm' }
+  if (val <= 5) return { text: tr('标准'), tone: 'default' }
+  return { text: tr('高速'), tone: 'fast' }
+}
+
+/**
+ * Liquid-glass draggable concurrency slider bar (1-10, default 5) that pops out
+ * while distillation is active so learners can speed up or throttle live waves.
+ */
+export function DistillationConcurrencyBar({
+  compact = false,
+  onClose,
+}: {
+  compact?: boolean
+  onClose?: () => void
+}) {
+  const qc = useQueryClient()
+  const query = useDistillationConcurrency(true)
+  const settings = query.data ?? DEFAULT_CONCURRENCY_SETTINGS
+  const minVal = Math.max(1, settings.min ?? 1)
+  const maxVal = Math.max(minVal + 1, settings.max ?? 10)
+  const autoDefault = settings.is_local_provider
+    ? (settings.default_local || 1)
+    : (settings.default_cloud || 5)
+  const serverEffective = Math.max(minVal, Math.min(maxVal, settings.effective_concurrency ?? autoDefault))
+
+  const [draftValue, setDraftValue] = useState<number | null>(null)
+  const [saving, setSaving] = useState(false)
+  const commitTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const latestDraftRef = useRef<number | null>(null)
+
+  const displayValue = draftValue ?? serverEffective
+  const pct = ((displayValue - minVal) / Math.max(1, maxVal - minVal)) * 100
+  const speedTag = concurrencySpeedTag(displayValue, autoDefault)
+  const isCustom = settings.concurrency !== null && settings.concurrency !== undefined
+
+  useEffect(() => {
+    return () => {
+      if (commitTimerRef.current !== null) {
+        clearTimeout(commitTimerRef.current)
+      }
+    }
+  }, [])
+
+  const commitValue = useCallback(
+    async (next: number | null) => {
+      if (commitTimerRef.current !== null) {
+        clearTimeout(commitTimerRef.current)
+        commitTimerRef.current = null
+      }
+      if (typeof updateDistillationSettings !== 'function') {
+        setDraftValue(null)
+        latestDraftRef.current = null
+        return
+      }
+      if (next !== null && next === serverEffective && isCustom) {
+        setDraftValue(null)
+        latestDraftRef.current = null
+        return
+      }
+      setSaving(true)
+      try {
+        const updated = await updateDistillationSettings(next)
+        qc.setQueryData(['ai', 'distillation-settings'], updated)
+        setDraftValue(null)
+        latestDraftRef.current = null
+        toast.success(
+          updated.concurrency == null
+            ? trf('已恢复默认并发（{0} 并发，下一波生效）', [updated.effective_concurrency])
+            : trf('后台蒸馏并发数已设为 {0}（下一波生效）', [updated.effective_concurrency]),
+        )
+      } catch (err) {
+        setDraftValue(null)
+        latestDraftRef.current = null
+        toast.error(getApiErrorMessage(err, tr('保存蒸馏并发设置失败')))
+      } finally {
+        setSaving(false)
+      }
+    },
+    [qc, serverEffective, isCustom],
+  )
+
+  const handleRangeChange = (rawNext: number) => {
+    const clamped = Math.max(minVal, Math.min(maxVal, Math.round(rawNext)))
+    setDraftValue(clamped)
+    latestDraftRef.current = clamped
+    if (commitTimerRef.current !== null) {
+      clearTimeout(commitTimerRef.current)
+    }
+    commitTimerRef.current = setTimeout(() => {
+      commitTimerRef.current = null
+      if (latestDraftRef.current !== null) {
+        void commitValue(latestDraftRef.current)
+      }
+    }, 240)
+  }
+
+  const flushPendingCommit = () => {
+    if (latestDraftRef.current !== null) {
+      void commitValue(latestDraftRef.current)
+    }
+  }
+
+  return (
+    <div
+      className={`${s.concurrencyTray} ${compact ? s.concurrencyTrayCompact : ''}`}
+      role="group"
+      aria-label={tr('蒸馏并发数调节')}
+      data-saving={saving ? 'true' : undefined}
+    >
+      <div className={s.concurrencyHead}>
+        <div className={s.concurrencyTitleRow}>
+          <SlidersHorizontal size={12} strokeWidth={1.6} className={s.concurrencyIcon} aria-hidden />
+          <span className={s.concurrencyTitle}>{tr('蒸馏并发')}</span>
+          <span className={`${s.concurrencyValuePill} mx-num`}>
+            {trf('{0} 并发', [displayValue])}
+          </span>
+          <span className={s.concurrencyModeTag} data-tone={speedTag.tone}>
+            {speedTag.text}
+          </span>
+        </div>
+        <div className={s.concurrencyActions}>
+          {(isCustom || displayValue !== autoDefault) && (
+            <button
+              type="button"
+              className={s.concurrencyResetBtn}
+              disabled={saving}
+              onClick={() => void commitValue(null)}
+            >
+              {trf('恢复默认 ({0})', [autoDefault])}
+            </button>
+          )}
+          {onClose && (
+            <button
+              type="button"
+              className={s.concurrencyCloseBtn}
+              onClick={onClose}
+              title={tr('收起并发调节条')}
+              aria-label={tr('收起并发调节条')}
+            >
+              <X size={12} strokeWidth={1.7} aria-hidden />
+            </button>
+          )}
+        </div>
+      </div>
+
+      <div className={s.concurrencySliderRow}>
+        <input
+          type="range"
+          className={s.concurrencyRange}
+          min={minVal}
+          max={maxVal}
+          step={1}
+          value={displayValue}
+          disabled={saving}
+          aria-label={tr('蒸馏并发数')}
+          aria-valuemin={minVal}
+          aria-valuemax={maxVal}
+          aria-valuenow={displayValue}
+          style={{ ['--conc-pct' as string]: `${pct}%` }}
+          onChange={e => handleRangeChange(Number(e.target.value))}
+          onPointerUp={flushPendingCommit}
+          onTouchEnd={flushPendingCommit}
+          onKeyUp={flushPendingCommit}
+        />
+        <div className={`${s.concurrencyScale} mx-num`}>
+          <button
+            type="button"
+            className={s.concurrencyStopBtn}
+            data-active={displayValue === minVal ? 'true' : undefined}
+            disabled={saving}
+            onClick={() => void commitValue(minVal)}
+          >
+            {minVal}
+          </button>
+          <button
+            type="button"
+            className={s.concurrencyStopBtn}
+            data-active={displayValue === autoDefault ? 'true' : undefined}
+            disabled={saving}
+            onClick={() => void commitValue(autoDefault)}
+          >
+            {trf('{0} 默认', [autoDefault])}
+          </button>
+          <button
+            type="button"
+            className={s.concurrencyStopBtn}
+            data-active={displayValue === maxVal ? 'true' : undefined}
+            disabled={saving}
+            onClick={() => void commitValue(maxVal)}
+          >
+            {maxVal}
+          </button>
+        </div>
+      </div>
+
+      {!compact && (
+        <div className={s.concurrencyHint}>
+          {settings.is_local_provider
+            ? trf('本地模型默认 {0} 并发防爆内存，高配机器可向右拖高至 {1} 提速', [autoDefault, maxVal])
+            : trf('拖动滑块自由调节 {0}–{1} 路并行（默认 {2} 并发），下一波立即生效', [minVal, maxVal, autoDefault])}
+        </div>
+      )}
+    </div>
+  )
+}
 
 function readUpgradeDismissed(version: string): boolean {
   if (!version) return false
@@ -192,10 +451,25 @@ export function DistillationUpgradeBanner({
     }
   }, [popoverOpen, variant, updatePopoverPosition])
 
+  const runningCount = status?.running_count ?? 0
+  const queuedCount = status?.queued_count ?? Math.max(0, (status?.queued_or_running_count ?? 0) - runningCount)
+  const totalJobs = Math.max(
+    status?.upgrade_total_jobs ?? 0,
+    completedJobs + runningCount + queuedCount,
+    status?.queued_or_running_count ?? 0,
+  )
+  const rawUpgradePct =
+    typeof status?.upgrade_percent === 'number'
+      ? Math.max(0, Math.min(100, Math.round(status.upgrade_percent)))
+      : totalJobs > 0
+        ? Math.max(2, Math.min(99, Math.round((completedJobs / totalJobs) * 100)))
+        : 12
+  const busy = submitting || isUpgrading
+  const pct = useMonotonicActivePercent(`upgrade:${totalJobs}`, rawUpgradePct, busy)
+
   if (!status) return null
 
   const version = status.current_version || 'current'
-  const busy = submitting || isUpgrading
 
   // Legacy sidebar-dock only surfaces idle upgrades; header-pill shows both idle upgrade & compact live wave counter.
   if (variant === 'sidebar-dock') {
@@ -208,19 +482,6 @@ export function DistillationUpgradeBanner({
     }
   }
 
-  const runningCount = status.running_count ?? 0
-  const queuedCount = status.queued_count ?? Math.max(0, status.queued_or_running_count - runningCount)
-  const totalJobs = Math.max(
-    status.upgrade_total_jobs ?? 0,
-    completedJobs + runningCount + queuedCount,
-    status.queued_or_running_count,
-  )
-  const pct =
-    typeof status.upgrade_percent === 'number'
-      ? Math.max(0, Math.min(100, Math.round(status.upgrade_percent)))
-      : totalJobs > 0
-        ? Math.max(8, Math.min(99, Math.round(((completedJobs + runningCount * 0.5) / totalJobs) * 100)))
-        : 12
   const activeTitles = (status.current_upgrading_titles ?? []).filter(Boolean)
 
   const formattedTotal = formatEstimatedTokens(status.estimated_total_tokens)
@@ -431,6 +692,8 @@ export function DistillationUpgradeBanner({
                       ))}
                     </div>
                   )}
+
+                  <DistillationConcurrencyBar compact />
 
                   <p className={s.upgradePopoverHint}>
                     {tr('离开此页也会在后台继续运行，完成后自动刷新')}
@@ -996,6 +1259,24 @@ export function DistillationTogglePill({
   const query = useMaterialDistillation(externalData === undefined ? materialId : null)
   const overview = externalData !== undefined ? externalData : query.data
   const book = overview?.progress?.book
+  const upgradeInfo = overview?.upgrade_info
+  const isUpgrading = Boolean(
+    upgradeInfo?.is_upgrading
+    || (book?.is_upgrading && (book.status === 'running' || book.status === 'queued')),
+  )
+  const effectiveStatus = book ? (isUpgrading && book.status === 'completed' ? 'running' : book.status) : 'idle'
+  const pillIsActive = effectiveStatus === 'running' || effectiveStatus === 'queued'
+  const rawPillPct = book
+    ? isUpgrading && book.status === 'completed' && typeof upgradeInfo?.upgrade_percent === 'number'
+      ? upgradeInfo.upgrade_percent
+      : book.percent
+    : 0
+  const pct = useMonotonicActivePercent(
+    `pill:${materialId}:${book?.total_chapters ?? 0}`,
+    rawPillPct,
+    pillIsActive,
+  )
+
   if (!book) return null
   const docRole = overview?.progress?.doc_role ?? 'textbook'
   if (
@@ -1010,12 +1291,6 @@ export function DistillationTogglePill({
     return null
   }
 
-  const upgradeInfo = overview?.upgrade_info
-  const isUpgrading = Boolean(
-    upgradeInfo?.is_upgrading
-    || (book.is_upgrading && (book.status === 'running' || book.status === 'queued')),
-  )
-  const effectiveStatus = isUpgrading && book.status === 'completed' ? 'running' : book.status
   const tone = statusTone(effectiveStatus)
   const canShowUpgradeHint = Boolean(
     upgradeInfo?.has_legacy_upgrade
@@ -1023,17 +1298,6 @@ export function DistillationTogglePill({
     && book.status !== 'running'
     && book.status !== 'queued'
     && book.status !== 'disabled',
-  )
-  const pct = Math.max(
-    0,
-    Math.min(
-      100,
-      Math.round(
-        isUpgrading && book.status === 'completed' && typeof upgradeInfo?.upgrade_percent === 'number'
-          ? upgradeInfo.upgrade_percent
-          : book.percent,
-      ),
-    ),
   )
   const docConcepts = Array.isArray((overview?.document?.payload as { concepts?: unknown[] } | undefined)?.concepts)
     ? ((overview?.document?.payload as { concepts?: unknown[] }).concepts?.length ?? 0)
@@ -1101,11 +1365,15 @@ export function BookDistillationBar({
   const [disabling, setDisabling] = useState(false)
   const [drawerOpen, setDrawerOpen] = useState(false)
   const [manualOpen, setManualOpen] = useState<boolean | null>(null)
+  const [concBarDismissed, setConcBarDismissed] = useState(false)
   const wasUpgradingRef = useRef(false)
 
   const upgradeInfo = overview?.upgrade_info
   const bookStatus = book?.status ?? 'idle'
   const isActive = bookStatus === 'running' || bookStatus === 'queued'
+  const concQuery = useDistillationConcurrency(isActive)
+  const activeConcValue = concQuery.data?.effective_concurrency ?? DEFAULT_CONCURRENCY_SETTINGS.effective_concurrency
+  const showConcBar = isActive && !concBarDismissed
   const serverUpgrading = Boolean(
     upgradeInfo?.is_upgrading || (book?.is_upgrading && isActive),
   )
@@ -1141,6 +1409,12 @@ export function BookDistillationBar({
     wasUpgradingRef.current = isUpgradingNow
   }, [isUpgradingNow, bookStatus, upgradeInfo?.has_legacy_upgrade, materialId, qc])
 
+  const pct = useMonotonicActivePercent(
+    `book:${materialId}:${book?.total_chapters ?? 0}`,
+    book?.percent ?? 0,
+    isActive,
+  )
+
   if (!book) return null
   if (
     docRole !== 'exam'
@@ -1163,7 +1437,6 @@ export function BookDistillationBar({
     && book.status !== 'disabled',
   )
   const showPendingUpgradeStrip = Boolean(!isActive && isUpgradingNow)
-  const pct = Math.max(0, Math.min(100, Math.round(book.percent)))
   const isSingleDoc = docRole !== 'exam' && book.total_chapters === 0
   const hasSkeleton = Boolean(overview?.book || overview?.document || overview?.exam)
 
@@ -1317,6 +1590,19 @@ export function BookDistillationBar({
           {isActive && (
             <button
               type="button"
+              className={s.concToggleBtn}
+              data-open={showConcBar ? 'true' : undefined}
+              aria-expanded={showConcBar}
+              onClick={() => setConcBarDismissed(prev => !prev)}
+              title={showConcBar ? tr('收起并发调节条') : tr('展开并发调节条（1–10 并发）')}
+            >
+              <SlidersHorizontal size={11} strokeWidth={1.7} aria-hidden />
+              <span className="mx-num">{trf('并发 {0}', [activeConcValue])}</span>
+            </button>
+          )}
+          {isActive && (
+            <button
+              type="button"
               className={`${s.triggerBtn} ${s.cancelBtn}`}
               disabled={cancelling}
               onClick={() => void handleCancelBook()}
@@ -1339,21 +1625,23 @@ export function BookDistillationBar({
             >
               {triggering ? (
                 <Loader2 size={12} className={s.spin} aria-hidden />
-              ) : book.status === 'failed' || book.status === 'cancelled' || book.status === 'disabled' ? (
+              ) : book.status === 'failed' || book.status === 'cancelled' || book.status === 'disabled' || Boolean(book.deferred_reason) ? (
                 <RotateCw size={12} strokeWidth={1.6} aria-hidden />
               ) : (
                 <Play size={11} strokeWidth={1.7} aria-hidden />
               )}
               <span>
-                {book.status === 'failed'
-                  ? tr('重试蒸馏')
-                  : book.status === 'cancelled' || book.status === 'disabled'
-                    ? tr('重新蒸馏')
-                    : book.status === 'skipped_low_value'
-                      ? tr('仍要蒸馏')
-                      : book.distilled_chapters > 0
-                        ? tr('补全其余分节')
-                        : tr('蒸馏本篇')}
+                {book.deferred_reason
+                  ? tr('立即重试')
+                  : book.status === 'failed'
+                    ? tr('重试蒸馏')
+                    : book.status === 'cancelled' || book.status === 'disabled'
+                      ? tr('重新蒸馏')
+                      : book.status === 'skipped_low_value'
+                        ? tr('仍要蒸馏')
+                        : book.distilled_chapters > 0
+                          ? tr('补全其余分节')
+                          : tr('蒸馏本篇')}
               </span>
             </button>
           )}
@@ -1394,6 +1682,10 @@ export function BookDistillationBar({
         <span>{book.label}</span>
         {book.detail && <span>{book.detail}</span>}
       </div>
+
+      {showConcBar && (
+        <DistillationConcurrencyBar onClose={() => setConcBarDismissed(true)} />
+      )}
 
       {showPendingUpgradeStrip && (
         <div

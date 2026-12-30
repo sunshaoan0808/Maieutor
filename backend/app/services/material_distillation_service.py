@@ -12,7 +12,10 @@ Design principles:
 from __future__ import annotations
 
 import asyncio
+import asyncio
+import contextlib
 import hashlib
+import inspect
 import json
 import logging
 import math
@@ -35,8 +38,11 @@ from app.models.material import Chapter, Material
 from app.models.material_distillation import MaterialDistillation
 from app.services.agent_budget_service import get_agent_kernel_daily_budget
 from app.services.agent_job_recovery_service import (
+    DISTILLATION_QUEUE_AGENTS,
+    DISTILLATION_QUEUE_TASKS,
     distillation_lease_seconds,
     recover_stale_distillation_jobs,
+    renew_distillation_job_lease,
 )
 from app.services.context_builder import estimate_tokens
 from app.services.distillation_worthiness import assess_distillation_worthiness
@@ -51,7 +57,7 @@ from app.services.silent_ai_policy import (
     silent_output_budget,
 )
 from app.utils.mutation_lock import lock_user_mutation
-from app.utils.utc import to_utc_iso, utc_now_db
+from app.utils.utc import to_db_utc, to_utc_iso, utc_now_db
 
 logger = logging.getLogger(__name__)
 
@@ -502,6 +508,30 @@ def _split_source_for_distillation(text: str, max_input_tokens: int) -> list[str
     return segments or [cleaned]
 
 
+async def _update_running_job_segment_progress(
+    sessions,
+    job_id: str | None,
+    *,
+    segments_done: int,
+    segments_total: int,
+) -> None:
+    """Persist live Map-Reduce segment counts onto an actively running AgentJob."""
+    if not job_id or segments_total <= 1:
+        return
+    try:
+        async with sessions.begin() as db:
+            locked = await db.get(AgentJob, str(job_id))
+            if locked is None or locked.status != "running":
+                return
+            prev = dict(locked.result) if isinstance(locked.result, dict) else {}
+            prev["phase"] = "distilling_segments"
+            prev["segments_done"] = int(segments_done)
+            prev["segments_total"] = int(segments_total)
+            locked.result = prev
+    except Exception:
+        logger.debug("Segment progress update skipped job_id=%s", job_id, exc_info=True)
+
+
 async def _distill_text_segments(
     provider: Any,
     *,
@@ -514,8 +544,10 @@ async def _distill_text_segments(
     reasoning_budget: int,
     base_max_tokens: int = 1800,
     grounding_text: str | None = None,
+    segment_concurrency: int = 1,
+    on_segment_progress=None,
 ) -> tuple[dict[str, Any], str, int, int]:
-    """Run single-pass distillation when full_text fits, or lossless multi-segment map-merge."""
+    """Run single-pass distillation when full_text fits, or lossless parallel multi-segment map-merge."""
     verify_source = grounding_text if grounding_text is not None else full_text
     input_budget = _resolve_distillation_input_token_budget(
         provider,
@@ -547,27 +579,29 @@ async def _distill_text_segments(
         )
         return payload, verified_status, 1, est_tokens
 
-    merged_concepts: list[dict[str, Any]] = []
-    seen_keys: set[tuple[str, str]] = set()
-    summaries: list[str] = []
-    total_rejected = 0
-    total_calls = 0
-    total_est_tokens = 0
+    total_segs = len(segments)
+    seg_conc = max(1, min(int(segment_concurrency), total_segs))
+    if on_segment_progress is not None:
+        await on_segment_progress(0, total_segs)
 
-    for idx, seg in enumerate(segments, 1):
-        prompt_body = f"{header}（第 {idx}/{len(segments)} 段）\n\n原文：\n{seg}"
-        total_est_tokens += max(1200, estimate_tokens(prompt_body) + base_max_tokens)
-        raw_reply = await call_silent_chat(
-            provider,
-            [{"role": "user", "content": prompt_body}],
-            system_prompt=CHAPTER_SYSTEM_PROMPT,
-            temperature=0.1,
-            base_max_tokens=base_max_tokens,
-            reasoning_max_tokens=reasoning_budget,
-            timeout=timeout,
-            use_full_provider_output=True,
-        )
-        total_calls += 1
+    completed_segs = 0
+    sem = asyncio.Semaphore(seg_conc)
+
+    async def _run_one_segment(idx: int, seg: str) -> tuple[dict[str, Any], int]:
+        nonlocal completed_segs
+        prompt_body = f"{header}（第 {idx}/{total_segs} 段）\n\n原文：\n{seg}"
+        seg_est_tokens = max(1200, estimate_tokens(prompt_body) + base_max_tokens)
+        async with sem:
+            raw_reply = await call_silent_chat(
+                provider,
+                [{"role": "user", "content": prompt_body}],
+                system_prompt=CHAPTER_SYSTEM_PROMPT,
+                temperature=0.1,
+                base_max_tokens=base_max_tokens,
+                reasoning_max_tokens=reasoning_budget,
+                timeout=timeout,
+                use_full_provider_output=True,
+            )
         parsed = parse_structured_json(raw_reply)
         seg_payload, _ = verify_chapter_distillation(
             verify_source,
@@ -576,6 +610,29 @@ async def _distill_text_segments(
             source_hash_val=source_hash_val,
             page_start=page_start,
         )
+        completed_segs += 1
+        if on_segment_progress is not None:
+            await on_segment_progress(completed_segs, total_segs)
+        return seg_payload, seg_est_tokens
+
+    if seg_conc == 1:
+        seg_results: list[tuple[dict[str, Any], int]] = []
+        for idx, seg in enumerate(segments, 1):
+            seg_results.append(await _run_one_segment(idx, seg))
+    else:
+        seg_results = list(
+            await asyncio.gather(*(_run_one_segment(idx, seg) for idx, seg in enumerate(segments, 1)))
+        )
+
+    merged_concepts: list[dict[str, Any]] = []
+    seen_keys: set[tuple[str, str]] = set()
+    summaries: list[str] = []
+    total_rejected = 0
+    total_calls = len(seg_results)
+    total_est_tokens = 0
+
+    for seg_payload, seg_est_tokens in seg_results:
+        total_est_tokens += seg_est_tokens
         total_rejected += int(seg_payload.get("rejected_count") or 0)
         seg_summary = str(seg_payload.get("summary_index") or "").strip()
         if seg_summary:
@@ -600,7 +657,7 @@ async def _distill_text_segments(
         "summary_index": combined_summary,
         "concepts": merged_concepts,
         "rejected_count": total_rejected,
-        "segment_count": len(segments),
+        "segment_count": total_segs,
     }
     return payload, verified_status, total_calls, total_est_tokens
 
@@ -1601,6 +1658,7 @@ async def queue_chapter_distillation(
     force_worthy: bool = False,
     force: bool = False,
     preserve_human_confirmed: bool = False,
+    upgrade_from_legacy: bool = False,
     now: datetime | None = None,
 ) -> bool:
     """Idempotently enqueue a silent distillation job for a chapter.
@@ -1673,9 +1731,25 @@ async def queue_chapter_distillation(
             prev_prio = int(prev_payload.get("priority") if prev_payload.get("priority") is not None else 1)
             needs_promo = priority == 0 and prev_prio > 0
             needs_force_upgrade = bool(force) and not bool(prev_payload.get("force"))
-            if needs_promo or needs_force_upgrade:
-                if priority == 0:
+            needs_legacy_tag = bool(upgrade_from_legacy) and not bool(prev_payload.get("upgrade_from_legacy"))
+            was_deferred = bool(
+                isinstance(existing_job.result, dict)
+                and existing_job.result.get("status") == "skipped"
+                and str(existing_job.result.get("reason") or "") in TRANSIENT_SKIP_REASONS
+            )
+            needs_reschedule = bool(
+                (force_retry or priority == 0)
+                and (
+                    (existing_job.scheduled_for is not None and existing_job.scheduled_for > current)
+                    or was_deferred
+                )
+            )
+            needs_bypass_backoff = bool(force_retry) and not bool(prev_payload.get("bypass_backoff"))
+            if needs_promo or needs_force_upgrade or needs_legacy_tag or needs_reschedule or needs_bypass_backoff:
+                if priority == 0 or needs_reschedule:
                     existing_job.scheduled_for = current
+                if needs_reschedule:
+                    existing_job.result = None
                 existing_job.payload = {
                     **prev_payload,
                     "priority": min(prev_prio, int(priority)),
@@ -1683,6 +1757,8 @@ async def queue_chapter_distillation(
                     **({"force": True} if force else {}),
                     **({"force_worthy": True} if force_worthy else {}),
                     **({"preserve_human_confirmed": True} if preserve_human_confirmed else {}),
+                    **({"upgrade_from_legacy": True} if upgrade_from_legacy else {}),
+                    **({"bypass_backoff": True} if force_retry else {}),
                 }
                 await db.flush()
                 return True
@@ -1697,6 +1773,8 @@ async def queue_chapter_distillation(
         **({"force": True} if force else {}),
         **({"force_worthy": True} if force_worthy else {}),
         **({"preserve_human_confirmed": True} if preserve_human_confirmed else {}),
+        **({"upgrade_from_legacy": True} if upgrade_from_legacy else {}),
+        **({"bypass_backoff": True} if force_retry else {}),
     }
 
     # Respect uq_agent_jobs_user_run_key: reuse/reset any prior job with the same run_key.
@@ -1751,6 +1829,7 @@ async def queue_document_distillation(
     force_worthy: bool = False,
     force: bool = False,
     preserve_human_confirmed: bool = False,
+    upgrade_from_legacy: bool = False,
     now: datetime | None = None,
 ) -> bool:
     """Idempotently enqueue whole-document distillation for single-file / zero-chapter materials."""
@@ -1811,9 +1890,25 @@ async def queue_document_distillation(
             prev_prio = int(prev_payload.get("priority") if prev_payload.get("priority") is not None else 1)
             needs_promo = priority == 0 and prev_prio > 0
             needs_force_upgrade = bool(force) and not bool(prev_payload.get("force"))
-            if needs_promo or needs_force_upgrade:
-                if priority == 0:
+            needs_legacy_tag = bool(upgrade_from_legacy) and not bool(prev_payload.get("upgrade_from_legacy"))
+            was_deferred = bool(
+                isinstance(existing_job.result, dict)
+                and existing_job.result.get("status") == "skipped"
+                and str(existing_job.result.get("reason") or "") in TRANSIENT_SKIP_REASONS
+            )
+            needs_reschedule = bool(
+                (force_retry or priority == 0)
+                and (
+                    (existing_job.scheduled_for is not None and existing_job.scheduled_for > current)
+                    or was_deferred
+                )
+            )
+            needs_bypass_backoff = bool(force_retry) and not bool(prev_payload.get("bypass_backoff"))
+            if needs_promo or needs_force_upgrade or needs_legacy_tag or needs_reschedule or needs_bypass_backoff:
+                if priority == 0 or needs_reschedule:
                     existing_job.scheduled_for = current
+                if needs_reschedule:
+                    existing_job.result = None
                 existing_job.payload = {
                     **prev_payload,
                     "priority": min(prev_prio, int(priority)),
@@ -1821,6 +1916,8 @@ async def queue_document_distillation(
                     **({"force": True} if force else {}),
                     **({"force_worthy": True} if force_worthy else {}),
                     **({"preserve_human_confirmed": True} if preserve_human_confirmed else {}),
+                    **({"upgrade_from_legacy": True} if upgrade_from_legacy else {}),
+                    **({"bypass_backoff": True} if force_retry else {}),
                 }
                 await db.flush()
                 return True
@@ -1834,6 +1931,8 @@ async def queue_document_distillation(
         **({"force": True} if force else {}),
         **({"force_worthy": True} if force_worthy else {}),
         **({"preserve_human_confirmed": True} if preserve_human_confirmed else {}),
+        **({"upgrade_from_legacy": True} if upgrade_from_legacy else {}),
+        **({"bypass_backoff": True} if force_retry else {}),
     }
     same_key_job = await db.scalar(
         select(AgentJob).where(AgentJob.user_id == int(user_id), AgentJob.run_key == run_key).limit(1)
@@ -1881,6 +1980,7 @@ async def queue_book_distillation(
     force_retry: bool = False,
     force: bool = False,
     preserve_human_confirmed: bool = False,
+    upgrade_from_legacy: bool = False,
     now: datetime | None = None,
 ) -> bool:
     """Idempotently enqueue cross-chapter book skeleton distillation."""
@@ -1931,14 +2031,37 @@ async def queue_book_distillation(
         .limit(1)
     )
     if existing_job is not None:
-        if existing_job.status == "pending" and force and not bool((existing_job.payload or {}).get("force")):
-            existing_job.payload = {
-                **(existing_job.payload or {}),
-                "force": True,
-                **({"preserve_human_confirmed": True} if preserve_human_confirmed else {}),
-            }
-            await db.flush()
-            return True
+        if existing_job.status == "pending":
+            prev_payload = dict(existing_job.payload or {})
+            needs_force_upgrade = bool(force) and not bool(prev_payload.get("force"))
+            needs_legacy_tag = bool(upgrade_from_legacy) and not bool(prev_payload.get("upgrade_from_legacy"))
+            was_deferred = bool(
+                isinstance(existing_job.result, dict)
+                and existing_job.result.get("status") == "skipped"
+                and str(existing_job.result.get("reason") or "") in TRANSIENT_SKIP_REASONS
+            )
+            needs_reschedule = bool(
+                (force_retry or priority == 0)
+                and (
+                    (existing_job.scheduled_for is not None and existing_job.scheduled_for > current)
+                    or was_deferred
+                )
+            )
+            needs_bypass_backoff = bool(force_retry) and not bool(prev_payload.get("bypass_backoff"))
+            if needs_force_upgrade or needs_legacy_tag or needs_reschedule or needs_bypass_backoff:
+                if priority == 0 or needs_reschedule:
+                    existing_job.scheduled_for = current
+                if needs_reschedule:
+                    existing_job.result = None
+                existing_job.payload = {
+                    **prev_payload,
+                    **({"force": True} if force else {}),
+                    **({"preserve_human_confirmed": True} if preserve_human_confirmed else {}),
+                    **({"upgrade_from_legacy": True} if upgrade_from_legacy else {}),
+                    **({"bypass_backoff": True} if force_retry else {}),
+                }
+                await db.flush()
+                return True
         return False
 
     run_key = f"bookdistill:{user_id}:{material_id}:upgrade:{EXTRACTOR_VERSION}"
@@ -1948,6 +2071,8 @@ async def queue_book_distillation(
         "priority": int(priority),
         **({"force": True} if force else {}),
         **({"preserve_human_confirmed": True} if preserve_human_confirmed else {}),
+        **({"upgrade_from_legacy": True} if upgrade_from_legacy else {}),
+        **({"bypass_backoff": True} if force_retry else {}),
     }
     same_key_job = await db.scalar(
         select(AgentJob).where(AgentJob.user_id == int(user_id), AgentJob.run_key == run_key).limit(1)
@@ -1993,8 +2118,8 @@ async def queue_book_background_chapters(
     exclude_chapter_ids: tuple[int, ...] = (),
     now: datetime | None = None,
     max_chapters: int | None = None,
-    initial_delay_seconds: int = 60,
-    stagger_seconds: int = 15,
+    initial_delay_seconds: int = 3,
+    stagger_seconds: int = 0,
     force_retry: bool = False,
     force_worthy: bool = False,
 ) -> int:
@@ -2337,6 +2462,56 @@ async def get_material_distillation_progress(
 
     queue_position: int | None = None
     is_upgrading_book = False
+    deferred_reason: str | None = None
+    next_retry_at: datetime | None = None
+    now_ts = utc_now_db()
+
+    def _inspect_deferred(pending_list: list[AgentJob | None]) -> tuple[str | None, datetime | None]:
+        found_reason: str | None = None
+        earliest_retry: datetime | None = None
+        for pj in pending_list:
+            if pj is None or pj.status != "pending":
+                continue
+            res = pj.result if isinstance(pj.result, dict) else {}
+            r_code = str(res.get("reason") or "")
+            if res.get("status") != "skipped" or r_code not in TRANSIENT_SKIP_REASONS:
+                continue
+            sched = to_db_utc(pj.scheduled_for) if pj.scheduled_for is not None else None
+            if sched is None or sched <= now_ts + timedelta(seconds=60):
+                continue
+            if found_reason is None:
+                found_reason = r_code
+            if earliest_retry is None or sched < earliest_retry:
+                earliest_retry = sched
+        return found_reason, earliest_retry
+
+    def _format_deferred_copy(
+        reason_code: str,
+        retry_at: datetime | None,
+        *,
+        done_n: int | None = None,
+        total_n: int | None = None,
+    ) -> tuple[str, str]:
+        wait_min = (
+            max(1, math.ceil((retry_at - now_ts).total_seconds() / 60.0))
+            if retry_at is not None and retry_at > now_ts
+            else 15
+        )
+        progress_hint = f"已完成 {done_n}/{total_n} 节 · " if (done_n is not None and total_n is not None and total_n > 0) else ""
+        if reason_code == "backoff":
+            return (
+                f"后台蒸馏暂停冷却中（{progress_hint}约 {wait_min} 分钟后自动续跑）",
+                "AI 接口连续报错已触发短暂保护冷却，可等待自动重试或点击「立即重试」",
+            )
+        if reason_code == "budget_exhausted":
+            return (
+                f"今日后台蒸馏额度已达上限（{progress_hint}明日自动续跑）",
+                "已达到今日静默蒸馏配额上限；可等待明日自动继续，或切换本地模型后立即重试",
+            )
+        return (
+            f"未检测到可用 AI 模型（{progress_hint}暂停等待配置）",
+            "请前往「设置 → AI 模型配置」启用模型后点击「立即重试」",
+        )
 
     if doc_role == "exam":
         has_existing_exam = exam_row is not None and exam_row.status != "disabled"
@@ -2358,17 +2533,22 @@ async def get_material_distillation_progress(
             queue_position = ahead
             book_status = "queued"
             book_pct = 20
-            book_label = (
-                (f"已进入升级队列（前方还有 {ahead} 项）" if ahead > 0 else "已进入升级队列，即将开始…")
-                if has_existing_exam
-                else "已加入试卷蒸馏队列…"
-            )
-            book_detail = (
-                "离开此页也会在后台继续运行，完成后自动更新"
-                if has_existing_exam
-                else "后台即将开始拆题与套路提炼"
-            )
-            can_trigger_book = False
+            deferred_reason, next_retry_at = _inspect_deferred([exam_job])
+            if deferred_reason is not None:
+                book_label, book_detail = _format_deferred_copy(deferred_reason, next_retry_at)
+                can_trigger_book = deferred_reason in ("backoff", "no_provider")
+            else:
+                book_label = (
+                    (f"已进入升级队列（前方还有 {ahead} 项）" if ahead > 0 else "已进入升级队列，即将开始…")
+                    if has_existing_exam
+                    else "已加入试卷蒸馏队列…"
+                )
+                book_detail = (
+                    "离开此页也会在后台继续运行，完成后自动更新"
+                    if has_existing_exam
+                    else "后台即将开始拆题与套路提炼"
+                )
+                can_trigger_book = False
         elif has_existing_exam:
             book_status = "completed"
             book_pct = 100
@@ -2415,8 +2595,18 @@ async def get_material_distillation_progress(
             elif doc_job_active and doc_job is not None and doc_job.status == "running":
                 is_upgrading_book = has_existing_doc
                 book_status = "running"
-                book_pct = 55
-                book_label = "正在升级整篇蒸馏…" if has_existing_doc else "正在蒸馏整篇核心知识…"
+                doc_res = doc_job.result if isinstance(doc_job.result, dict) else {}
+                seg_total = int(doc_res.get("segments_total") or 0)
+                seg_done = int(doc_res.get("segments_done") or 0)
+                if seg_total > 1:
+                    book_pct = min(95, max(20, round(20 + (min(seg_done, seg_total) / seg_total) * 75)))
+                    seg_tag = f"（已完成 {min(seg_done, seg_total)}/{seg_total} 段）"
+                else:
+                    book_pct = 55
+                    seg_tag = ""
+                book_label = (
+                    f"正在升级整篇蒸馏{seg_tag}…" if has_existing_doc else f"正在蒸馏整篇核心知识{seg_tag}…"
+                )
                 book_detail = (
                     "升级期间旧版结果仍正常可用，完成后自动切换"
                     if has_existing_doc
@@ -2429,17 +2619,22 @@ async def get_material_distillation_progress(
                 queue_position = ahead
                 book_status = "queued"
                 book_pct = 20
-                book_label = (
-                    (f"已进入升级队列（前方还有 {ahead} 项）" if ahead > 0 else "已进入升级队列，即将开始…")
-                    if has_existing_doc
-                    else "已加入后台蒸馏队列…"
-                )
-                book_detail = (
-                    "离开此页也会在后台继续运行，完成后自动更新"
-                    if has_existing_doc
-                    else "后台即将开始整篇知识提炼"
-                )
-                can_trigger_book = False
+                deferred_reason, next_retry_at = _inspect_deferred([doc_job])
+                if deferred_reason is not None:
+                    book_label, book_detail = _format_deferred_copy(deferred_reason, next_retry_at)
+                    can_trigger_book = deferred_reason in ("backoff", "no_provider")
+                else:
+                    book_label = (
+                        (f"已进入升级队列（前方还有 {ahead} 项）" if ahead > 0 else "已进入升级队列，即将开始…")
+                        if has_existing_doc
+                        else "已加入后台蒸馏队列…"
+                    )
+                    book_detail = (
+                        "离开此页也会在后台继续运行，完成后自动更新"
+                        if has_existing_doc
+                        else "后台即将开始整篇知识提炼"
+                    )
+                    can_trigger_book = False
             elif has_existing_doc:
                 doc_concepts = len(((doc_row.payload_json or {}).get("concepts") or []))
                 book_status = "completed"
@@ -2495,17 +2690,21 @@ async def get_material_distillation_progress(
         else:
             if distillable_total >= BOOK_MIN_CHAPTERS:
                 ch_pct_part = round(min(1.0, distilled_count / distillable_total) * 90)
-                synth_bonus = (
-                    10 if book_synth == "ready"
-                    else (6 if book_synth == "running" else (2 if book_synth == "queued" else 0))
-                )
-                run_bump = 3 if (running_count > 0 and ch_pct_part < 87) else 0
-                book_pct = 100 if (distilled_count >= distillable_total and book_synth == "ready") else min(99, ch_pct_part + synth_bonus + run_bump)
+                synth_bonus = 10 if book_synth == "ready" else 0
+                book_pct = 100 if (distilled_count >= distillable_total and book_synth == "ready") else min(99, ch_pct_part + synth_bonus)
             else:
                 ch_pct_part = round(min(1.0, distilled_count / distillable_total) * 100)
-                run_bump = 15 if (running_count > 0 and ch_pct_part < 85) else 0
-                book_pct = 100 if distilled_count >= distillable_total else min(99, ch_pct_part + run_bump)
+                book_pct = 100 if distilled_count >= distillable_total else min(99, ch_pct_part)
 
+            pending_book_jobs: list[AgentJob | None] = [
+                chapter_job_map.get(int(e["chapter_id"]))
+                for e in distillable_entries
+                if e["status"] in ("queued", "queued_priority")
+            ]
+            if book_synth == "queued":
+                pending_book_jobs.append(book_job)
+
+            deferred_detail_prefix: str | None = None
             if book_pct >= 100:
                 book_status = "completed"
                 book_label = f"本篇蒸馏完成（{distilled_count}/{distillable_total} 节）"
@@ -2515,10 +2714,29 @@ async def get_material_distillation_progress(
                     book_label = f"正在汇总本篇认知骨架…（{distilled_count}/{distillable_total} 节）"
                 else:
                     active_name = running_titles[0][:18] if running_titles else "当前分节"
-                    book_label = f"正在蒸馏「{active_name}」…（已完成 {distilled_count}/{distillable_total} 节）"
+                    seg_hint = ""
+                    running_entries = [e for e in distillable_entries if e["status"] == "running"]
+                    if running_entries:
+                        first_rjob = chapter_job_map.get(int(running_entries[0]["chapter_id"]))
+                        first_rres = first_rjob.result if (first_rjob is not None and isinstance(first_rjob.result, dict)) else {}
+                        r_seg_total = int(first_rres.get("segments_total") or 0)
+                        r_seg_done = int(first_rres.get("segments_done") or 0)
+                        if r_seg_total > 1:
+                            seg_hint = f"（{min(r_seg_done, r_seg_total)}/{r_seg_total} 段）"
+                    parallel_hint = f" · 并行 {running_count} 节" if running_count > 1 else ""
+                    book_label = f"正在蒸馏「{active_name}」{seg_hint}…（已完成 {distilled_count}/{distillable_total} 节{parallel_hint}）"
             elif queued_count > 0 or book_synth == "queued":
                 book_status = "queued"
-                book_label = f"后台蒸馏排队中（已完成 {distilled_count}/{distillable_total} 节 · 队列 {queued_count} 节）"
+                deferred_reason, next_retry_at = _inspect_deferred(pending_book_jobs)
+                if deferred_reason is not None:
+                    book_label, deferred_detail_prefix = _format_deferred_copy(
+                        deferred_reason,
+                        next_retry_at,
+                        done_n=distilled_count,
+                        total_n=distillable_total,
+                    )
+                else:
+                    book_label = f"后台蒸馏排队中（已完成 {distilled_count}/{distillable_total} 节 · 队列 {queued_count} 节）"
             elif distilled_count > 0:
                 book_status = "partial"
                 book_label = f"已蒸馏 {distilled_count}/{distillable_total} 节"
@@ -2530,6 +2748,8 @@ async def get_material_distillation_progress(
                 book_label = f"尚未蒸馏本篇（共 {distillable_total} 节）"
 
             detail_parts: list[str] = []
+            if deferred_detail_prefix:
+                detail_parts.append(deferred_detail_prefix)
             if book_synth == "ready":
                 mm_count = len(((book_row.payload_json or {}).get("mental_models") or [])) if book_row is not None else 0
                 detail_parts.append(f"本篇总纲已汇总（{mm_count} 个心智模型）" if mm_count else "本篇总纲已汇总")
@@ -2547,7 +2767,7 @@ async def get_material_distillation_progress(
             book_detail = " · ".join(detail_parts) if detail_parts else "点开任意分节会自动优先蒸馏该节，其余分节后台静默补全"
 
             unqueued_remaining = distillable_total - distilled_count - running_count - queued_count
-            can_trigger_book = unqueued_remaining > 0
+            can_trigger_book = unqueued_remaining > 0 or deferred_reason in ("backoff", "no_provider")
             is_upgrading_book = bool(
                 any(
                     (
@@ -2585,6 +2805,8 @@ async def get_material_distillation_progress(
             "can_trigger": can_trigger_book,
             "queue_position": queue_position,
             "is_upgrading": is_upgrading_book,
+            "deferred_reason": deferred_reason,
+            "next_retry_at": to_utc_iso(next_retry_at) if next_retry_at is not None else None,
         },
         "chapters": chapters_progress,
         "chapters_by_id": chapters_by_id,
@@ -2602,6 +2824,9 @@ async def run_chapter_distillation(
     force: bool = False,
     force_worthy: bool = False,
     preserve_human_confirmed: bool = False,
+    bypass_backoff: bool = False,
+    segment_concurrency: int | None = None,
+    job_id: str | None = None,
 ) -> dict[str, Any]:
     """Run one zero-lock silent chapter distillation pass and trigger book aggregation when >= 3 chapters."""
     current = now or utc_now_db()
@@ -2610,7 +2835,7 @@ async def run_chapter_distillation(
 
     async with sessions() as db:
         cfg_fp, cfg_updated = await get_active_ai_config_state(db, user_id)
-        if not force and await is_silent_agent_in_backoff(
+        if not force and not bypass_backoff and await is_silent_agent_in_backoff(
             db,
             user_id,
             agent=CHAPTER_DISTILL_AGENT,
@@ -2719,7 +2944,13 @@ async def run_chapter_distillation(
     reasoning_budget = max(4800, int(settings.SILENT_DISTILLATION_REASONING_MAX_TOKENS))
     est_tokens = max(1400, estimate_tokens(prose_text) + 1800)
     model_calls = 1
+    effective_seg_conc = max(1, int(segment_concurrency)) if segment_concurrency is not None else 1
     try:
+        async def _on_ch_seg(done_n: int, total_n: int) -> None:
+            await _update_running_job_segment_progress(
+                sessions, job_id, segments_done=done_n, segments_total=total_n,
+            )
+
         payload, verified_status, model_calls, est_tokens = await _distill_text_segments(
             provider,
             full_text=prose_text,
@@ -2731,6 +2962,8 @@ async def run_chapter_distillation(
             reasoning_budget=reasoning_budget,
             base_max_tokens=3200,
             grounding_text=text,
+            segment_concurrency=effective_seg_conc,
+            on_segment_progress=_on_ch_seg if job_id else None,
         )
     except Exception as exc:
         err_code, err_detail = classify_silent_ai_failure(exc)
@@ -2951,6 +3184,7 @@ async def run_book_distillation(
     provider_override=None,
     force: bool = False,
     preserve_human_confirmed: bool = False,
+    bypass_backoff: bool = False,
 ) -> dict[str, Any]:
     """Synthesize cross-chapter book skeleton once >= BOOK_MIN_CHAPTERS are distilled."""
     current = now or utc_now_db()
@@ -2959,7 +3193,7 @@ async def run_book_distillation(
 
     async with sessions() as db:
         cfg_fp, cfg_updated = await get_active_ai_config_state(db, user_id)
-        if not force and await is_silent_agent_in_backoff(
+        if not force and not bypass_backoff and await is_silent_agent_in_backoff(
             db,
             user_id,
             agent=CHAPTER_DISTILL_AGENT,
@@ -3199,6 +3433,9 @@ async def run_document_distillation(
     force: bool = False,
     force_worthy: bool = False,
     preserve_human_confirmed: bool = False,
+    bypass_backoff: bool = False,
+    segment_concurrency: int | None = None,
+    job_id: str | None = None,
 ) -> dict[str, Any]:
     """Zero-lock silent distillation for single-file / zero-chapter materials."""
     current = now or utc_now_db()
@@ -3207,7 +3444,7 @@ async def run_document_distillation(
 
     async with sessions() as db:
         cfg_fp, cfg_updated = await get_active_ai_config_state(db, user_id)
-        if not force and await is_silent_agent_in_backoff(
+        if not force and not bypass_backoff and await is_silent_agent_in_backoff(
             db, user_id, agent=CHAPTER_DISTILL_AGENT, now=current,
             config_fingerprint=cfg_fp, config_updated_at=cfg_updated,
         ):
@@ -3293,7 +3530,13 @@ async def run_document_distillation(
         local_timeout=settings.SILENT_LOCAL_DISTILLATION_TIMEOUT_SECONDS,
     )
     reasoning_budget = max(4800, int(settings.SILENT_DISTILLATION_REASONING_MAX_TOKENS))
+    effective_doc_seg_conc = max(1, int(segment_concurrency)) if segment_concurrency is not None else 1
     try:
+        async def _on_doc_seg(done_n: int, total_n: int) -> None:
+            await _update_running_job_segment_progress(
+                sessions, job_id, segments_done=done_n, segments_total=total_n,
+            )
+
         payload, verified_status, _, _ = await _distill_text_segments(
             provider,
             full_text=prose_text,
@@ -3305,6 +3548,8 @@ async def run_document_distillation(
             reasoning_budget=reasoning_budget,
             base_max_tokens=3200,
             grounding_text=text,
+            segment_concurrency=effective_doc_seg_conc,
+            on_segment_progress=_on_doc_seg if job_id else None,
         )
     except Exception as exc:
         err_code, _ = classify_silent_ai_failure(exc)
@@ -3587,6 +3832,26 @@ async def has_due_distillation_jobs(
     return row_id is not None
 
 
+async def next_pending_distillation_delay_seconds(
+    db: AsyncSession,
+    *,
+    now: datetime | None = None,
+) -> float | None:
+    """Return seconds until the earliest pending distillation job becomes due (0.0 if due now, None if empty)."""
+    current = to_db_utc(now) if now is not None else utc_now_db()
+    earliest = await db.scalar(
+        select(func.min(AgentJob.scheduled_for))
+        .where(
+            AgentJob.agent.in_(DISTILLATION_QUEUE_AGENTS),
+            AgentJob.task.in_(DISTILLATION_QUEUE_TASKS),
+            AgentJob.status == "pending",
+        )
+    )
+    if earliest is None:
+        return None
+    return max(0.0, (to_db_utc(earliest) - current).total_seconds())
+
+
 async def run_due_chapter_distillations(
     sessions,
     *,
@@ -3599,6 +3864,10 @@ async def run_due_chapter_distillations(
       faster batch & full-book distillation.
     - Local Ollama / loopback providers automatically drop to 1 (serial) to prevent VRAM OOM
       and timeout cascades.
+    - Renews job leases via a lightweight heartbeat while long/multi-segment chapters are in
+      flight so ``recover_stale_distillation_jobs`` never steals active work.
+    - Re-queries due jobs per wave so newly-due staggered chapters start immediately without
+      sleeping a full worker poll interval.
     - Respects user cancellations race-safely: if a job was cancelled mid-flight, late LLM
       output is discarded and never overwrites ``status='cancelled'``.
     """
@@ -3607,93 +3876,121 @@ async def run_due_chapter_distillations(
     now = utc_now_db()
     async with sessions.begin() as db:
         await recover_stale_distillation_jobs(db, now=now)
-    async with sessions() as db:
-        due_jobs = list((await db.scalars(
-            select(AgentJob)
-            .where(
-                AgentJob.agent == CHAPTER_DISTILL_AGENT,
-                AgentJob.task.in_(("distill_chapter", "distill_book", "distill_document", "distill_folder")),
-                AgentJob.status == "pending",
-                AgentJob.scheduled_for <= now,
-            )
-            .order_by(AgentJob.scheduled_for.asc(), AgentJob.created_at.asc())
-            .limit(scan_limit)
-        )).all())
-        if not due_jobs:
-            return 0
-        distinct_uids = sorted({int(j.user_id) for j in due_jobs})
-        user_conc_map: dict[int, int] = {}
-        for uid in distinct_uids:
-            if max_concurrency is not None:
-                user_conc_map[uid] = max(1, int(max_concurrency))
-            else:
-                conc = await get_effective_distillation_concurrency(db, uid)
-                if conc > 1:
-                    cfg_fp, cfg_updated = await get_active_ai_config_state(db, uid)
-                    if await is_silent_agent_in_backoff(
-                        db,
-                        uid,
-                        agent=CHAPTER_DISTILL_AGENT,
-                        now=now,
-                        config_fingerprint=cfg_fp,
-                        config_updated_at=cfg_updated,
-                    ):
-                        conc = 1
-                user_conc_map[uid] = conc
 
-    global_cap = max(
-        1,
-        int(max_concurrency)
-        if max_concurrency is not None
-        else max(int(getattr(settings, "SILENT_DISTILLATION_MAX_CONCURRENCY", 3)) * 2, 2),
-    )
+    user_conc_map: dict[int, int] = {}
 
     effective_processed = 0
     deferred_users: set[int] = set()
     attempted_job_ids: set[str] = set()
 
-    async def _execute_claimed(job_id: str, uid: int, task: str, payload: dict[str, Any]) -> tuple[int, str, str, bool]:
+    async def _lease_heartbeat(job_id: str, lease_secs: int) -> None:
+        interval = max(30.0, min(120.0, float(lease_secs) / 3.0))
+        while True:
+            await asyncio.sleep(interval)
+            try:
+                still_running = await renew_distillation_job_lease(
+                    sessions,
+                    job_id,
+                    lease_seconds=lease_secs,
+                )
+                if not still_running:
+                    return
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                logger.debug("Distillation lease heartbeat skipped job_id=%s", job_id, exc_info=True)
+
+    def _filter_optional_kwargs(fn: Any, base_kw: dict[str, Any], optional_kw: dict[str, Any]) -> dict[str, Any]:
+        merged = dict(base_kw)
+        try:
+            params = inspect.signature(fn).parameters
+        except (TypeError, ValueError):
+            return merged
+        accepts_var_kw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
+        for k, v in optional_kw.items():
+            if accepts_var_kw or k in params:
+                merged[k] = v
+        return merged
+
+    async def _execute_claimed(
+        job_id: str,
+        uid: int,
+        task: str,
+        payload: dict[str, Any],
+        lease_secs: int,
+        seg_conc: int,
+    ) -> tuple[int, str, str, bool]:
         force_kw: dict[str, Any] = {}
         if payload.get("force"):
             force_kw["force"] = True
         if payload.get("preserve_human_confirmed"):
             force_kw["preserve_human_confirmed"] = True
-        if task == "distill_book":
-            outcome = await run_book_distillation(
-                sessions,
-                uid,
-                int(payload.get("material_id") or 0),
-                now=now,
-                **force_kw,
+        if payload.get("bypass_backoff"):
+            force_kw["bypass_backoff"] = True
+
+        exec_now = utc_now_db()
+        hb_task = asyncio.create_task(_lease_heartbeat(job_id, lease_secs))
+        try:
+            if task == "distill_book":
+                outcome = await run_book_distillation(
+                    sessions,
+                    uid,
+                    int(payload.get("material_id") or 0),
+                    now=exec_now,
+                    **force_kw,
+                )
+            elif task == "distill_document":
+                doc_kw = _filter_optional_kwargs(
+                    run_document_distillation,
+                    {**force_kw, **({"force_worthy": True} if payload.get("force_worthy") else {})},
+                    {"segment_concurrency": seg_conc, "job_id": job_id},
+                )
+                outcome = await run_document_distillation(
+                    sessions,
+                    uid,
+                    int(payload.get("material_id") or 0),
+                    now=exec_now,
+                    **doc_kw,
+                )
+            elif task == "distill_folder":
+                from app.services.folder_distillation_service import run_folder_distillation
+                folder_kw = {k: v for k, v in force_kw.items() if k != "bypass_backoff"}
+                outcome = await run_folder_distillation(
+                    sessions,
+                    uid,
+                    str(payload.get("folder_path") or ""),
+                    now=exec_now,
+                    **folder_kw,
+                )
+            else:
+                ch_kw = _filter_optional_kwargs(
+                    run_chapter_distillation,
+                    {**force_kw, **({"force_worthy": True} if payload.get("force_worthy") else {})},
+                    {"segment_concurrency": seg_conc, "job_id": job_id},
+                )
+                outcome = await run_chapter_distillation(
+                    sessions,
+                    uid,
+                    int(payload.get("material_id") or 0),
+                    int(payload.get("chapter_id") or 0),
+                    now=exec_now,
+                    **ch_kw,
+                )
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            err_code, _ = classify_silent_ai_failure(exc)
+            logger.warning(
+                "Silent distillation worker caught unexpected error job_id=%s task=%s err=%s",
+                job_id,
+                task,
+                err_code,
             )
-        elif task == "distill_document":
-            doc_kw = {**force_kw, **({"force_worthy": True} if payload.get("force_worthy") else {})}
-            outcome = await run_document_distillation(
-                sessions,
-                uid,
-                int(payload.get("material_id") or 0),
-                now=now,
-                **doc_kw,
-            )
-        elif task == "distill_folder":
-            from app.services.folder_distillation_service import run_folder_distillation
-            outcome = await run_folder_distillation(
-                sessions,
-                uid,
-                str(payload.get("folder_path") or ""),
-                now=now,
-                **force_kw,
-            )
-        else:
-            ch_kw = {**force_kw, **({"force_worthy": True} if payload.get("force_worthy") else {})}
-            outcome = await run_chapter_distillation(
-                sessions,
-                uid,
-                int(payload.get("material_id") or 0),
-                int(payload.get("chapter_id") or 0),
-                now=now,
-                **ch_kw,
-            )
+            outcome = {"status": "failed", "error": err_code}
+        finally:
+            hb_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await hb_task
 
         status = str(outcome.get("status") or "")
         reason = str(outcome.get("reason") or "")
@@ -3738,11 +4035,54 @@ async def run_due_chapter_distillations(
             return (uid, "cancelled", "user_cancelled", False)
         return (uid, status, reason, should_defer)
 
-    # Wave scheduler: runs parallel jobs per user up to user_conc_map[uid], keeping
-    # book/folder synthesis serialized and stopping cleanly when target_limit is reached.
+    # Wave scheduler: re-queries due jobs & user concurrency settings each wave so
+    # staggered jobs and live user slider adjustments (1..10) take effect immediately.
     while effective_processed < target_limit:
         rem = target_limit - effective_processed
-        wave_cap = min(rem, global_cap)
+        wave_now = utc_now_db()
+        async with sessions() as db:
+            due_jobs = list((await db.scalars(
+                select(AgentJob)
+                .where(
+                    AgentJob.agent == CHAPTER_DISTILL_AGENT,
+                    AgentJob.task.in_(("distill_chapter", "distill_book", "distill_document", "distill_folder")),
+                    AgentJob.status == "pending",
+                    AgentJob.scheduled_for <= wave_now,
+                )
+                .order_by(AgentJob.scheduled_for.asc(), AgentJob.created_at.asc())
+                .limit(scan_limit)
+            )).all())
+            if not due_jobs:
+                break
+            for uid in sorted({int(j.user_id) for j in due_jobs}):
+                if max_concurrency is not None:
+                    user_conc_map[uid] = max(1, int(max_concurrency))
+                else:
+                    conc = await get_effective_distillation_concurrency(db, uid)
+                    if conc > 1:
+                        cfg_fp, cfg_updated = await get_active_ai_config_state(db, uid)
+                        if await is_silent_agent_in_backoff(
+                            db,
+                            uid,
+                            agent=CHAPTER_DISTILL_AGENT,
+                            now=wave_now,
+                            config_fingerprint=cfg_fp,
+                            config_updated_at=cfg_updated,
+                        ):
+                            conc = 1
+                    user_conc_map[uid] = conc
+
+        wave_global_cap = (
+            max(1, int(max_concurrency))
+            if max_concurrency is not None
+            else max(
+                max(user_conc_map.values(), default=5),
+                int(getattr(settings, "SILENT_DISTILLATION_MAX_CONCURRENCY", 5)) * 2,
+                10,
+            )
+        )
+        wave_cap = min(rem, wave_global_cap)
+
         candidates: list[AgentJob] = []
         per_user_in_wave: dict[int, int] = {}
         users_with_synth: set[int] = set()
@@ -3772,10 +4112,11 @@ async def run_due_chapter_distillations(
             break
 
         # Claim entire wave in one short transaction before releasing DB connections for LLM I/O
-        claimed: list[tuple[str, int, str, dict[str, Any]]] = []
+        claimed: list[tuple[str, int, str, dict[str, Any], int, int]] = []
+        lease_secs = distillation_lease_seconds()
         async with sessions.begin() as db:
             claim_now = utc_now_db()
-            lease_ttl = timedelta(seconds=distillation_lease_seconds())
+            lease_ttl = timedelta(seconds=lease_secs)
             for job in candidates:
                 locked = await db.get(AgentJob, job.id, with_for_update=True)
                 if locked is None or locked.status != "pending":
@@ -3784,7 +4125,10 @@ async def run_due_chapter_distillations(
                 locked.started_at = claim_now
                 locked.lease_expires_at = claim_now + lease_ttl
                 locked.attempt_count = int(locked.attempt_count or 0) + 1
-                claimed.append((str(locked.id), int(locked.user_id), str(locked.task), dict(locked.payload or {})))
+                uid_int = int(locked.user_id)
+                user_slots_used = max(1, per_user_in_wave.get(uid_int, 1))
+                seg_conc = max(1, user_conc_map.get(uid_int, 1) // user_slots_used)
+                claimed.append((str(locked.id), uid_int, str(locked.task), dict(locked.payload or {}), lease_secs, seg_conc))
 
         if not claimed:
             continue
@@ -4306,7 +4650,45 @@ async def _collect_legacy_upgrade_plan(
             return False
         return jmid == target_mid
 
-    scoped_active_jobs = [job for job in active_jobs if _job_matches_scope(job)]
+    def _job_identity_key(job: AgentJob) -> tuple[str, int, int, str] | None:
+        payload = job.payload if isinstance(job.payload, dict) else {}
+        if job.task == "distill_folder":
+            raw_fp = str(payload.get("folder_path") or "").strip()
+            fp = normalize_folder_path(raw_fp) if raw_fp else ""
+            return ("folder", 0, 0, fp) if fp else None
+        try:
+            jmid = int(payload.get("material_id") or 0)
+        except (TypeError, ValueError):
+            jmid = 0
+        if jmid <= 0:
+            return None
+        if job.task == "distill_chapter":
+            try:
+                jcid = int(payload.get("chapter_id") or 0)
+            except (TypeError, ValueError):
+                jcid = 0
+            return ("chapter", jmid, jcid, "") if jcid > 0 else None
+        if job.task == "distill_document":
+            return ("document", jmid, 0, "")
+        if job.task == "distill_book":
+            return ("book", jmid, 0, "")
+        if job.agent == "exam_distill" or job.task == "distill_exam":
+            return ("exam", jmid, 0, "")
+        return None
+
+    def _is_active_upgrade_job(job: AgentJob) -> bool:
+        p = job.payload if isinstance(job.payload, dict) else {}
+        if p.get("upgrade_from_legacy") is True:
+            return True
+        if p.get("force") is True and p.get("preserve_human_confirmed") is True:
+            return True
+        jkey = _job_identity_key(job)
+        return jkey is not None and jkey in seen_eligible_keys
+
+    scoped_active_jobs = [
+        job for job in active_jobs
+        if _job_matches_scope(job) and _is_active_upgrade_job(job)
+    ]
     running_jobs = [job for job in scoped_active_jobs if job.status == "running"]
     queued_jobs_list = [job for job in scoped_active_jobs if job.status == "pending"]
     queued_or_running_count = len(scoped_active_jobs)
@@ -4347,13 +4729,17 @@ async def _collect_legacy_upgrade_plan(
     recently_completed_count = 0
 
     def _is_upgrade_job(job: AgentJob) -> bool:
-        if job.status in ("pending", "running"):
-            return True
         p = job.payload if isinstance(job.payload, dict) else {}
-        if p.get("force") is True:
+        if p.get("upgrade_from_legacy") is True:
+            return True
+        if p.get("force") is True and p.get("preserve_human_confirmed") is True:
             return True
         r = job.result if isinstance(job.result, dict) else {}
-        return bool(r.get("upgraded_from_version"))
+        if r.get("upgraded_from_version"):
+            return True
+        if job.status in ("pending", "running"):
+            return _is_active_upgrade_job(job)
+        return False
 
     if scoped_active_jobs:
         created_times = [j.created_at for j in scoped_active_jobs if j.created_at is not None]
@@ -4374,8 +4760,8 @@ async def _collect_legacy_upgrade_plan(
         upgrade_completed_jobs = w_done
         upgrade_failed_jobs = w_fail
         upgrade_total_jobs = max(queued_or_running_count, w_done + w_fail + w_run + w_pend)
-        raw_pct = round(((w_done + w_run * 0.45) / max(1, upgrade_total_jobs)) * 100)
-        upgrade_percent = min(99, max(4 if w_run > 0 else 2, raw_pct))
+        raw_pct = round((w_done / max(1, upgrade_total_jobs)) * 100)
+        upgrade_percent = min(99, max(2, raw_pct))
     elif not eligible_entries:
         recent_cutoff = utc_now_db() - timedelta(minutes=5)
         recent_rows = list((await db.scalars(
@@ -4538,7 +4924,9 @@ async def queue_legacy_distillation_upgrades(
     queued_folders: set[str] = set()
     queued_estimated_tokens = 0
 
-    for item in ordered_entries:
+    total_ordered = len(ordered_entries)
+    for idx, item in enumerate(ordered_entries):
+        item_ts = current - timedelta(milliseconds=max(0, total_ordered - idx))
         scope = item["scope"]
         mid = int(item["material_id"])
         row: MaterialDistillation = item["row"]
@@ -4561,7 +4949,8 @@ async def queue_legacy_distillation_upgrades(
                 force_worthy=True,
                 force=True,
                 preserve_human_confirmed=True,
-                now=current,
+                upgrade_from_legacy=True,
+                now=item_ts,
             )
             if added:
                 queued_material_ids.add(mid)
@@ -4580,7 +4969,8 @@ async def queue_legacy_distillation_upgrades(
                 force_worthy=True,
                 force=True,
                 preserve_human_confirmed=True,
-                now=current,
+                upgrade_from_legacy=True,
+                now=item_ts,
             )
             if added:
                 queued_material_ids.add(mid)
@@ -4596,7 +4986,7 @@ async def queue_legacy_distillation_upgrades(
                 force_retry=True,
                 force=True,
                 preserve_human_confirmed=True,
-                now=current,
+                now=item_ts,
             )
             if added:
                 queued_material_ids.add(mid)
@@ -4610,7 +5000,8 @@ async def queue_legacy_distillation_upgrades(
                 force_retry=True,
                 force=True,
                 preserve_human_confirmed=True,
-                now=current,
+                upgrade_from_legacy=True,
+                now=item_ts,
             )
             if added:
                 queued_material_ids.add(mid)
@@ -4626,7 +5017,7 @@ async def queue_legacy_distillation_upgrades(
                     preserve_human_confirmed=True,
                     only_folder_synthesis=True,
                     delay_seconds=0,
-                    now=current,
+                    now=item_ts,
                 )
                 added = cnt > 0
                 if added:

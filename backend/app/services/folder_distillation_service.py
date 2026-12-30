@@ -380,8 +380,8 @@ async def queue_folder_distillation(
                 db,
                 int(user_id),
                 int(m.id),
-                initial_delay_seconds=0 if idx == 0 else idx * 12,
-                stagger_seconds=12,
+                initial_delay_seconds=0,
+                stagger_seconds=0,
                 force_retry=force_retry,
                 now=current,
             )

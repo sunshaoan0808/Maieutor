@@ -385,10 +385,12 @@ function DistillationConcurrencyGroup() {
               { value: 'auto', label: trf('自动（云端 {0} / 本地 {1}）', [d.default_cloud, d.default_local]) },
               { value: '1', label: tr('1（串行最稳）') },
               { value: '2', label: tr('2 并发') },
-              { value: '3', label: tr('3 并发（推荐）') },
+              { value: '3', label: tr('3 并发') },
               { value: '4', label: tr('4 并发') },
+              { value: '5', label: tr('5 并发（推荐）') },
               { value: '6', label: tr('6 并发') },
               { value: '8', label: tr('8 并发') },
+              { value: '10', label: tr('10 并发（极速）') },
             ]}
           />
         </Row>

@@ -519,6 +519,19 @@ async def lifespan(app: FastAPI):
             )
             app.state.chapter_prep_worker = chapter_prep_worker
             chapter_prep_worker.start()
+        # On single-process SQLite / desktop startup, any distillation job left in
+        # status='running' belongs to a terminated prior process. Re-queue immediately
+        # before starting workers so reopening the desktop app resumes right away instead
+        # of waiting up to 9 minutes for the dead lease to expire.
+        if _is_sqlite() and settings.ENVIRONMENT.lower() not in {"test", "testing"}:
+            try:
+                from app.services.agent_job_recovery_service import recover_stale_distillation_jobs
+                async with async_session_maker.begin() as _boot_db:
+                    boot_recovered = await recover_stale_distillation_jobs(_boot_db, recover_all_running=True)
+                if boot_recovered:
+                    logger.info("Recovered %d orphaned desktop distillation job(s) on startup", boot_recovered)
+            except Exception as _boot_exc:
+                logger.warning("Startup distillation orphan recovery skipped: %s", safe_exception_summary(_boot_exc))
         agent_job_recovery_worker = create_agent_job_recovery_worker(async_session_maker)
         app.state.agent_job_recovery_worker = agent_job_recovery_worker
         agent_job_recovery_worker.start()

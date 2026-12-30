@@ -440,8 +440,8 @@ class MaterialService:
                     self.db,
                     int(user_id),
                     material_id,
-                    initial_delay_seconds=30,
-                    stagger_seconds=15,
+                    initial_delay_seconds=2,
+                    stagger_seconds=0,
                 )
                 await self.db.commit()
                 if queued_bg > 0:

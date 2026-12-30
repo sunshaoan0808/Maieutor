@@ -1337,6 +1337,290 @@
   }
 }
 
+/* ============================================================================
+   Draggable Concurrency Slider Tray (macOS Sequoia Liquid-Glass HIG)
+   ============================================================================ */
+.concToggleBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.28rem;
+  height: 1.5625rem;
+  padding: 0 0.56rem;
+  border-radius: var(--mx-r-full);
+  border: 0.5px solid color-mix(in srgb, var(--mx-live) 28%, var(--mx-border));
+  background: color-mix(in srgb, var(--mx-live) 7%, var(--mx-surface));
+  color: var(--mx-live);
+  font-size: 11.5px;
+  font-weight: 550;
+  cursor: pointer;
+  white-space: nowrap;
+  box-shadow: inset 0 1px 0 0 rgba(255, 255, 255, 0.35);
+  transition: background-color 160ms ease, border-color 160ms ease, transform 120ms ease;
+}
+
+.concToggleBtn:hover {
+  background: color-mix(in srgb, var(--mx-live) 13%, var(--mx-surface));
+  border-color: color-mix(in srgb, var(--mx-live) 42%, var(--mx-border));
+}
+
+.concToggleBtn[data-open='true'] {
+  background: color-mix(in srgb, var(--mx-live) 14%, var(--mx-surface));
+  border-color: color-mix(in srgb, var(--mx-live) 45%, var(--mx-border));
+}
+
+.concToggleBtn:active {
+  transform: scale(0.96);
+}
+
+.concurrencyTray {
+  display: flex;
+  flex-direction: column;
+  gap: 0.44rem;
+  margin-top: 0.14rem;
+  padding: 0.6rem 0.78rem 0.56rem;
+  border-radius: 12px;
+  border: 0.5px solid color-mix(in srgb, var(--mx-live) 22%, var(--mx-border));
+  background: color-mix(in srgb, var(--mx-surface) 78%, transparent);
+  backdrop-filter: blur(20px) saturate(150%);
+  -webkit-backdrop-filter: blur(20px) saturate(150%);
+  box-shadow:
+    inset 0 1px 0 0 rgba(255, 255, 255, 0.42),
+    0 8px 22px -12px rgba(0, 0, 0, 0.16);
+  animation: mx-conc-tray-in 240ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.concurrencyTrayCompact {
+  margin-top: 0.2rem;
+  padding: 0.5rem 0.64rem 0.46rem;
+  border-radius: 10px;
+}
+
+.concurrencyTray[data-saving='true'] {
+  opacity: 0.88;
+}
+
+.concurrencyHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+}
+
+.concurrencyTitleRow {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.36rem;
+  min-width: 0;
+}
+
+.concurrencyIcon {
+  color: var(--mx-live);
+  flex-shrink: 0;
+}
+
+.concurrencyTitle {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--mx-text);
+  letter-spacing: 0.01em;
+}
+
+.concurrencyValuePill {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.06rem 0.44rem;
+  border-radius: var(--mx-r-full);
+  background: color-mix(in srgb, var(--mx-live) 14%, var(--mx-surface));
+  border: 0.5px solid color-mix(in srgb, var(--mx-live) 34%, transparent);
+  color: var(--mx-live);
+  font-size: 11.5px;
+  font-weight: 650;
+  line-height: 1.35;
+}
+
+.concurrencyModeTag {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--mx-text-3);
+}
+
+.concurrencyModeTag[data-tone='fast'] {
+  color: var(--mx-evidence, #b45309);
+}
+
+.concurrencyActions {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.28rem;
+}
+
+.concurrencyResetBtn {
+  padding: 0.1rem 0.46rem;
+  border-radius: var(--mx-r-full);
+  border: 0.5px solid var(--mx-border);
+  background: color-mix(in srgb, var(--mx-surface) 84%, transparent);
+  color: var(--mx-text-2);
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease, transform 120ms ease;
+}
+
+.concurrencyResetBtn:hover:not(:disabled) {
+  background: var(--mx-surface);
+  color: var(--mx-text);
+}
+
+.concurrencyResetBtn:active:not(:disabled) {
+  transform: scale(0.96);
+}
+
+.concurrencyCloseBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 1.35rem;
+  height: 1.35rem;
+  border-radius: 6px;
+  border: 0.5px solid transparent;
+  background: transparent;
+  color: var(--mx-text-3);
+  cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease;
+}
+
+.concurrencyCloseBtn:hover {
+  background: color-mix(in srgb, var(--mx-text) 6%, transparent);
+  color: var(--mx-text);
+}
+
+.concurrencySliderRow {
+  display: flex;
+  flex-direction: column;
+  gap: 0.24rem;
+}
+
+.concurrencyRange {
+  --conc-pct: 44.44%;
+  -webkit-appearance: none;
+  appearance: none;
+  width: 100%;
+  height: 6px;
+  margin: 0.3rem 0 0.18rem;
+  border-radius: 999px;
+  background: linear-gradient(
+    to right,
+    var(--mx-live) 0%,
+    var(--mx-live) var(--conc-pct),
+    color-mix(in srgb, var(--mx-text) 12%, transparent) var(--conc-pct),
+    color-mix(in srgb, var(--mx-text) 12%, transparent) 100%
+  );
+  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.08);
+  outline: none;
+  cursor: grab;
+  transition: opacity 150ms ease;
+}
+
+.concurrencyRange:active {
+  cursor: grabbing;
+}
+
+.concurrencyRange::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 18px;
+  height: 18px;
+  border-radius: 999px;
+  background: #ffffff;
+  border: 0.5px solid rgba(0, 0, 0, 0.18);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.9),
+    0 1px 3px rgba(0, 0, 0, 0.22),
+    0 4px 10px -2px rgba(0, 0, 0, 0.14);
+  cursor: grab;
+  transition: transform 150ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 150ms ease;
+}
+
+.concurrencyRange::-webkit-slider-thumb:hover {
+  transform: scale(1.08);
+}
+
+.concurrencyRange:active::-webkit-slider-thumb {
+  cursor: grabbing;
+  transform: scale(0.96);
+  box-shadow:
+    0 0 0 4px color-mix(in srgb, var(--mx-live) 22%, transparent),
+    0 1px 3px rgba(0, 0, 0, 0.26);
+}
+
+.concurrencyRange:focus-visible::-webkit-slider-thumb {
+  box-shadow:
+    0 0 0 4px color-mix(in srgb, var(--mx-live) 24%, transparent),
+    0 1px 3px rgba(0, 0, 0, 0.24);
+}
+
+.concurrencyRange::-moz-range-thumb {
+  width: 18px;
+  height: 18px;
+  border-radius: 999px;
+  background: #ffffff;
+  border: 0.5px solid rgba(0, 0, 0, 0.18);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.9),
+    0 1px 3px rgba(0, 0, 0, 0.22),
+    0 4px 10px -2px rgba(0, 0, 0, 0.14);
+  cursor: grab;
+  transition: transform 150ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 150ms ease;
+}
+
+.concurrencyScale {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 10.5px;
+  color: var(--mx-text-3);
+}
+
+.concurrencyStopBtn {
+  padding: 0.04rem 0.24rem;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--mx-text-3);
+  font-size: 10.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: color 140ms ease, background-color 140ms ease;
+}
+
+.concurrencyStopBtn:hover:not(:disabled) {
+  color: var(--mx-text);
+  background: color-mix(in srgb, var(--mx-text) 5%, transparent);
+}
+
+.concurrencyStopBtn[data-active='true'] {
+  color: var(--mx-live);
+  font-weight: 650;
+}
+
+.concurrencyHint {
+  font-size: 11px;
+  color: var(--mx-text-3);
+  line-height: 1.45;
+}
+
+@keyframes mx-conc-tray-in {
+  from {
+    opacity: 0;
+    transform: translate3d(0, -4px, 0) scale(0.99);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
 @media (max-width: 640px) {
   .upgradeBannerHost {
     padding: 0.45rem 0.75rem;
@@ -1366,6 +1650,7 @@
   .upgradePopover,
   .upgradeHeaderPopover,
   .upgradeDockDone,
+  .concurrencyTray,
   .spin,
   .upgradeBanner {
     animation: none;

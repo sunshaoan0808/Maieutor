@@ -888,11 +888,11 @@ class DistillationConcurrencyOut(BaseModel):
     default_cloud: int
     default_local: int
     min: int = 1
-    max: int = 8
+    max: int = 10
 
 
 class DistillationConcurrencyUpdate(BaseModel):
-    concurrency: Optional[int] = Field(default=None, ge=1, le=8)
+    concurrency: Optional[int] = Field(default=None, ge=1, le=10)
 
 
 # Registered before `/{provider_name}` so `/distillation` & `/tool-router` are never shadowed.

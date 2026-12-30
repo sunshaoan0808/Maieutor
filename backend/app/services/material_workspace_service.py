@@ -764,7 +764,7 @@ async def auto_prepare_material_workspace(
         if str(material.content_status or "") != "scanned":
             await queue_book_background_chapters(
                 db, int(user_id), int(material_id),
-                initial_delay_seconds=45, stagger_seconds=15,
+                initial_delay_seconds=3, stagger_seconds=0,
             )
     except Exception:
         distilled_context = ""

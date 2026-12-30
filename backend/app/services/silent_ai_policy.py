@@ -281,6 +281,10 @@ async def get_effective_silent_daily_limits(
     )
 
 
+DISTILLATION_CONCURRENCY_MIN = 1
+DISTILLATION_CONCURRENCY_MAX = 10
+
+
 def _user_distill_concurrency_key(user_id: int) -> str:
     return f"u:{int(user_id)}:distill_conc"
 
@@ -289,7 +293,7 @@ async def get_user_distillation_concurrency_setting(
     db: AsyncSession,
     user_id: int,
 ) -> int | None:
-    """Return explicit user override (1..8), or None for adaptive auto mode."""
+    """Return explicit user override (1..10), or None for adaptive auto mode."""
     row = await db.get(SystemSetting, _user_distill_concurrency_key(user_id))
     if row is None:
         return None
@@ -300,7 +304,7 @@ async def get_user_distillation_concurrency_setting(
         val = int(raw)
     except ValueError:
         return None
-    if 1 <= val <= 8:
+    if DISTILLATION_CONCURRENCY_MIN <= val <= DISTILLATION_CONCURRENCY_MAX:
         return val
     return None
 
@@ -318,7 +322,7 @@ async def set_user_distillation_concurrency_setting(
             await db.delete(existing)
             await db.flush()
         return None
-    clamped = max(1, min(8, int(concurrency)))
+    clamped = max(DISTILLATION_CONCURRENCY_MIN, min(DISTILLATION_CONCURRENCY_MAX, int(concurrency)))
     if existing is None:
         db.add(SystemSetting(key=key, value=str(clamped), updated_by_user_id=int(user_id)))
     else:
@@ -344,8 +348,14 @@ async def get_distillation_concurrency_state(
         .limit(1)
     )
     is_local = bool(row is not None and is_local_ai_endpoint(row.base_url, row.provider_name))
-    default_cloud = max(1, int(getattr(settings, "SILENT_DISTILLATION_MAX_CONCURRENCY", 3)))
-    default_local = max(1, int(getattr(settings, "SILENT_LOCAL_DISTILLATION_MAX_CONCURRENCY", 1)))
+    default_cloud = max(
+        DISTILLATION_CONCURRENCY_MIN,
+        min(DISTILLATION_CONCURRENCY_MAX, int(getattr(settings, "SILENT_DISTILLATION_MAX_CONCURRENCY", 5))),
+    )
+    default_local = max(
+        DISTILLATION_CONCURRENCY_MIN,
+        min(DISTILLATION_CONCURRENCY_MAX, int(getattr(settings, "SILENT_LOCAL_DISTILLATION_MAX_CONCURRENCY", 1))),
+    )
     custom = await get_user_distillation_concurrency_setting(db, user_id)
 
     if custom is not None:
@@ -353,8 +363,9 @@ async def get_distillation_concurrency_state(
     elif is_local:
         effective = default_local
     else:
-        db_url = str(getattr(settings, "DATABASE_URL", "") or "").lower()
-        effective = min(2, default_cloud) if db_url.startswith("sqlite") else default_cloud
+        # Both desktop (SQLite) and cloud (PostgreSQL) run zero-lock LLM calls,
+        # so desktop cloud users get the full default concurrency (5) without throttling.
+        effective = default_cloud
 
     return {
         "concurrency": custom,
@@ -362,8 +373,8 @@ async def get_distillation_concurrency_state(
         "is_local_provider": is_local,
         "default_cloud": default_cloud,
         "default_local": default_local,
-        "min": 1,
-        "max": 8,
+        "min": DISTILLATION_CONCURRENCY_MIN,
+        "max": DISTILLATION_CONCURRENCY_MAX,
     }
 
 
@@ -373,9 +384,9 @@ async def get_effective_distillation_concurrency(
 ) -> int:
     """Return safe concurrent distillation workers for this user.
 
-    Respects explicit per-user Settings override (1..8) for both cloud and high-spec
-    local/LAN inference setups. When set to Auto, cloud APIs default to
-    ``SILENT_DISTILLATION_MAX_CONCURRENCY`` (3) and local Ollama / loopback drops to
+    Respects explicit per-user Settings override (1..10) for both cloud and high-spec
+    local/LAN inference setups. When set to Auto, cloud APIs (both Desktop & Web) default
+    to ``SILENT_DISTILLATION_MAX_CONCURRENCY`` (5) and local Ollama / loopback drops to
     ``SILENT_LOCAL_DISTILLATION_MAX_CONCURRENCY`` (1).
     """
     state = await get_distillation_concurrency_state(db, user_id)
@@ -528,6 +539,13 @@ async def get_active_ai_config_state(
     return fp, updated
 
 
+_PAIRED_QUEUE_TASKS_WITH_RUN_AUDIT = frozenset({
+    "distill_chapter",
+    "distill_exam",
+    "distill",
+})
+
+
 async def is_silent_agent_in_backoff(
     db: AsyncSession,
     user_id: int,
@@ -536,26 +554,34 @@ async def is_silent_agent_in_backoff(
     now: datetime,
     window_hours: int = 12,
     max_consecutive_failures: int = 2,
+    cooldown_minutes: int = 15,
     config_fingerprint: str | None = None,
     config_updated_at: datetime | None = None,
 ) -> bool:
-    """Pause unattended retries after consecutive failures until cooldown or config change."""
+    """Pause unattended retries after consecutive failures until cooldown or config change.
+
+    Excludes paired queue-wrapper tasks (whose actual executions already log dedicated
+    ``*_run`` audit rows) so a single failure is never double-counted into instant backoff,
+    and automatically enters half-open probe mode once ``cooldown_minutes`` have elapsed
+    since the latest failure instead of deadlocking for the entire ``window_hours`` window.
+    """
     if max_consecutive_failures <= 0:
         return False
     moment = to_db_utc(now)
     since = moment - timedelta(hours=max(1, int(window_hours)))
     ts_col = func.coalesce(AgentJob.started_at, AgentJob.created_at)
+    stmt = select(AgentJob).where(
+        AgentJob.user_id == int(user_id),
+        AgentJob.agent == agent,
+        AgentJob.status.in_(("completed", "failed")),
+        ts_col >= since,
+    )
+    if agent in ("chapter_distill", "exam_distill", "learner_dna_distill"):
+        stmt = stmt.where(AgentJob.task.notin_(_PAIRED_QUEUE_TASKS_WITH_RUN_AUDIT))
     recent = list(
         (
             await db.scalars(
-                select(AgentJob)
-                .where(
-                    AgentJob.user_id == int(user_id),
-                    AgentJob.agent == agent,
-                    AgentJob.status.in_(("completed", "failed")),
-                    ts_col >= since,
-                )
-                .order_by(ts_col.desc(), AgentJob.id.desc())
+                stmt.order_by(ts_col.desc(), AgentJob.id.desc())
                 .limit(max_consecutive_failures)
             )
         ).all()
@@ -567,6 +593,9 @@ async def is_silent_agent_in_backoff(
 
     latest = recent[0]
     latest_ts = to_db_utc(latest.started_at or latest.created_at) if (latest.started_at or latest.created_at) else None
+    if latest_ts is not None and cooldown_minutes > 0:
+        if moment - latest_ts >= timedelta(minutes=int(cooldown_minutes)):
+            return False
     if config_updated_at is not None and latest_ts is not None:
         if to_db_utc(config_updated_at) > latest_ts:
             return False

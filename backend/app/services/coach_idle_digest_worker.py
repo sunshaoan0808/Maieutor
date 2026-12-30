@@ -510,6 +510,7 @@ class CoachIdleDigestWorker:
         self._draining = False
         self._followup_requested = False
         self._fast_next_poll = False
+        self._next_poll_delay_seconds: float | None = None
         self.started_at_monotonic: float | None = None
         self.first_check_started_at_monotonic: float | None = None
         self.first_check_latency_ms: float | None = None
@@ -562,8 +563,13 @@ class CoachIdleDigestWorker:
             self._wakeup.clear()
             return not self._stopping.is_set()
 
-        poll_timeout = min(self.interval, 5.0) if self._fast_next_poll else self.interval
+        poll_timeout = float(self.interval)
+        if self._fast_next_poll:
+            poll_timeout = min(poll_timeout, 2.0)
+        if self._next_poll_delay_seconds is not None:
+            poll_timeout = min(poll_timeout, max(1.0, float(self._next_poll_delay_seconds)))
         self._fast_next_poll = False
+        self._next_poll_delay_seconds = None
         stop_task = asyncio.create_task(self._stopping.wait())
         wake_task = asyncio.create_task(self._wakeup.wait())
         try:
@@ -629,7 +635,8 @@ class CoachIdleDigestWorker:
                 from app.services.chapter_lesson import run_due_chapter_lessons
                 await run_due_chapter_lessons(self.session_factory, limit=min(2, self.batch_size))
             if not self._stopping.is_set():
-                ch_batch_limit = max(6, int(getattr(settings, "SILENT_DISTILLATION_MAX_CONCURRENCY", 3)) * 2)
+                ch_batch_limit = max(20, int(getattr(settings, "SILENT_DISTILLATION_MAX_CONCURRENCY", 5)) * 4)
+                total_distill_processed = 0
                 for _distill_mod, _distill_fn, _distill_limit in (
                     ("app.services.learner_dna_distillation_service", "run_due_learner_dna_distillations", 1),
                     ("app.services.material_distillation_service", "run_due_chapter_distillations", ch_batch_limit),
@@ -642,6 +649,7 @@ class CoachIdleDigestWorker:
                         import importlib
                         mod = importlib.import_module(_distill_mod)
                         processed_n = await getattr(mod, _distill_fn)(self.session_factory, limit=_distill_limit)
+                        total_distill_processed += max(0, int(processed_n or 0))
                         if _distill_fn == "run_due_chapter_distillations" and int(processed_n or 0) > 0:
                             from app.services.material_distillation_service import has_due_distillation_jobs
                             async with self.session_factory() as _chk_db:
@@ -651,6 +659,26 @@ class CoachIdleDigestWorker:
                         raise
                     except Exception as _dexc:
                         logger.warning('Silent distillation runner %s skipped: %s', _distill_fn, type(_dexc).__name__)
+                if not self._stopping.is_set():
+                    try:
+                        from app.services.material_distillation_service import next_pending_distillation_delay_seconds
+                        async with self.session_factory() as _chk_db:
+                            next_delay = await next_pending_distillation_delay_seconds(_chk_db)
+                        # Only fast-poll if forward progress was made OR a staggered job is
+                        # genuinely scheduled in the near future; never busy-loop on overdue
+                        # deferred jobs when total_distill_processed == 0 (e.g. backoff/budget).
+                        if (
+                            next_delay is not None
+                            and next_delay < float(self.interval)
+                            and (total_distill_processed > 0 or next_delay > 0.0)
+                        ):
+                            self._next_poll_delay_seconds = max(2.0, min(float(self.interval), float(next_delay) + 0.5))
+                            if next_delay <= 5.0:
+                                self._fast_next_poll = True
+                    except asyncio.CancelledError:
+                        raise
+                    except Exception:
+                        logger.debug('Silent distillation next-delay probe skipped', exc_info=True)
         except asyncio.CancelledError:
             raise
         except Exception as exc:

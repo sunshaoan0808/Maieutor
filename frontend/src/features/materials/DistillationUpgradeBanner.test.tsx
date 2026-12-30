@@ -22,6 +22,14 @@ const apiMocks = vi.hoisted(() => ({
   triggerMaterialDistillation: vi.fn(),
   cancelMaterialDistillation: vi.fn(),
   disableMaterialDistillation: vi.fn(),
+  getDistillationSettings: vi.fn(),
+  updateDistillationSettings: vi.fn(),
+}))
+
+vi.mock('../../services/aiSettingsApi', async original => ({
+  ...(await original<object>()),
+  getDistillationSettings: (...args: unknown[]) => apiMocks.getDistillationSettings(...args),
+  updateDistillationSettings: (...args: unknown[]) => apiMocks.updateDistillationSettings(...args),
 }))
 
 vi.mock('../../services/materialApi', async original => ({
@@ -129,6 +137,26 @@ beforeEach(() => {
   apiMocks.triggerMaterialDistillation.mockReset()
   apiMocks.cancelMaterialDistillation.mockReset()
   apiMocks.disableMaterialDistillation.mockReset()
+  apiMocks.getDistillationSettings.mockReset()
+  apiMocks.updateDistillationSettings.mockReset()
+  apiMocks.getDistillationSettings.mockResolvedValue({
+    concurrency: null,
+    effective_concurrency: 5,
+    is_local_provider: false,
+    default_cloud: 5,
+    default_local: 1,
+    min: 1,
+    max: 10,
+  })
+  apiMocks.updateDistillationSettings.mockImplementation(async (val: number | null) => ({
+    concurrency: val,
+    effective_concurrency: val ?? 5,
+    is_local_provider: false,
+    default_cloud: 5,
+    default_local: 1,
+    min: 1,
+    max: 10,
+  }))
 
   host = document.createElement('div')
   document.body.appendChild(host)
@@ -501,5 +529,147 @@ describe('BookDistillationBar upgrade notice', () => {
       expect(host.textContent).not.toContain('升级此资料')
       expect(host.textContent).not.toContain('发现新版蒸馏引擎')
     }
+  })
+
+  it('keeps active progress percentage monotonic across running->queued transitions and resets on cancel', async () => {
+    const runningOv = makeMaterialOverview()
+    runningOv.upgrade_info!.has_legacy_upgrade = false
+    runningOv.upgrade_info!.is_upgrading = false
+    runningOv.progress!.is_active = true
+    runningOv.progress!.book.status = 'running'
+    runningOv.progress!.book.distilled_chapters = 2
+    runningOv.progress!.book.total_chapters = 7
+    runningOv.progress!.book.percent = 29
+    runningOv.progress!.book.is_upgrading = false
+    runningOv.progress!.book.label = '正在蒸馏「案例 A」…（已完成 2/7 节）'
+
+    renderWithQuery(
+      <div>
+        <DistillationTogglePill materialId={42} data={runningOv} expanded={false} onToggle={() => {}} />
+        <BookDistillationBar materialId={42} data={runningOv} />
+      </div>,
+    )
+    await flushUi()
+
+    expect(host.textContent).toContain('蒸馏中 29%')
+    expect(host.textContent).toContain('2/7 节 · 29%')
+    expect(host.textContent).not.toContain('升级蒸馏中')
+
+    // Even if a transient poll reports a lower active percent (26%), UI must never tick backwards
+    const queuedOv = makeMaterialOverview()
+    queuedOv.upgrade_info!.has_legacy_upgrade = false
+    queuedOv.upgrade_info!.is_upgrading = false
+    queuedOv.progress!.is_active = true
+    queuedOv.progress!.book.status = 'queued'
+    queuedOv.progress!.book.distilled_chapters = 2
+    queuedOv.progress!.book.total_chapters = 7
+    queuedOv.progress!.book.percent = 26
+    queuedOv.progress!.book.is_upgrading = false
+    queuedOv.progress!.book.label = '后台蒸馏排队中（已完成 2/7 节 · 队列 5 节）'
+
+    renderWithQuery(
+      <div>
+        <DistillationTogglePill materialId={42} data={queuedOv} expanded={false} onToggle={() => {}} />
+        <BookDistillationBar materialId={42} data={queuedOv} />
+      </div>,
+    )
+    await flushUi()
+
+    expect(host.textContent).toContain('排队中 29%')
+    expect(host.textContent).toContain('2/7 节 · 29%')
+    expect(host.textContent).not.toContain('26%')
+
+    // Terminating via cancel resets the high-water mark cleanly to 0%
+    const cancelledOv = makeMaterialOverview()
+    cancelledOv.upgrade_info!.has_legacy_upgrade = false
+    cancelledOv.upgrade_info!.is_upgrading = false
+    cancelledOv.progress!.is_active = false
+    cancelledOv.progress!.book.status = 'cancelled'
+    cancelledOv.progress!.book.distilled_chapters = 0
+    cancelledOv.progress!.book.total_chapters = 7
+    cancelledOv.progress!.book.percent = 0
+
+    renderWithQuery(
+      <div>
+        <DistillationTogglePill materialId={42} data={cancelledOv} expanded={false} onToggle={() => {}} />
+        <BookDistillationBar materialId={42} data={cancelledOv} />
+      </div>,
+    )
+    await flushUi()
+
+    expect(host.textContent).toContain('0/7 节 · 0%')
+  })
+
+  it('shows immediate retry button when queued distillation is paused in deferred cooldown', async () => {
+    const deferredOv = makeMaterialOverview()
+    deferredOv.upgrade_info!.has_legacy_upgrade = false
+    deferredOv.upgrade_info!.is_upgrading = false
+    deferredOv.progress!.is_active = true
+    deferredOv.progress!.book.status = 'queued'
+    deferredOv.progress!.book.distilled_chapters = 2
+    deferredOv.progress!.book.total_chapters = 7
+    deferredOv.progress!.book.percent = 26
+    deferredOv.progress!.book.can_trigger = true
+    deferredOv.progress!.book.deferred_reason = 'backoff'
+    deferredOv.progress!.book.label = '后台蒸馏暂停冷却中（已完成 2/7 节 · 约 12 分钟后自动续跑）'
+    deferredOv.progress!.book.detail = 'AI 接口连续报错已触发短暂保护冷却，可等待自动重试或点击「立即重试」'
+
+    renderWithQuery(<BookDistillationBar materialId={42} data={deferredOv} />)
+    await flushUi()
+
+    expect(host.textContent).toContain('暂停冷却中')
+    expect(host.textContent).toContain('立即重试')
+    expect(host.textContent).toContain('取消')
+  })
+
+  it('auto-pops draggable 1-10 concurrency slider during active distillation and saves changes', async () => {
+    const runningOv = makeMaterialOverview()
+    runningOv.upgrade_info!.has_legacy_upgrade = false
+    runningOv.upgrade_info!.is_upgrading = false
+    runningOv.progress!.is_active = true
+    runningOv.progress!.book.status = 'running'
+    runningOv.progress!.book.distilled_chapters = 2
+    runningOv.progress!.book.total_chapters = 7
+    runningOv.progress!.book.percent = 26
+
+    renderWithQuery(<BookDistillationBar materialId={42} data={runningOv} />)
+    await flushUi()
+
+    const slider = host.querySelector<HTMLInputElement>('input[type="range"][aria-label="蒸馏并发数"]')
+    expect(slider).toBeTruthy()
+    expect(slider?.min).toBe('1')
+    expect(slider?.max).toBe('10')
+    expect(slider?.value).toBe('5')
+    expect(host.textContent).toContain('5 并发')
+
+    // Clicking the max stop (10) persists 10 concurrency immediately
+    const maxStopBtn = Array.from(host.querySelectorAll('button')).find(b => b.textContent?.trim() === '10')
+    expect(maxStopBtn).toBeTruthy()
+    await act(async () => {
+      maxStopBtn!.click()
+      await Promise.resolve()
+    })
+    await flushUi()
+
+    expect(apiMocks.updateDistillationSettings).toHaveBeenCalledWith(10)
+    expect(host.textContent).toContain('10 并发')
+    expect(host.textContent).toContain('高速')
+
+    // Collapsing the tray hides the slider while keeping the header toggle pill visible
+    const closeBtn = host.querySelector<HTMLButtonElement>('button[aria-label="收起并发调节条"]')
+    expect(closeBtn).toBeTruthy()
+    act(() => {
+      closeBtn!.click()
+    })
+    expect(host.querySelector('input[type="range"][aria-label="蒸馏并发数"]')).toBeNull()
+    expect(host.textContent).toContain('并发 10')
+
+    // Completed materials do not pop out the active concurrency tray
+    const doneOv = makeMaterialOverview()
+    doneOv.progress!.is_active = false
+    doneOv.progress!.book.status = 'completed'
+    renderWithQuery(<BookDistillationBar materialId={42} data={doneOv} />)
+    await flushUi()
+    expect(host.querySelector('input[type="range"][aria-label="蒸馏并发数"]')).toBeNull()
   })
 })

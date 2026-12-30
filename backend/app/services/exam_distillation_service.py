@@ -592,14 +592,32 @@ async def queue_exam_distillation(
         .limit(1)
     )
     if active_job is not None:
-        if active_job.status == "pending" and force and not bool((active_job.payload or {}).get("force")):
-            active_job.payload = {
-                **(active_job.payload or {}),
-                "force": True,
-                **({"preserve_human_confirmed": True} if preserve_human_confirmed else {}),
-            }
-            await db.flush()
-            return True
+        if active_job.status == "pending":
+            prev_payload = dict(active_job.payload or {})
+            needs_force_upgrade = bool(force) and not bool(prev_payload.get("force"))
+            was_deferred = bool(
+                isinstance(active_job.result, dict)
+                and active_job.result.get("status") == "skipped"
+                and str(active_job.result.get("reason") or "") in TRANSIENT_SKIP_REASONS
+            )
+            needs_reschedule = bool(
+                force_retry
+                and (
+                    (active_job.scheduled_for is not None and active_job.scheduled_for > current)
+                    or was_deferred
+                )
+            )
+            if needs_force_upgrade or needs_reschedule:
+                if needs_reschedule:
+                    active_job.scheduled_for = current
+                    active_job.result = None
+                active_job.payload = {
+                    **prev_payload,
+                    **({"force": True} if force else {}),
+                    **({"preserve_human_confirmed": True} if preserve_human_confirmed else {}),
+                }
+                await db.flush()
+                return True
         return False
 
     run_key = f"examdistill:{user_id}:{material_id}:{source_hash_val[:16]}:{EXTRACTOR_VERSION}"

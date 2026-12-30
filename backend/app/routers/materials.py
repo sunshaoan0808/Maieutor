@@ -2218,8 +2218,8 @@ async def trigger_material_distillation(
             uid,
             int(material.id),
             exclude_chapter_ids=(int(ch.id),),
-            initial_delay_seconds=30,
-            stagger_seconds=12,
+            initial_delay_seconds=2,
+            stagger_seconds=0,
         )
         await db.commit()
         trigger_idle_digest_wakeup("distill_chapter_trigger")
@@ -2241,7 +2241,7 @@ async def trigger_material_distillation(
             uid,
             int(material.id),
             initial_delay_seconds=0,
-            stagger_seconds=10,
+            stagger_seconds=0,
             force_retry=True,
             force_worthy=True,
         )
