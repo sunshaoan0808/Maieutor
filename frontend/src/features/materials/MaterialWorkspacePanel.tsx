@@ -40,10 +40,6 @@ import {
   ChapterDistillationBar,
   useMaterialDistillation,
 } from './DistillationProgressBar'
-import {
-  QuestionDistillationPill,
-  useQuestionDistillationSources,
-} from './QuestionDistillationPill'
 import s from './materialWorkspace.module.css'
 
 function hasMapNodes(source: string) {
@@ -242,7 +238,6 @@ export function MaterialWorkspacePanel({
     staleTime: 20_000,
   })
   const distillationQuery = useMaterialDistillation(materialId)
-  const questionSourcesQuery = useQuestionDistillationSources(materialId)
 
   const workspace = workspaceQuery.data
   const loaded = Boolean(workspace)
@@ -503,7 +498,6 @@ export function MaterialWorkspacePanel({
 
       <div className={s.distillStrip}>
         <BookDistillationBar materialId={materialId} data={distillationQuery.data} collapsibleByDefault />
-        <QuestionDistillationPill materialId={materialId} prefetched={questionSourcesQuery.data} />
       </div>
 
       <section className={s.section} aria-label={tr('全书知识导图')}>
@@ -636,12 +630,6 @@ export function MaterialWorkspacePanel({
                           chapterId={step.chapter_id}
                           variant="inline"
                           data={distillationQuery.data}
-                        />
-                        <QuestionDistillationPill
-                          materialId={materialId}
-                          chapterId={step.chapter_id}
-                          prefetched={questionSourcesQuery.data}
-                          compact
                         />
                       </div>
                       {prereqNames.length > 0 && (

@@ -641,6 +641,7 @@ class CoachIdleDigestWorker:
                     ("app.services.learner_dna_distillation_service", "run_due_learner_dna_distillations", 1),
                     ("app.services.material_distillation_service", "run_due_chapter_distillations", ch_batch_limit),
                     ("app.services.exam_distillation_service", "run_due_exam_distillations", 1),
+                    ("app.services.question_distillation_service", "run_due_tier1_question_scans", 2),
                     ("app.services.concept_ai_triage_service", "run_due_concept_triages", 2),
                 ):
                     if self._stopping.is_set():

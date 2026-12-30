@@ -854,3 +854,141 @@ async def test_exam_distillation_lossless_36_and_48_items_with_tail_conditions_a
             assert d48_small.payload_json["item_analyses"][-1]["item_no"] == "48"
     finally:
         await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_silent_tier1_question_scan_auto_enqueues_discovers_and_handles_failure(tmp_path):
+    """Tier-1 question indexing runs silently in background without manual user clicks:
+    1) Pre-existing unindexed QuestionSource rows are auto-discovered and scanned;
+    2) Already-indexed sources are not re-scanned;
+    3) Provider timeout cleanly marks AgentJob failed with string fingerprint (no stuck running).
+    """
+    from app.models.agent import AgentJob
+    from app.services.question_distillation_service import (
+        QUESTION_TIER1_AGENT,
+        QUESTION_TIER1_TASK,
+        TIER1_SCAN,
+        enqueue_tier1_question_scan,
+        run_due_tier1_question_scans,
+    )
+
+    engine, sessions = await _make_db(tmp_path, "silent_tier1.db")
+    try:
+        async with sessions.begin() as db:
+            db.add(Material(
+                id=77,
+                user_id=1,
+                title="2024考研数学真题.pdf",
+                file_type="pdf",
+                content="1. 求极限 lim_{x->0} (sin x)/x。\n参考答案：1",
+                content_status="extracted",
+            ))
+            db.add(Material(
+                id=78,
+                user_id=1,
+                title="2025考研数学真题.pdf",
+                file_type="pdf",
+                content="1. 求积分 int_0^1 x dx。\n参考答案：1/2",
+                content_status="extracted",
+            ))
+            await db.flush()
+            db.add(QuestionSource(
+                id=701,
+                user_id=1,
+                source_kind="exam",
+                source_id=77,
+                source_revision="rev1",
+                locator="q1",
+                part_path="",
+                item_no="1",
+                stem="求极限 lim_{x->0} (sin x)/x",
+                official_answer="1",
+                answer_origin="official_key",
+                usability_level="verifiable",
+                item_revision="irev1",
+                is_active=True,
+                dispute_state="none",
+            ))
+            db.add(QuestionSource(
+                id=702,
+                user_id=1,
+                source_kind="exam",
+                source_id=78,
+                source_revision="rev1",
+                locator="q1",
+                part_path="",
+                item_no="1",
+                stem="求积分 int_0^1 x dx",
+                official_answer="1/2",
+                answer_origin="official_key",
+                usability_level="verifiable",
+                item_revision="irev2",
+                is_active=True,
+                dispute_state="none",
+            ))
+
+        def _ok_handler(_idx: int, prompt: str) -> str:
+            req = json.loads(prompt)
+            return json.dumps({
+                "summary_index": "微积分基础题索引",
+                "items": [
+                    {
+                        "item_id": str(it["item_id"]),
+                        "capability_tag": "基础微积分计算",
+                        "structural_signature": "基础极限与定积分求解",
+                        "novel_vs_sibling": True,
+                        "needs_review_reason": "",
+                    }
+                    for it in req["items"]
+                ],
+            }, ensure_ascii=False)
+
+        ok_provider = _make_provider(model="gpt-5", handler=_ok_handler)
+
+        # Auto-discovery finds unindexed material 77 without any manual enqueue or UI click
+        processed = await run_due_tier1_question_scans(
+            sessions, limit=1, now=NOW, provider_override=ok_provider,
+        )
+        assert processed == 1
+
+        async with sessions() as db:
+            ana = await db.scalar(
+                select(QuestionAnalysis).where(
+                    QuestionAnalysis.user_id == 1,
+                    QuestionAnalysis.question_source_id == 701,
+                    QuestionAnalysis.tier == TIER1_SCAN,
+                )
+            )
+            assert ana is not None
+            assert ana.status == "ready"
+            assert ana.capability_tag == "基础微积分计算"
+            # Re-enqueueing already-indexed material 77 is a no-op
+            requeued = await enqueue_tier1_question_scan(db, 1, 77, delay_seconds=0, now=NOW)
+            assert requeued is False
+
+        # Provider timeout on material 78 marks job failed cleanly (never stuck in running)
+        def _timeout_handler(_idx: int, _prompt: str) -> str:
+            raise TimeoutError("simulated timeout")
+
+        fail_provider = _make_provider(model="gpt-5", handler=_timeout_handler)
+        processed_fail = await run_due_tier1_question_scans(
+            sessions, limit=1, now=NOW, provider_override=fail_provider,
+        )
+        assert processed_fail == 1
+
+        async with sessions() as db:
+            fail_job = await db.scalar(
+                select(AgentJob).where(
+                    AgentJob.user_id == 1,
+                    AgentJob.agent == QUESTION_TIER1_AGENT,
+                    AgentJob.task == QUESTION_TIER1_TASK,
+                    AgentJob.run_key.like("qtier1:1:78:%"),
+                )
+            )
+            assert fail_job is not None
+            assert fail_job.status == "failed"
+            assert fail_job.finished_at is not None
+            assert isinstance(fail_job.result, dict)
+            assert isinstance(fail_job.result.get("provider_fingerprint"), str)
+    finally:
+        await engine.dispose()

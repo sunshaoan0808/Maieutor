@@ -941,6 +941,9 @@ async def _try_sync_tier0_exam_sources(
                 mat,
                 source_kind="exam",
             )
+            if synced:
+                from app.services.question_distillation_service import enqueue_tier1_question_scan
+                await enqueue_tier1_question_scan(db, int(user_id), int(material_id), delay_seconds=10)
             return len(synced or [])
     except Exception as exc:
         logger.debug(

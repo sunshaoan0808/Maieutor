@@ -786,6 +786,15 @@ async def plan_targeted_practice(
                     chapter=scoped_chapter,
                 )
                 await db.flush()
+                try:
+                    from app.services.question_distillation_service import enqueue_tier1_question_scan
+                    if await enqueue_tier1_question_scan(
+                        db, uid, int(effective_material_id), chapter_id=chapter_id, delay_seconds=5,
+                    ):
+                        from app.services.coach_idle_digest_worker import trigger_idle_digest_wakeup
+                        trigger_idle_digest_wakeup(reason="question_tier1_scan")
+                except Exception:
+                    logger.debug("Silent Tier-1 enqueue skipped on targeted practice cold start", exc_info=True)
                 cold_start_used = True
                 practice_sources = await _query_scoped_sources(
                     db,

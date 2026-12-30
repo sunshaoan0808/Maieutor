@@ -3142,12 +3142,17 @@ async def run_chapter_distillation(
         # so prose distillation and question distillation stay cleanly partitioned.
         if has_exercise_partition:
             try:
+                from app.services.question_distillation_service import enqueue_tier1_question_scan
                 from app.services.question_source_service import sync_material_question_sources
                 live_mat = await db.get(Material, int(material_id))
                 if live_mat is not None:
-                    await sync_material_question_sources(
+                    synced_q = await sync_material_question_sources(
                         db, int(user_id), live_mat, chapter=live_ch, source_kind="chapter",
                     )
+                    if synced_q:
+                        await enqueue_tier1_question_scan(
+                            db, int(user_id), int(material_id), chapter_id=int(chapter_id), delay_seconds=10,
+                        )
             except Exception:
                 logger.debug("Tier 0 chapter exercise sync skipped for chapter=%s", chapter_id, exc_info=True)
 
@@ -3700,8 +3705,11 @@ async def run_document_distillation(
                 )
         if has_doc_exercise_partition:
             try:
+                from app.services.question_distillation_service import enqueue_tier1_question_scan
                 from app.services.question_source_service import sync_material_question_sources
-                await sync_material_question_sources(db, int(user_id), live_mat, source_kind="textbook")
+                synced_q = await sync_material_question_sources(db, int(user_id), live_mat, source_kind="textbook")
+                if synced_q:
+                    await enqueue_tier1_question_scan(db, int(user_id), int(material_id), delay_seconds=10)
             except Exception:
                 logger.debug("Tier 0 doc exercise sync skipped for material=%s", material_id, exc_info=True)
         return {

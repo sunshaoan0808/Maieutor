@@ -14,13 +14,16 @@ Architecture:
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import re
 import unicodedata
+from datetime import datetime, timedelta
 from typing import Any, Literal, Sequence
+from uuid import uuid4
 
-from sqlalchemy import select
+from sqlalchemy import and_, exists, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.ai.base import close_provider_safely
@@ -32,25 +35,36 @@ from app.ai.model_profile import (
 )
 from app.ai.structured import parse_structured_json
 from app.config import settings
+from app.models.agent import AgentJob
 from app.models.question import WrongQuestion
 from app.models.question_distillation import QuestionAnalysis, QuestionSource
+from app.services.agent_job_recovery_service import (
+    distillation_lease_seconds,
+    recover_stale_distillation_jobs,
+)
 from app.services.context_builder import estimate_tokens
 from app.services.material_distillation_service import content_hash, quote_grounded_in_source
 from app.services.silent_ai_policy import (
     call_silent_chat,
     classify_silent_ai_failure,
+    get_active_ai_config_state,
     is_local_provider,
+    is_silent_agent_in_backoff,
     resolve_silent_timeout,
     silent_output_budget,
 )
 from app.utils.mutation_lock import lock_user_mutation
-from app.utils.utc import utc_now_db
+from app.utils.utc import to_db_utc, to_utc_iso, utc_now_db
 
 logger = logging.getLogger(__name__)
 
 ANALYZER_VERSION = "v1"
 TIER1_SCAN = "tier1_scan"
 TIER2_DEEP = "tier2_deep"
+QUESTION_TIER1_AGENT = "question_distill"
+QUESTION_TIER1_TASK = "tier1_scan"
+QUESTION_TIER1_SCENARIO = "question_tier1_v1"
+_TIER1_ACTIVE_STATUSES = ("ready", "needs_check", "disputed")
 
 _TIER1_OUTPUT_TOKENS_PER_ITEM = 90
 _TIER1_OUTPUT_OVERHEAD = 400
@@ -845,8 +859,10 @@ async def run_tier1_question_scan(
     reasoning_budget = max(8192, int(settings.SILENT_DISTILLATION_REASONING_MAX_TOKENS))
 
     collected_by_id: dict[str, dict[str, Any]] = {}
+    last_batch_error: str | None = None
 
     async def _call_batch(batch_snaps: list[dict[str, Any]], *, is_retry: bool = False) -> None:
+        nonlocal last_batch_error
         expected_ids = {str(s["id"]) for s in batch_snaps}
         payload_obj = {
             "mode": "tier1_retry_missing" if is_retry else "tier1_scan",
@@ -872,6 +888,7 @@ async def run_tier1_question_scan(
             parsed = parse_structured_json(raw_reply)
         except Exception as exc:
             err_code, _ = classify_silent_ai_failure(exc)
+            last_batch_error = err_code
             logger.warning(
                 "Tier 1 question scan batch failed user_id=%s batch_size=%s retry=%s err=%s model=%s",
                 user_id,
@@ -1030,6 +1047,7 @@ async def run_tier1_question_scan(
         "batches": len(planned_batches),
         "summary_index": merged_summary,
         "analyses": ordered_analyses,
+        **({"last_error": last_batch_error} if last_batch_error else {}),
     }
 
 
@@ -1604,3 +1622,370 @@ async def resolve_question_dispute(
         "usability_level": source.usability_level,
         "updated_analyses": updated_count,
     }
+
+
+async def _list_pending_tier1_sources(
+    db: AsyncSession,
+    user_id: int,
+    *,
+    material_id: int | None = None,
+    chapter_id: int | None = None,
+) -> list[QuestionSource]:
+    """Return active non-disputed QuestionSource rows missing a current Tier-1 analysis."""
+    uid = int(user_id)
+    stmt = select(QuestionSource).where(
+        QuestionSource.user_id == uid,
+        QuestionSource.is_active.is_(True),
+        QuestionSource.dispute_state != "disputed",
+        QuestionSource.source_id > 0,
+    )
+    if material_id is not None:
+        stmt = stmt.where(QuestionSource.source_id == int(material_id))
+    if chapter_id is not None:
+        stmt = stmt.where(QuestionSource.chapter_id == int(chapter_id))
+    sources = list((await db.scalars(stmt.order_by(QuestionSource.id.asc()))).all())
+    if not sources:
+        return []
+    existing_keys = set(
+        (await db.execute(
+            select(QuestionAnalysis.question_source_id, QuestionAnalysis.item_revision).where(
+                QuestionAnalysis.user_id == uid,
+                QuestionAnalysis.question_source_id.in_([int(s.id) for s in sources]),
+                QuestionAnalysis.tier == TIER1_SCAN,
+                QuestionAnalysis.analyzer_version == ANALYZER_VERSION,
+                QuestionAnalysis.status.in_(_TIER1_ACTIVE_STATUSES),
+            )
+        )).all()
+    )
+    return [
+        src for src in sources
+        if (int(src.id), str(src.item_revision)) not in existing_keys
+    ]
+
+
+async def enqueue_tier1_question_scan(
+    db: AsyncSession,
+    user_id: int,
+    material_id: int,
+    *,
+    chapter_id: int | None = None,
+    delay_seconds: int = 10,
+    force: bool = False,
+    now: datetime | None = None,
+) -> bool:
+    """Idempotently queue a silent background Tier-1 question catalog scan."""
+    uid = int(user_id)
+    mid = int(material_id)
+    cid = int(chapter_id) if chapter_id is not None else None
+    if mid <= 0:
+        return False
+
+    current = to_db_utc(now) if now is not None else utc_now_db()
+    if not force:
+        pending = await _list_pending_tier1_sources(db, uid, material_id=mid, chapter_id=cid)
+        if not pending:
+            return False
+
+    run_key = f"qtier1:{uid}:{mid}:{cid if cid is not None else 'all'}:{ANALYZER_VERSION}"
+    sched = current if int(delay_seconds) <= 0 else current + timedelta(seconds=int(delay_seconds))
+    payload = {"material_id": mid, **({"chapter_id": cid} if cid is not None else {})}
+
+    existing = await db.scalar(
+        select(AgentJob).where(
+            AgentJob.user_id == uid,
+            AgentJob.agent == QUESTION_TIER1_AGENT,
+            AgentJob.task == QUESTION_TIER1_TASK,
+            AgentJob.run_key == run_key,
+        ).limit(1)
+    )
+    if existing is not None:
+        if existing.status in ("pending", "running"):
+            return False
+        if not force and existing.finished_at is not None:
+            fin = to_db_utc(existing.finished_at)
+            cooldown = timedelta(hours=6) if existing.status == "failed" else timedelta(minutes=15)
+            if current - fin < cooldown:
+                return False
+        existing.status = "pending"
+        existing.created_at = current
+        existing.scheduled_for = sched
+        existing.started_at = None
+        existing.finished_at = None
+        existing.lease_owner = None
+        existing.lease_expires_at = None
+        existing.result = None
+        existing.payload = payload
+        await db.flush()
+        return True
+
+    db.add(AgentJob(
+        id=uuid4().hex,
+        user_id=uid,
+        agent=QUESTION_TIER1_AGENT,
+        task=QUESTION_TIER1_TASK,
+        scenario=QUESTION_TIER1_SCENARIO,
+        status="pending",
+        run_key=run_key,
+        payload=payload,
+        scheduled_for=sched,
+        created_at=current,
+    ))
+    await db.flush()
+    return True
+
+
+async def _discover_and_enqueue_unindexed_tier1_scans(
+    db: AsyncSession,
+    *,
+    limit: int = 2,
+    now: datetime | None = None,
+) -> int:
+    """Silently discover existing materials with pending Tier-0 sources and queue Tier-1 scan."""
+    current = to_db_utc(now) if now is not None else utc_now_db()
+    has_tier1 = exists(
+        select(QuestionAnalysis.id).where(
+            QuestionAnalysis.user_id == QuestionSource.user_id,
+            QuestionAnalysis.question_source_id == QuestionSource.id,
+            QuestionAnalysis.item_revision == QuestionSource.item_revision,
+            QuestionAnalysis.tier == TIER1_SCAN,
+            QuestionAnalysis.analyzer_version == ANALYZER_VERSION,
+            QuestionAnalysis.status.in_(_TIER1_ACTIVE_STATUSES),
+        )
+    )
+    candidate_pairs = list((await db.execute(
+        select(QuestionSource.user_id, QuestionSource.source_id)
+        .where(
+            QuestionSource.is_active.is_(True),
+            QuestionSource.dispute_state != "disputed",
+            QuestionSource.source_id > 0,
+            ~has_tier1,
+        )
+        .distinct()
+        .limit(max(limit * 4, 8))
+    )).all())
+    if not candidate_pairs:
+        return 0
+
+    enqueued = 0
+    for uid_raw, mid_raw in candidate_pairs:
+        if enqueued >= limit:
+            break
+        uid = int(uid_raw)
+        mid = int(mid_raw)
+        # Skip if already queued/running or recently attempted for this material
+        recent_job = await db.scalar(
+            select(AgentJob).where(
+                AgentJob.user_id == uid,
+                AgentJob.agent == QUESTION_TIER1_AGENT,
+                AgentJob.task == QUESTION_TIER1_TASK,
+                AgentJob.run_key.like(f"qtier1:{uid}:{mid}:%"),
+            ).order_by(AgentJob.created_at.desc()).limit(1)
+        )
+        if recent_job is not None:
+            if recent_job.status in ("pending", "running"):
+                continue
+            if recent_job.finished_at is not None:
+                fin = to_db_utc(recent_job.finished_at)
+                wait_win = timedelta(hours=6) if recent_job.status == "failed" else timedelta(hours=24)
+                if current - fin < wait_win:
+                    continue
+        if await enqueue_tier1_question_scan(db, uid, mid, delay_seconds=0, now=current):
+            enqueued += 1
+    return enqueued
+
+
+async def run_due_tier1_question_scans(
+    sessions,
+    *,
+    limit: int = 2,
+    now: datetime | None = None,
+    provider_override=None,
+) -> int:
+    """Process due silent Tier-1 question indexing jobs with zero DB locks across LLM calls."""
+    current = to_db_utc(now) if now is not None else utc_now_db()
+    async with sessions.begin() as db:
+        await recover_stale_distillation_jobs(db, now=current)
+        due_jobs = list((await db.scalars(
+            select(AgentJob)
+            .where(
+                AgentJob.agent == QUESTION_TIER1_AGENT,
+                AgentJob.task == QUESTION_TIER1_TASK,
+                AgentJob.status == "pending",
+                AgentJob.scheduled_for <= current,
+            )
+            .order_by(AgentJob.scheduled_for.asc(), AgentJob.created_at.asc())
+            .limit(max(1, int(limit)))
+        )).all())
+        if len(due_jobs) < max(1, int(limit)):
+            discovered = await _discover_and_enqueue_unindexed_tier1_scans(
+                db,
+                limit=max(1, int(limit)) - len(due_jobs),
+                now=current,
+            )
+            if discovered > 0:
+                due_jobs = list((await db.scalars(
+                    select(AgentJob)
+                    .where(
+                        AgentJob.agent == QUESTION_TIER1_AGENT,
+                        AgentJob.task == QUESTION_TIER1_TASK,
+                        AgentJob.status == "pending",
+                        AgentJob.scheduled_for <= current,
+                    )
+                    .order_by(AgentJob.scheduled_for.asc(), AgentJob.created_at.asc())
+                    .limit(max(1, int(limit)))
+                )).all())
+        job_specs = [
+            (str(j.id), int(j.user_id), dict(j.payload or {}))
+            for j in due_jobs
+        ]
+
+    processed = 0
+    for job_id, uid, payload in job_specs:
+        mid_raw = payload.get("material_id")
+        cid_raw = payload.get("chapter_id")
+        mid = int(mid_raw) if mid_raw is not None else None
+        cid = int(cid_raw) if cid_raw is not None else None
+
+        claim_now = utc_now_db()
+        cfg_fp: str | None = None
+        defer_reason: str | None = None
+        pending_sources: list[QuestionSource] = []
+
+        async with sessions.begin() as db:
+            locked = await db.get(AgentJob, job_id, with_for_update=True)
+            if locked is None or locked.status != "pending":
+                continue
+            if provider_override is None:
+                cfg_fp, cfg_updated = await get_active_ai_config_state(db, uid)
+                if not cfg_fp:
+                    defer_reason = "no_provider"
+                elif await is_silent_agent_in_backoff(
+                    db,
+                    uid,
+                    agent=QUESTION_TIER1_AGENT,
+                    now=claim_now,
+                    config_fingerprint=cfg_fp,
+                    config_updated_at=cfg_updated,
+                ):
+                    defer_reason = "backoff"
+            else:
+                cfg_fp = "override"
+
+            if defer_reason is not None:
+                defer_mins = 30 if defer_reason == "no_provider" else 15
+                locked.scheduled_for = claim_now + timedelta(minutes=defer_mins)
+                locked.result = {
+                    "status": "skipped",
+                    "reason": defer_reason,
+                    "updated_at": to_utc_iso(claim_now),
+                }
+                continue
+
+            pending_sources = await _list_pending_tier1_sources(
+                db, uid, material_id=mid, chapter_id=cid,
+            )
+            if not pending_sources:
+                locked.status = "completed"
+                locked.started_at = claim_now
+                locked.finished_at = claim_now
+                locked.lease_owner = None
+                locked.lease_expires_at = None
+                locked.result = {
+                    "status": "completed",
+                    "scanned": 0,
+                    "skipped": 0,
+                    "reason": "already_indexed",
+                }
+                processed += 1
+                continue
+
+            locked.status = "running"
+            locked.started_at = claim_now
+            locked.lease_expires_at = claim_now + timedelta(seconds=distillation_lease_seconds())
+            locked.attempt_count = int(locked.attempt_count or 0) + 1
+
+        # External LLM calls execute completely outside any DB transaction.
+        try:
+            scan_outcome = await run_tier1_question_scan(
+                sessions,
+                uid,
+                pending_sources,
+                provider_override=provider_override,
+            )
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            err_code, _ = classify_silent_ai_failure(exc)
+            logger.warning(
+                "Silent Tier-1 question scan failed job_id=%s material_id=%s err=%s",
+                job_id,
+                mid,
+                err_code,
+                exc_info=True,
+            )
+            scan_outcome = {
+                "status": "failed",
+                "error": err_code,
+                "provider_fingerprint": cfg_fp,
+                "scanned": 0,
+                "missing_count": len(pending_sources),
+            }
+
+        raw_status = str(scan_outcome.get("status") or "completed")
+        scanned_n = int(scan_outcome.get("scanned") or 0)
+        skipped_n = int(scan_outcome.get("skipped") or 0)
+        missing_list = list(scan_outcome.get("missing") or [])
+        last_err = scan_outcome.get("last_error") or scan_outcome.get("error")
+
+        if raw_status == "skipped" and scan_outcome.get("reason") == "no_provider":
+            final_status = "pending"
+            final_result: dict[str, Any] = {
+                "status": "skipped",
+                "reason": "no_provider",
+                "updated_at": to_utc_iso(utc_now_db()),
+            }
+        elif raw_status == "failed" or (scanned_n == 0 and last_err):
+            final_status = "failed"
+            final_result = {
+                "status": "failed",
+                "error": str(last_err or "Tier1ScanFailed"),
+                "provider_fingerprint": cfg_fp,
+                "scanned": scanned_n,
+                "skipped": skipped_n,
+                "missing_count": len(missing_list),
+            }
+        else:
+            final_status = "completed"
+            final_result = {
+                "status": "completed",
+                "scanned": scanned_n,
+                "skipped": skipped_n,
+                "missing_count": len(missing_list),
+                "batches": int(scan_outcome.get("batches") or 0),
+                **({"last_error": str(last_err)} if last_err else {}),
+            }
+
+        try:
+            final_result = json.loads(json.dumps(final_result, default=str, ensure_ascii=False))
+        except Exception:
+            final_result = {"status": "failed", "error": "ResultSerializationError"}
+            final_status = "failed"
+
+        async with sessions.begin() as db:
+            locked = await db.get(AgentJob, job_id, with_for_update=True)
+            if locked is not None:
+                locked.lease_owner = None
+                locked.lease_expires_at = None
+                if final_status == "pending":
+                    locked.status = "pending"
+                    locked.started_at = None
+                    locked.finished_at = None
+                    locked.scheduled_for = utc_now_db() + timedelta(minutes=30)
+                    locked.result = final_result
+                else:
+                    locked.status = final_status
+                    locked.finished_at = utc_now_db()
+                    locked.result = final_result
+        processed += 1
+
+    return processed

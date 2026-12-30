@@ -5,6 +5,26 @@
 
 ---
 
+## 2026-12-30 题源考点索引（Tier-1 轻扫）全面静默后台化，移除页面「一键轻扫 / 待轻扫」技术按钮
+
+- **发现来源**：真实用户反馈（用户在阅读资料页面看到「待轻扫 N 题 / 一键轻扫」按钮，第一眼误解为“一键清扫”，不理解这是什么内部工序，指出建立考点索引应该静默后台完成、直接让用户享受出题与考法图谱成果，而不应暴露给用户手动点击）。
+- **问题现象（用户痛点）**：
+  1. **内部工程概念泄露到主阅读界面**：资料阅读器与工作台章节列表上长期挂着「待轻扫 N 题」「一键轻扫」「题源 N · 已轻扫 N」「同步」「重扫」等偏内部流程的按钮，普通用户一头雾水甚至误以为是删除/清理操作；
+  2. **Tier-1 考点轻扫此前只有手动入口**：虽然章节、整书和试卷蒸馏完成后会自动提取 Tier-0 题目原件，但后续给题目打考点标签（Tier-1）从未接入后台静默队列，导致资料一直停留在「待轻扫」状态，逼着用户自己点按钮。
+- **真实根因**：
+  1. `run_tier1_question_scan()` 此前仅挂在手工触发接口 `POST /api/question-distillation/materials/{id}/sync` 上，未封装为后台静默 `AgentJob` 并注册到 `coach_idle_digest_worker.py`；
+  2. `MaterialReader.tsx` 与 `MaterialWorkspacePanel.tsx` 直接把 `<QuestionDistillationPill />` 挂载在资料头部与章节条上暴露给最终用户。
+- **解决思路与落地方式**：
+  1. **全链路静默后台考点索引**（`backend/app/services/question_distillation_service.py`、`agent_job_recovery_service.py`、`coach_idle_digest_worker.py`、`material_distillation_service.py`、`exam_distillation_service.py`、`targeted_practice_service.py`）：
+     - 新增 `enqueue_tier1_question_scan()` 与 `run_due_tier1_question_scans()`（任务类型 `question_distill / tier1_scan`），接入后台 `coach_idle_digest_worker` 定时轮询、租约超时恢复与退避防抖，且严守零 DB 锁调用 LLM、JSON 安全落盘；
+     - 在章节/整书蒸馏、试卷蒸馏及「从资料出题」冷启动同步完 Tier-0 题源后自动入队并唤醒后台扫描；同时内置历史未建索引题源的静默发现补扫（带失败冷却防死循环），老资料也会在后台自动补齐考点标签；
+     - 保持该任务对顶部蒸馏进度条完全透明静默，不干扰用户界面。
+  2. **移除前端手工技术按钮，只交付成果**（`frontend/src/features/materials/MaterialReader.tsx`、`MaterialWorkspacePanel.tsx`）：
+     - 从资料阅读器头部、章节定位栏及全书导图工作台彻底移除 `<QuestionDistillationPill />`（同步省去页面加载时一次冗余请求），用户不再面对「一键轻扫 / 待轻扫」，直接在「从资料出题」、高频考法图谱、章节测验与 AI 教练精准抽题中无感享用已建好的考点索引成果。
+- **宣传 / 复盘亮点**：上传试卷、真题集或带习题教材后，系统现已全自动在后台静默建立每道题的考点与题型索引——彻底告别「一键轻扫 / 同步题源」等让人摸不着头脑的技术按钮，打开就能直接精准出题、看高频考法图谱，真正做到“工序藏在后台，成果直达眼前”。
+
+---
+
 ## 2026-12-30 修复概念审核异常卡死 `running`（`datetime` 错位解包 `StatementError`）与批量新上传蒸馏总进度缩水（`0/15 -> 0/14`）
 
 - **发现来源**：真实用户反馈（① 深度社区用户通过源码与日志核对，精准定位 `concept_ai_triage_service.py` 在 Phase 2 超时/异常路径上触发 `StatementError` 导致 `concept_triage` 任务永久卡死在 `running`；② 另一位用户一次性上传 28 份新资料时发现顶部总进度显示为 `全库升级总进度 · 总 0/15`，每完成一篇分子不变、分母反而在缩小）。

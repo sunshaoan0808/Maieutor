@@ -19,7 +19,13 @@ from app.services.worker_cleanup import stop_worker_tasks
 
 logger = logging.getLogger(__name__)
 STALE_STREAM_SECONDS = 900
-DISTILLATION_QUEUE_AGENTS = ("chapter_distill", "exam_distill", "learner_dna_distill", "concept_triage")
+DISTILLATION_QUEUE_AGENTS = (
+    "chapter_distill",
+    "exam_distill",
+    "learner_dna_distill",
+    "question_distill",
+    "concept_triage",
+)
 DISTILLATION_QUEUE_TASKS = (
     "distill",
     "distill_chapter",
@@ -28,6 +34,7 @@ DISTILLATION_QUEUE_TASKS = (
     "distill_folder",
     "distill_exam",
     "distill_learner_dna",
+    "tier1_scan",
     "triage_pending_concepts",
 )
 
