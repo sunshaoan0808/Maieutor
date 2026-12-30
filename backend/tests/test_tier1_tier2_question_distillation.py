@@ -992,3 +992,219 @@ async def test_silent_tier1_question_scan_auto_enqueues_discovers_and_handles_fa
             assert isinstance(fail_job.result.get("provider_fingerprint"), str)
     finally:
         await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_exam_distillation_projects_zero_token_tier1_index_and_avoids_double_llm_scan(tmp_path):
+    """Unified base regression:
+    1) Running exam distillation projects item_analyses directly into QuestionAnalysis(tier='tier1_scan')
+       with 0 extra LLM calls and does NOT enqueue a duplicate Tier-1 scan;
+    2) Duplicate section numbering (s1:q1 vs s2:q1) & sub-questions (15(1)) project accurately;
+    3) Disputed / user-corrected / reserved QuestionSource rows are preserved across re-syncs;
+    4) Pre-existing distilled exams backfill Tier-1 with 0 LLM tokens when run_due_tier1_question_scans runs.
+    """
+    from app.models.agent import AgentJob
+    from app.models.material_distillation import MaterialDistillation
+    from app.services.exam_distillation_service import run_exam_distillation
+    from app.services.question_distillation_service import (
+        ANALYZER_VERSION,
+        QUESTION_TIER1_AGENT,
+        QUESTION_TIER1_TASK,
+        TIER1_SCAN,
+        enqueue_tier1_question_scan,
+        run_due_tier1_question_scans,
+    )
+    from app.services.question_source_service import sync_material_question_sources
+
+    engine, sessions = await _make_db(tmp_path, "exam_zero_token_proj.db")
+    try:
+        exam_content = (
+            "一、选择题\n"
+            "1. 若函数 f(x) 在 x=0 处可导且 f(0)=0，则 lim_{x->0} f(x)/x 等于（ ）。\n"
+            "A. f'(0)\nB. 0\nC. 1\nD. 不存在\n"
+            "二、解答题\n"
+            "1. 已知矩阵 A 对称正定，试证明 A 的全部特征值均为正数，并求其逆矩阵特征值。\n"
+            "参考答案：\n"
+            "1. A\n"
+        )
+        async with sessions.begin() as db:
+            db.add(Material(
+                id=88,
+                user_id=1,
+                title="2024高等数学真题.pdf",
+                file_type="pdf",
+                doc_role="exam",
+                content=exam_content,
+                content_status="extracted",
+            ))
+
+        def _exam_handler(_idx: int, prompt: str) -> str:
+            req = json.loads(prompt)
+            analyses = []
+            for it in req["items"]:
+                no = str(it["item_no"])
+                if "可导" in it["stem"]:
+                    analyses.append({
+                        "item_no": no,
+                        "target_concept": "导数定义与极限",
+                        "structural_signature": "利用导数定义求商式极限",
+                        "key_condition": "f(x) 在 x=0 处可导且 f(0)=0",
+                        "novel_vs_sibling": True,
+                        "given": ["f(x) 在 x=0 可导", "f(0)=0"],
+                        "missing": ["隐含增量形式"],
+                        "trap": "忽略 f(0)=0 条件",
+                    })
+                else:
+                    analyses.append({
+                        "item_no": no,
+                        "target_concept": "对称正定矩阵特征值",
+                        "given": ["A 对称正定"],
+                        "missing": ["x^T A x > 0 对任意非零向量成立"],
+                        "trap": "漏写非零向量前提",
+                    })
+            return json.dumps({
+                "summary_index": "覆盖导数定义与对称正定矩阵特征值两大高频考点",
+                "high_freq_topics": [{"topic": "微积分与线代基础", "item_nos": [it["item_no"] for it in req["items"]]}],
+                "if_then_heuristics": [{"trigger": "见对称正定", "strategy": "用二次型正定性证特征值>0", "boundary": "需非零向量"}],
+                "examiner_traps": ["漏写非零向量前提"],
+                "counterfactual_variants": ["将正定改为半正定则特征值可为 0"],
+                "item_analyses": analyses,
+            }, ensure_ascii=False)
+
+        exam_provider = _make_provider(model="gpt-5", handler=_exam_handler)
+        res = await run_exam_distillation(sessions, 1, 88, now=NOW, provider_override=exam_provider, force=True)
+        assert res["status"] == "completed"
+        assert res["tier1_projected"] == 2
+        assert len(exam_provider.calls) == 1
+
+        async with sessions() as db:
+            q_sources = list((await db.scalars(
+                select(QuestionSource)
+                .where(QuestionSource.user_id == 1, QuestionSource.source_id == 88, QuestionSource.is_active.is_(True))
+                .order_by(QuestionSource.id.asc())
+            )).all())
+            assert len(q_sources) == 2
+
+            t1_rows = list((await db.scalars(
+                select(QuestionAnalysis)
+                .where(
+                    QuestionAnalysis.user_id == 1,
+                    QuestionAnalysis.question_source_id.in_([int(s.id) for s in q_sources]),
+                    QuestionAnalysis.tier == TIER1_SCAN,
+                    QuestionAnalysis.analyzer_version == ANALYZER_VERSION,
+                )
+                .order_by(QuestionAnalysis.question_source_id.asc())
+            )).all())
+            assert len(t1_rows) == 2
+            tags_by_sid = {int(a.question_source_id): a for a in t1_rows}
+            for src in q_sources:
+                ana = tags_by_sid[int(src.id)]
+                assert ana.status == "ready"
+                assert ana.item_revision == src.item_revision
+                assert ana.payload_json.get("projected_from") == "exam_distillation"
+                if "可导" in src.stem:
+                    assert ana.capability_tag == "导数定义与极限"
+                    assert ana.payload_json.get("key_condition") == "f(x) 在 x=0 处可导且 f(0)=0"
+                else:
+                    assert ana.capability_tag == "对称正定矩阵特征值"
+                    assert "非零向量" in (ana.payload_json.get("key_condition") or "")
+
+            # No duplicate Tier-1 LLM job was enqueued!
+            qt1_job = await db.scalar(
+                select(AgentJob).where(
+                    AgentJob.user_id == 1,
+                    AgentJob.agent == QUESTION_TIER1_AGENT,
+                    AgentJob.task == QUESTION_TIER1_TASK,
+                )
+            )
+            assert qt1_job is None
+
+        # Running idle Tier-1 worker with an exploding provider MUST do 0 LLM calls on already-projected exam 88
+        def _boom_handler(_idx: int, _prompt: str) -> str:
+            raise AssertionError("Should never invoke LLM when exam distillation already projected Tier-1!")
+
+        boom_provider = _make_provider(model="gpt-5", handler=_boom_handler)
+        assert await run_due_tier1_question_scans(sessions, limit=2, now=NOW, provider_override=boom_provider) == 0
+
+        # Protect user-corrected answers & reserved locks when re-syncing QuestionSource
+        async with sessions.begin() as db:
+            mat = await db.get(Material, 88)
+            first_src = (await db.scalars(
+                select(QuestionSource).where(QuestionSource.user_id == 1, QuestionSource.source_id == 88).order_by(QuestionSource.id.asc())
+            )).first()
+            assert first_src is not None
+            first_src.answer_origin = "user_corrected"
+            first_src.official_answer = "B"
+            first_src.usability_level = "reserved"
+            saved_rev = first_src.item_revision
+            await db.flush()
+            await sync_material_question_sources(db, 1, mat, source_kind="exam")
+            await db.flush()
+            reloaded = await db.get(QuestionSource, first_src.id)
+            assert reloaded is not None
+            assert reloaded.answer_origin == "user_corrected"
+            assert reloaded.official_answer == "B"
+            assert reloaded.usability_level == "reserved"
+            assert reloaded.item_revision == saved_rev
+
+        # Pre-existing legacy exam distillation (no Tier-1 rows yet) backfills with 0 LLM tokens!
+        async with sessions.begin() as db:
+            mat_old = Material(
+                id=89,
+                user_id=1,
+                title="2023真题老卷.pdf",
+                file_type="pdf",
+                doc_role="exam",
+                content="1. 求方程 x^2 - 1 = 0 的全部实数解。\n参考答案：1. x=1 或 x=-1",
+                content_status="extracted",
+            )
+            db.add(mat_old)
+            await db.flush()
+            old_srcs = await sync_material_question_sources(db, 1, mat_old, source_kind="exam")
+            assert len(old_srcs) == 1
+            from app.services.material_distillation_service import content_hash as _ch
+            db.add(MaterialDistillation(
+                user_id=1,
+                material_id=89,
+                chapter_id=None,
+                scope="exam",
+                scope_key="exam",
+                source_hash=_ch(mat_old.content),
+                extractor_version="v2",
+                status="auto_verified",
+                summary_index="一元二次方程求解",
+                payload_json={
+                    "summary_index": "一元二次方程求解",
+                    "item_analyses": [{
+                        "item_no": "1",
+                        "target_concept": "一元二次方程求根",
+                        "given": ["x^2 - 1 = 0"],
+                        "missing": ["注意正负两根"],
+                        "trap": "漏掉负根",
+                    }],
+                },
+                model_name="legacy-exam-model",
+                created_at=NOW,
+                updated_at=NOW,
+            ))
+            await db.flush()
+            assert await enqueue_tier1_question_scan(db, 1, 89, delay_seconds=0, now=NOW) is True
+
+        # Worker completes the queued job via 0-token projection without calling boom_provider!
+        done_n = await run_due_tier1_question_scans(sessions, limit=2, now=NOW, provider_override=boom_provider)
+        assert done_n == 1
+        assert len(boom_provider.calls) == 0
+
+        async with sessions() as db:
+            old_t1 = await db.scalar(
+                select(QuestionAnalysis).where(
+                    QuestionAnalysis.user_id == 1,
+                    QuestionAnalysis.question_source_id == old_srcs[0].id,
+                    QuestionAnalysis.tier == TIER1_SCAN,
+                )
+            )
+            assert old_t1 is not None
+            assert old_t1.status == "ready"
+            assert old_t1.capability_tag == "一元二次方程求根"
+    finally:
+        await engine.dispose()

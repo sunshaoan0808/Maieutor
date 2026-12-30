@@ -1663,6 +1663,379 @@ async def _list_pending_tier1_sources(
     ]
 
 
+_NORM_ITEM_NO_PREFIX_RE = re.compile(r"^(?:第\s*|Q\s*)", re.I)
+_NORM_ITEM_NO_SUFFIX_RE = re.compile(r"(?:\s*题|[.．、:：]+)$")
+_LOCATOR_Q_RE = re.compile(r"q(\d+)", re.I)
+
+
+def _normalize_exam_item_no(raw: Any) -> str:
+    s = unicodedata.normalize("NFKC", str(raw or "")).strip()
+    if not s:
+        return ""
+    s = s.replace("（", "(").replace("）", ")")
+    s = _NORM_ITEM_NO_PREFIX_RE.sub("", s)
+    s = _NORM_ITEM_NO_SUFFIX_RE.sub("", s).strip()
+    if s.isdigit():
+        s = str(int(s))
+    return s
+
+
+def _stem_char_bigrams(text: str) -> set[str]:
+    cleaned = re.sub(r"\s+", "", unicodedata.normalize("NFKC", str(text or "")).lower())
+    if len(cleaned) < 2:
+        return {cleaned} if cleaned else set()
+    return {cleaned[i : i + 2] for i in range(len(cleaned) - 1)}
+
+
+def _stem_similarity(a: str, b: str) -> float:
+    na = re.sub(r"\s+", "", unicodedata.normalize("NFKC", str(a or "")).lower())
+    nb = re.sub(r"\s+", "", unicodedata.normalize("NFKC", str(b or "")).lower())
+    if not na or not nb:
+        return 0.0
+    if na == nb:
+        return 1.0
+    if len(na) >= 8 and len(nb) >= 8 and (na in nb or nb in na):
+        return 0.92
+    ba, bb = _stem_char_bigrams(na), _stem_char_bigrams(nb)
+    if not ba or not bb:
+        return 0.0
+    return len(ba & bb) / len(ba | bb)
+
+
+async def project_exam_playbook_to_tier1(
+    db: AsyncSession,
+    user_id: int,
+    material_id: int,
+    *,
+    distillation_row: Any = None,
+    sources: Sequence[QuestionSource] | None = None,
+    force: bool = False,
+    now: datetime | None = None,
+) -> dict[str, int]:
+    """Zero-token projection from MaterialDistillation(scope='exam') to QuestionAnalysis(tier='tier1_scan').
+
+    Maps exam `item_analyses` onto active non-disputed `QuestionSource` rows with:
+    - Stem-verified disambiguation for duplicate section numbers (`1` vs `1_11`) & sub-questions (`part_path`);
+    - Server-enforced usability (`_enforce_usability_level(..., vision_enabled=False)`);
+    - Full protection for `disputed`, `disabled`, `reserved`, and existing vision/ready Tier-1 analyses.
+    """
+    from app.models.material import Material
+    from app.models.material_distillation import MaterialDistillation
+    from app.services.material_distillation_service import prefer_current_extractor_version_order
+
+    uid = int(user_id)
+    mid = int(material_id)
+    current = to_db_utc(now) if now is not None else utc_now_db()
+
+    row = distillation_row
+    if row is None:
+        row = await db.scalar(
+            select(MaterialDistillation)
+            .where(
+                MaterialDistillation.user_id == uid,
+                MaterialDistillation.material_id == mid,
+                MaterialDistillation.scope == "exam",
+                MaterialDistillation.scope_key == "exam",
+                MaterialDistillation.status.in_(("auto_verified", "human_confirmed")),
+            )
+            .order_by(
+                prefer_current_extractor_version_order(),
+                MaterialDistillation.updated_at.desc(),
+                MaterialDistillation.id.desc(),
+            )
+            .limit(1)
+        )
+    if row is None or not isinstance(row.payload_json, dict):
+        return {"projected": 0, "skipped": 0, "unmatched": 0}
+
+    # If reading a human-locked/older distillation without explicit row pass-in, ensure hash still matches live content.
+    if distillation_row is None and row.source_hash:
+        live_mat = await db.scalar(
+            select(Material).where(Material.id == mid, Material.user_id == uid)
+        )
+        if live_mat is not None:
+            mat_hash = content_hash(str(live_mat.content or "").strip())
+            if mat_hash and str(row.source_hash) != mat_hash:
+                return {"projected": 0, "skipped": 0, "unmatched": 0}
+
+    payload = row.payload_json
+    raw_analyses = payload.get("item_analyses")
+    if not isinstance(raw_analyses, list) or not raw_analyses:
+        return {"projected": 0, "skipped": 0, "unmatched": 0}
+
+    if sources is None:
+        src_list = list((await db.scalars(
+            select(QuestionSource)
+            .where(
+                QuestionSource.user_id == uid,
+                QuestionSource.source_id == mid,
+                QuestionSource.is_active.is_(True),
+            )
+            .order_by(QuestionSource.id.asc())
+        )).all())
+    else:
+        src_list = [s for s in sources if bool(getattr(s, "is_active", True))]
+    if not src_list:
+        return {"projected": 0, "skipped": 0, "unmatched": 0}
+
+    # Build lookup maps from item_analyses + high_freq_topics + split_items bridge
+    analyses_exact: dict[str, dict[str, Any]] = {}
+    analyses_norm: dict[str, list[tuple[str, dict[str, Any]]]] = {}
+    for entry in raw_analyses:
+        if not isinstance(entry, dict):
+            continue
+        raw_no = str(entry.get("item_no") or "").strip()
+        if not raw_no:
+            continue
+        analyses_exact[raw_no] = entry
+        norm_no = _normalize_exam_item_no(raw_no)
+        if norm_no:
+            analyses_norm.setdefault(norm_no, []).append((raw_no, entry))
+            base_no = norm_no.split("_", 1)[0]
+            if base_no and base_no != norm_no:
+                analyses_norm.setdefault(base_no, []).append((raw_no, entry))
+
+    topic_by_no: dict[str, str] = {}
+    for t in (payload.get("high_freq_topics") if isinstance(payload.get("high_freq_topics"), list) else []):
+        if not isinstance(t, dict):
+            continue
+        topic_name = str(t.get("topic") or "").strip()[:120]
+        if not topic_name:
+            continue
+        for tno in (t.get("item_nos") or []):
+            for k in (str(tno or "").strip(), _normalize_exam_item_no(tno)):
+                if k and k not in topic_by_no:
+                    topic_by_no[k] = topic_name
+
+    split_stem_by_no: dict[str, str] = {}
+    for si in (payload.get("split_items") if isinstance(payload.get("split_items"), list) else []):
+        if isinstance(si, dict):
+            s_no = str(si.get("item_no") or "").strip()
+            s_stem = str(si.get("stem") or "").strip()
+            if s_no and s_stem and s_no not in split_stem_by_no:
+                split_stem_by_no[s_no] = s_stem
+
+    item_no_counts: dict[str, int] = {}
+    for s in src_list:
+        nk = _normalize_exam_item_no(s.item_no)
+        item_no_counts[nk] = item_no_counts.get(nk, 0) + 1
+
+    # Load ALL existing Tier-1 rows for these sources without filtering status (prevents UniqueConstraint violations)
+    existing_rows = list((await db.scalars(
+        select(QuestionAnalysis).where(
+            QuestionAnalysis.user_id == uid,
+            QuestionAnalysis.question_source_id.in_([int(s.id) for s in src_list]),
+            QuestionAnalysis.tier == TIER1_SCAN,
+            QuestionAnalysis.analyzer_version == ANALYZER_VERSION,
+        )
+    )).all())
+    existing_by_key = {
+        (int(a.question_source_id), str(a.item_revision)): a
+        for a in existing_rows
+    }
+
+    summary_index = str(payload.get("summary_index") or getattr(row, "summary_index", "") or "").strip()[:400]
+    model_name = str(getattr(row, "model_name", None) or "exam_playbook_projection")[:120]
+    exam_distill_id = int(row.id) if getattr(row, "id", None) is not None else None
+
+    seen_fingerprints: set[tuple[str, str]] = set()
+    projected = 0
+    skipped = 0
+    unmatched = 0
+
+    for src in src_list:
+        if str(src.dispute_state or "none") == "disputed":
+            skipped += 1
+            continue
+
+        key = (int(src.id), str(src.item_revision))
+        existing_row = existing_by_key.get(key)
+        if existing_row is not None:
+            if existing_row.status in ("disputed", "disabled", "human_confirmed"):
+                skipped += 1
+                continue
+            if not force and existing_row.status in ("ready", "needs_check"):
+                skipped += 1
+                continue
+            if force and isinstance(existing_row.payload_json, dict) and existing_row.payload_json.get("vision_used") is True:
+                skipped += 1
+                continue
+
+        raw_src_no = str(src.item_no or "").strip()
+        norm_src_no = _normalize_exam_item_no(raw_src_no)
+        part_path = str(src.part_path or "").strip()
+        is_ambiguous_no = item_no_counts.get(norm_src_no, 0) > 1
+
+        matched_no: str | None = None
+        matched_entry: dict[str, Any] | None = None
+
+        # Step A: Stem-verified match via split_items when item_no is duplicated or sub-question split
+        if split_stem_by_no and (is_ambiguous_no or (part_path and raw_src_no not in analyses_exact)):
+            src_text = f"{src.shared_context or ''}\n{src.stem or ''}".strip()
+            best_score = 0.0
+            best_pair: tuple[str, dict[str, Any]] | None = None
+            cand_pairs = analyses_norm.get(norm_src_no) or list(analyses_exact.items())
+            for cand_no, cand_entry in cand_pairs:
+                cand_stem = split_stem_by_no.get(cand_no, "")
+                if not cand_stem:
+                    continue
+                score = max(_stem_similarity(src.stem or "", cand_stem), _stem_similarity(src_text, cand_stem))
+                if score > best_score:
+                    best_score = score
+                    best_pair = (cand_no, cand_entry)
+            if best_pair is not None and best_score >= 0.55:
+                matched_no, matched_entry = best_pair
+
+        # Step B: Direct / normalized item_no match when unambiguous
+        if matched_entry is None and not is_ambiguous_no:
+            if raw_src_no in analyses_exact:
+                matched_no, matched_entry = raw_src_no, analyses_exact[raw_src_no]
+            elif norm_src_no in analyses_norm and len(analyses_norm[norm_src_no]) == 1:
+                matched_no, matched_entry = analyses_norm[norm_src_no][0]
+
+        # Step C: Sub-question parent fallback (e.g. src.item_no='15(1)', part_path='(1)' -> parent '15')
+        if matched_entry is None and part_path:
+            parent_raw = raw_src_no[: -len(part_path)].strip() if raw_src_no.endswith(part_path) else ""
+            if not parent_raw:
+                m_loc = _LOCATOR_Q_RE.search(str(src.locator or ""))
+                if m_loc:
+                    parent_raw = m_loc.group(1)
+            parent_norm = _normalize_exam_item_no(parent_raw)
+            if parent_raw and parent_raw in analyses_exact:
+                matched_no, matched_entry = parent_raw, analyses_exact[parent_raw]
+            elif parent_norm and parent_norm in analyses_norm:
+                cands = analyses_norm[parent_norm]
+                if len(cands) == 1:
+                    matched_no, matched_entry = cands[0]
+                elif split_stem_by_no and src.shared_context:
+                    best_s = 0.0
+                    for c_no, c_ent in cands:
+                        sc = _stem_similarity(src.shared_context, split_stem_by_no.get(c_no, ""))
+                        if sc > best_s:
+                            best_s = sc
+                            matched_no, matched_entry = c_no, c_ent
+
+        if matched_entry is None or matched_no is None:
+            unmatched += 1
+            continue
+
+        target_concept = str(matched_entry.get("target_concept") or "").strip()
+        given_list = [str(x).strip() for x in (matched_entry.get("given") or []) if str(x).strip()]
+        missing_list = [str(x).strip() for x in (matched_entry.get("missing") or []) if str(x).strip()]
+        trap_text = str(matched_entry.get("trap") or "").strip()
+
+        capability_tag = (
+            target_concept
+            or topic_by_no.get(matched_no)
+            or topic_by_no.get(_normalize_exam_item_no(matched_no))
+            or ""
+        )[:120]
+
+        key_condition = str(matched_entry.get("key_condition") or "").strip()[:240]
+        if not key_condition:
+            if missing_list:
+                key_condition = "；".join(missing_list[:2])[:240]
+            elif given_list:
+                key_condition = "；".join(given_list[:2])[:240]
+
+        structural_signature = str(matched_entry.get("structural_signature") or "").strip()[:320]
+        if not structural_signature:
+            sig_parts: list[str] = []
+            if target_concept:
+                sig_parts.append(target_concept)
+            if given_list:
+                sig_parts.append(f"条件：{'；'.join(given_list[:3])}")
+            if missing_list:
+                sig_parts.append(f"关键边界：{'；'.join(missing_list[:2])}")
+            if trap_text:
+                sig_parts.append(f"陷阱：{trap_text}")
+            structural_signature = "；".join(sig_parts)[:320]
+
+        # Guard: skip blank entries so real Tier-1 fallback can cover them.
+        if not (capability_tag or structural_signature or key_condition):
+            unmatched += 1
+            continue
+
+        diff_signals: list[str] = []
+        for s_item in ([trap_text] if trap_text else []) + missing_list:
+            if s_item and s_item not in diff_signals:
+                diff_signals.append(s_item)
+
+        raw_novel = matched_entry.get("novel_vs_sibling")
+        if isinstance(raw_novel, bool):
+            novel_vs_sibling = raw_novel
+        elif part_path or not capability_tag:
+            novel_vs_sibling = True
+        else:
+            fp = (capability_tag.casefold(), (key_condition or structural_signature).casefold())
+            novel_vs_sibling = fp not in seen_fingerprints
+            seen_fingerprints.add(fp)
+
+        has_page_images = bool(src.page_image_refs)
+        usability = _enforce_usability_level(
+            source_usability=str(src.usability_level or "practice"),
+            answer_origin=str(src.answer_origin or "none"),
+            official_answer=str(src.official_answer or ""),
+            needs_visual=bool(src.needs_visual),
+            vision_enabled=False,
+            has_page_images=has_page_images,
+            dispute_state=str(src.dispute_state or "none"),
+        )
+        row_status = "needs_check" if usability == "needs_check" else "ready"
+        needs_review_reason = "needs_visual_model" if bool(src.needs_visual) else ""
+
+        t1_payload = {
+            "item_id": str(src.id),
+            "capability_tag": capability_tag,
+            "structural_signature": structural_signature,
+            "key_condition": key_condition,
+            "novel_vs_sibling": novel_vs_sibling,
+            "difficulty_signals": diff_signals,
+            "needs_review_reason": needs_review_reason,
+            "needs_visual": bool(src.needs_visual),
+            "vision_used": False,
+            "answer_origin": str(src.answer_origin or "none"),
+            "summary_index": summary_index,
+            "projected_from": "exam_distillation",
+            "exam_distillation_id": exam_distill_id,
+            "exam_item_no": matched_no,
+        }
+
+        if existing_row is None:
+            new_ana = QuestionAnalysis(
+                user_id=uid,
+                question_source_id=int(src.id),
+                item_revision=str(src.item_revision),
+                tier=TIER1_SCAN,
+                analyzer_version=ANALYZER_VERSION,
+                status=row_status,
+                usability_level=usability,
+                capability_tag=capability_tag,
+                structural_signature=structural_signature,
+                novel_vs_sibling=novel_vs_sibling,
+                payload_json=t1_payload,
+                model_name=model_name,
+                created_at=current,
+                updated_at=current,
+            )
+            db.add(new_ana)
+            existing_by_key[key] = new_ana
+        else:
+            existing_row.status = row_status
+            existing_row.usability_level = usability
+            existing_row.capability_tag = capability_tag
+            existing_row.structural_signature = structural_signature
+            existing_row.novel_vs_sibling = novel_vs_sibling
+            existing_row.payload_json = t1_payload
+            existing_row.model_name = model_name
+            existing_row.updated_at = current
+        projected += 1
+
+    if projected > 0:
+        await db.flush()
+    return {"projected": projected, "skipped": skipped, "unmatched": unmatched}
+
+
 async def enqueue_tier1_question_scan(
     db: AsyncSession,
     user_id: int,
@@ -1772,6 +2145,24 @@ async def _discover_and_enqueue_unindexed_tier1_scans(
             break
         uid = int(uid_raw)
         mid = int(mid_raw)
+        # Never race an in-flight or queued exam distillation (exam distillation projects Tier-1 with 0 extra tokens)
+        active_exam_job = await db.scalar(
+            select(AgentJob.id).where(
+                AgentJob.user_id == uid,
+                AgentJob.agent == "exam_distill",
+                AgentJob.task == "distill_exam",
+                AgentJob.status.in_(("pending", "running")),
+                AgentJob.run_key.like(f"examdistill:{uid}:{mid}:%"),
+            ).limit(1)
+        )
+        if active_exam_job is not None:
+            continue
+        # Zero-token backfill: if this material already has an exam distillation, project it now without LLM calls
+        proj_res = await project_exam_playbook_to_tier1(db, uid, mid, force=False, now=current)
+        if proj_res.get("projected", 0) > 0:
+            still_pending = await _list_pending_tier1_sources(db, uid, material_id=mid)
+            if not still_pending:
+                continue
         # Skip if already queued/running or recently attempted for this material
         recent_job = await db.scalar(
             select(AgentJob).where(
@@ -1884,6 +2275,33 @@ async def run_due_tier1_question_scans(
             pending_sources = await _list_pending_tier1_sources(
                 db, uid, material_id=mid, chapter_id=cid,
             )
+            if pending_sources and mid is not None and cid is None:
+                # Defer if exam distillation is pending/running for this material to avoid double-spending tokens.
+                active_exam = await db.scalar(
+                    select(AgentJob.id).where(
+                        AgentJob.user_id == uid,
+                        AgentJob.agent == "exam_distill",
+                        AgentJob.task == "distill_exam",
+                        AgentJob.status.in_(("pending", "running")),
+                        AgentJob.run_key.like(f"examdistill:{uid}:{mid}:%"),
+                    ).limit(1)
+                )
+                if active_exam is not None:
+                    locked.scheduled_for = claim_now + timedelta(minutes=2)
+                    locked.result = {
+                        "status": "skipped",
+                        "reason": "waiting_for_exam_distillation",
+                        "updated_at": to_utc_iso(claim_now),
+                    }
+                    continue
+                # Zero-token projection from existing exam distillation before ever calling an LLM.
+                proj = await project_exam_playbook_to_tier1(
+                    db, uid, mid, sources=pending_sources, force=False, now=claim_now,
+                )
+                if proj.get("projected", 0) > 0:
+                    pending_sources = await _list_pending_tier1_sources(
+                        db, uid, material_id=mid, chapter_id=cid,
+                    )
             if not pending_sources:
                 locked.status = "completed"
                 locked.started_at = claim_now
@@ -1894,7 +2312,7 @@ async def run_due_tier1_question_scans(
                     "status": "completed",
                     "scanned": 0,
                     "skipped": 0,
-                    "reason": "already_indexed",
+                    "reason": "projected_from_exam_distillation" if (mid is not None and cid is None) else "already_indexed",
                 }
                 processed += 1
                 continue

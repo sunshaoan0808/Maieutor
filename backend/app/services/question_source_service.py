@@ -1171,20 +1171,24 @@ async def sync_material_question_sources(
         if existing is not None:
             existing.chapter_id = chapter_id
             existing.item_no = item_no
-            existing.item_revision = item_revision
             existing.parent_ref = parent_ref
             existing.shared_context = shared_context
             existing.stem = stem
             existing.options_json = options_json
-            existing.official_answer = official_answer
-            existing.answer_origin = answer_origin
-            existing.answer_source_ref = answer_source_ref_val
             existing.page_no = page_no
             existing.line_no = line_no
             existing.page_image_refs = page_image_refs_val
             existing.needs_visual = needs_visual
-            existing.usability_level = usability_level
             existing.is_active = True
+            # Preserve user-corrected answers, active disputes, and reserved exam locks across re-syncs.
+            if existing.answer_origin != "user_corrected":
+                existing.item_revision = item_revision
+                existing.official_answer = official_answer
+                existing.answer_origin = answer_origin
+                existing.answer_source_ref = answer_source_ref_val
+            if existing.dispute_state != "disputed" and existing.usability_level != "reserved":
+                if existing.answer_origin != "user_corrected":
+                    existing.usability_level = usability_level
         else:
             new_row = QuestionSource(
                 user_id=user_id,

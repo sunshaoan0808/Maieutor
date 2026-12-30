@@ -5,6 +5,28 @@
 
 ---
 
+## 2026-12-31 统一题目蒸馏与考点索引底座：纯试卷蒸馏 0 Token 直写通用考点索引（消除双花钱）
+
+- **发现来源**：产品主理人深度架构复盘（指出“知识点与题目可以分轨蒸馏、但考点索引应当直接复用蒸馏底座，不应让试卷白白重复扫两遍”）。
+- **问题现象（用户痛点）**：
+  1. **纯试卷/真题此前存在“双蒸”浪费**：`run_exam_distillation()` 已经调用大模型逐题分析了每道题的 `target_concept / given / missing / trap`，却只写进了老表 `MaterialDistillation(scope="exam")`，未同步投影到通用考点索引表 `QuestionAnalysis(tier="tier1_scan")`；导致后台静默轻扫在试卷刚蒸完后立刻又调一次大模型重扫整卷；
+  2. **重扫同步可能误覆用户纠错与保留题标记**：`sync_material_question_sources()` 在同版本重建时直接覆盖 `official_answer / answer_origin / usability_level`。
+- **真实根因**：
+  1. `exam_distillation_service.py` 在大模型调用前过早同步 Tier-0 并立即入队 `qtier1` 任务，且持久化完 `MaterialDistillation(scope="exam")` 后缺少向 `QuestionAnalysis(tier="tier1_scan")` 的 0 Token 投影步骤；
+  2. `question_distillation_service.py` 的后台自动发现器未检查是否有进行中的 `exam_distill` 任务或可 0 Token 投影的存量试卷蒸馏。
+- **解决思路与落地方式**：
+  1. **双轨分蒸 + 统一底座 0 Token 投影**（`backend/app/services/exam_distillation_service.py`、`backend/app/services/question_distillation_service.py`）：
+     - 教材/讲义继续由 `partition_textbook_content()` 将正文与课后习题干净分轨（正文蒸知识卡、课后题后台静默建考点索引，互不重叠）；
+     - 扩展试卷蒸馏 `ExamItemAnalysisSchema`（兼容老字段，可选直出 `structural_signature / key_condition / novel_vs_sibling`），并在试卷蒸馏落盘后直接调用 `project_exam_playbook_to_tier1()`，按题号与题干双校验（支持跨大题重复题号 `1` / `1_11` 与子问 `15(1)`）**0 Token 直写 `QuestionAnalysis(tier="tier1_scan")`**，自动供高频考法图谱、专项练题、章节测验与 AI 教练通用；
+     - 只有极少数未匹配上的漏网题才会排队走后台静默补扫，若全部覆盖则直接完结待扫任务、零额外大模型调用；
+  2. **存量老试卷 0 Token 自动回填 & 竞态防护**：
+     - 后台发现器与执行器自动避让运行中的 `exam_distill` 任务，并在调用大模型前优先 0 Token 从已有 `MaterialDistillation(scope="exam")` 回填；
+  3. **纠错与保留题写保护**（`backend/app/services/question_source_service.py`）：
+     - 同步题源时严格保留用户手工纠正答案（`answer_origin="user_corrected"`）、争议标记与 `reserved` 考核保留锁，绝不覆盖。
+- **宣传 / 复盘亮点**：教材正文与习题、真题试卷彻底实现“分轨蒸馏、统一底座”——试卷蒸馏完 0 额外 Token 自动点亮全套高频考法图谱与精准抽题索引，既省一半 Token 又全静默零打扰。
+
+---
+
 ## 2026-12-30 题源考点索引（Tier-1 轻扫）全面静默后台化，移除页面「一键轻扫 / 待轻扫」技术按钮
 
 - **发现来源**：真实用户反馈（用户在阅读资料页面看到「待轻扫 N 题 / 一键轻扫」按钮，第一眼误解为“一键清扫”，不理解这是什么内部工序，指出建立考点索引应该静默后台完成、直接让用户享受出题与考法图谱成果，而不应暴露给用户手动点击）。

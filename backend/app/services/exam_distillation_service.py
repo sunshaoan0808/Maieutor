@@ -112,7 +112,7 @@ EXAM_SYSTEM_PROMPT = (
     '"if_then_heuristics":[{"trigger":"题干出现什么题眼/条件","strategy":"优先尝试什么解法","boundary":"失效或易错边界"}],'
     '"examiner_traps":["..."],'
     '"counterfactual_variants":["把哪个条件改掉后解法会完全切换"],'
-    '"item_analyses":[{"item_no":"1","target_concept":"...","given":["..."],"missing":["..."],"trap":"..."}]}'
+    '"item_analyses":[{"item_no":"1","target_concept":"...","structural_signature":"一句话概括本题考法结构与决定条件","key_condition":"最容易漏掉或改变解法的决定性条件","novel_vs_sibling":true,"given":["..."],"missing":["..."],"trap":"..."}]}'
 )
 
 
@@ -159,6 +159,9 @@ class ExamHeuristicSchema(BaseModel):
 class ExamItemAnalysisSchema(BaseModel):
     item_no: str = Field(min_length=1, max_length=32)
     target_concept: str = Field(default="", max_length=240)
+    structural_signature: str = Field(default="", max_length=320)
+    key_condition: str = Field(default="", max_length=240)
+    novel_vs_sibling: bool | None = None
     given: list[str] = Field(default_factory=list)
     missing: list[str] = Field(default_factory=list)
     trap: str = Field(default="", max_length=400)
@@ -205,14 +208,24 @@ def _sanitize_exam_raw(raw: dict[str, Any]) -> dict[str, Any]:
     analyses = []
     for a in (raw.get("item_analyses") if isinstance(raw.get("item_analyses"), list) else []):
         if isinstance(a, dict) and _s(a.get("item_no"), 32):
-            analyses.append({
+            raw_novel = a.get("novel_vs_sibling")
+            item_entry: dict[str, Any] = {
                 "item_no": _s(a.get("item_no"), 32),
                 "target_concept": _s(a.get("target_concept"), 240),
                 # Preserve all conditions and full tail text (never cap at 6 items or 160 chars).
                 "given": _sl(a.get("given")),
                 "missing": _sl(a.get("missing")),
                 "trap": _s(a.get("trap"), 400),
-            })
+            }
+            sig_val = _s(a.get("structural_signature"), 320)
+            if sig_val:
+                item_entry["structural_signature"] = sig_val
+            kc_val = _s(a.get("key_condition"), 240)
+            if kc_val:
+                item_entry["key_condition"] = kc_val
+            if isinstance(raw_novel, bool):
+                item_entry["novel_vs_sibling"] = raw_novel
+            analyses.append(item_entry)
     return {
         "summary_index": _s(raw.get("summary_index"), 800),
         "high_freq_topics": topics,
@@ -941,9 +954,6 @@ async def _try_sync_tier0_exam_sources(
                 mat,
                 source_kind="exam",
             )
-            if synced:
-                from app.services.question_distillation_service import enqueue_tier1_question_scan
-                await enqueue_tier1_question_scan(db, int(user_id), int(material_id), delay_seconds=10)
             return len(synced or [])
     except Exception as exc:
         logger.debug(
@@ -1033,9 +1043,6 @@ async def run_exam_distillation(
                 owns_provider = True
             except Exception:
                 return {"status": "skipped", "reason": "no_provider"}
-
-    # Sync Tier 0 QuestionSource rows in a short transaction before releasing all DB locks.
-    await _try_sync_tier0_exam_sources(sessions, user_id, material_id)
 
     model_name = str(getattr(provider, "model", type(provider).__name__))[:120]
     timeout = resolve_silent_timeout(
@@ -1244,6 +1251,72 @@ async def run_exam_distillation(
         banked_count = await _sync_reliable_exam_questions(
             db, user_id, live_mat, items, analyses_by_no, s_hash,
         )
+        # Project exam distillation directly into the unified Tier-0/Tier-1 question index (0 extra LLM tokens),
+        # and only queue silent Tier-1 LLM fallback for any uncovered residual sources.
+        tier1_projected = 0
+        try:
+            async with db.begin_nested():
+                from app.services.question_distillation_service import (
+                    ANALYZER_VERSION as _Q_ANALYZER_VER,
+                    QUESTION_TIER1_AGENT,
+                    QUESTION_TIER1_TASK,
+                    _list_pending_tier1_sources,
+                    enqueue_tier1_question_scan,
+                    project_exam_playbook_to_tier1,
+                )
+                from app.services.question_source_service import sync_material_question_sources
+
+                synced_sources = await sync_material_question_sources(
+                    db,
+                    int(user_id),
+                    live_mat,
+                    source_kind="exam",
+                )
+                proj_res = await project_exam_playbook_to_tier1(
+                    db,
+                    int(user_id),
+                    int(material_id),
+                    distillation_row=row,
+                    sources=synced_sources,
+                    force=force,
+                    now=current,
+                )
+                tier1_projected = int(proj_res.get("projected") or 0)
+                residual_pending = await _list_pending_tier1_sources(
+                    db, int(user_id), material_id=int(material_id),
+                )
+                if not residual_pending:
+                    stale_qt1 = await db.scalar(
+                        select(AgentJob).where(
+                            AgentJob.user_id == int(user_id),
+                            AgentJob.agent == QUESTION_TIER1_AGENT,
+                            AgentJob.task == QUESTION_TIER1_TASK,
+                            AgentJob.status == "pending",
+                            AgentJob.run_key == f"qtier1:{int(user_id)}:{int(material_id)}:all:{_Q_ANALYZER_VER}",
+                        ).limit(1)
+                    )
+                    if stale_qt1 is not None:
+                        stale_qt1.status = "completed"
+                        stale_qt1.started_at = current
+                        stale_qt1.finished_at = current
+                        stale_qt1.lease_owner = None
+                        stale_qt1.lease_expires_at = None
+                        stale_qt1.result = {
+                            "status": "completed",
+                            "scanned": 0,
+                            "projected": tier1_projected,
+                            "reason": "projected_from_exam_distillation",
+                        }
+                elif synced_sources:
+                    await enqueue_tier1_question_scan(
+                        db, int(user_id), int(material_id), delay_seconds=10, now=current,
+                    )
+        except Exception:
+            logger.debug(
+                "Zero-token exam->Tier1 projection skipped for material_id=%s",
+                material_id,
+                exc_info=True,
+            )
         db.add(AgentJob(
             id=uuid4().hex,
             user_id=user_id,
@@ -1258,6 +1331,7 @@ async def run_exam_distillation(
                 "material_id": int(material_id),
                 "split_items": len(items),
                 "banked_questions": banked_count,
+                "tier1_projected": tier1_projected,
                 "batches": len(prompt_batches),
                 "provider_fingerprint": cfg_fp,
                 "usage": {
@@ -1271,6 +1345,7 @@ async def run_exam_distillation(
             "distillation_id": int(row.id),
             "split_items": len(items),
             "banked_questions": banked_count,
+            "tier1_projected": tier1_projected,
             "batches": len(prompt_batches),
         }
 
