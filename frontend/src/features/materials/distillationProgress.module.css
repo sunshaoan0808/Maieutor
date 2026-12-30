@@ -1610,6 +1610,19 @@
   line-height: 1.45;
 }
 
+.upgradeFailureNotice {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.36rem;
+  padding: 0.44rem 0.6rem;
+  border-radius: 9px;
+  border: 0.5px solid color-mix(in srgb, var(--mx-danger, #d9483b) 32%, transparent);
+  background: color-mix(in srgb, var(--mx-danger, #d9483b) 8%, var(--mx-surface));
+  color: var(--mx-danger, #c63b2f);
+  font-size: 11.5px;
+  line-height: 1.45;
+}
+
 @keyframes mx-conc-tray-in {
   from {
     opacity: 0;

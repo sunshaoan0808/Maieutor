@@ -670,6 +670,8 @@ export interface DistillationUpgradeStatus {
   upgrade_percent?: number
   current_upgrading_titles?: string[]
   recently_completed_count?: number
+  recent_failed_count?: number
+  last_failure_reason?: string | null
 }
 
 export interface DistillationUpgradeTriggerResult {

@@ -414,6 +414,14 @@ export function DistillationUpgradeBanner({
       void qc.invalidateQueries({ queryKey: ['material', 'folder-distillation'] })
       void qc.invalidateQueries({ queryKey: ['concepts', 'graph'] })
       toast.success(tr('新版蒸馏升级已完成'))
+    } else if (prevUpgradingRef.current && !isUpgrading && hasLegacyUpgrades) {
+      void qc.invalidateQueries({ queryKey: ['material', 'distillation'] })
+      void qc.invalidateQueries({ queryKey: ['material', 'workspace'] })
+      toast.error(
+        status.last_failure_reason
+          ? trf('升级未完成：{0}', [status.last_failure_reason])
+          : tr('升级暂未完成，请展开查看原因或点击重试'),
+      )
     }
     prevUpgradingRef.current = isUpgrading
     prevCompletedRef.current = completedJobs
@@ -729,6 +737,12 @@ export function DistillationUpgradeBanner({
                     <div className={s.upgradeProtectedRow}>
                       <ShieldCheck size={12} strokeWidth={1.6} aria-hidden />
                       <span className="mx-num">{protectedText}</span>
+                    </div>
+                  )}
+
+                  {(status.recent_failed_count ?? 0) > 0 && status.last_failure_reason && (
+                    <div className={s.upgradeFailureNotice} role="alert">
+                      <span>{trf('上次升级未成功：{0}', [status.last_failure_reason])}</span>
                     </div>
                   )}
 

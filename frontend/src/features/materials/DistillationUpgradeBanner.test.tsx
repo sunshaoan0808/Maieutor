@@ -672,4 +672,28 @@ describe('BookDistillationBar upgrade notice', () => {
     await flushUi()
     expect(host.querySelector('input[type="range"][aria-label="蒸馏并发数"]')).toBeNull()
   })
+
+  it('surfaces last upgrade failure reason inside popover instead of silently resetting', async () => {
+    apiMocks.getDistillationUpgradeStatus.mockResolvedValue(
+      makeUpgradeStatus({
+        legacy_material_count: 1,
+        legacy_item_count: 1,
+        recent_failed_count: 1,
+        last_failure_reason: '模型响应超时（超长文档已启用自动分段并行，请点击重试）',
+      }),
+    )
+
+    renderWithQuery(<DistillationUpgradeBanner variant="header-pill" />)
+    await flushUi()
+
+    const trigger = host.querySelector<HTMLButtonElement>('button[aria-haspopup="dialog"]')
+    expect(trigger).toBeTruthy()
+    act(() => {
+      trigger!.click()
+    })
+
+    const popover = document.body.querySelector('[role="dialog"]')
+    expect(popover?.textContent).toContain('上次升级未成功')
+    expect(popover?.textContent).toContain('模型响应超时')
+  })
 })

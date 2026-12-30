@@ -616,3 +616,111 @@ async def test_parallel_map_reduce_segments_and_live_segment_progress(tmp_path, 
             assert "已完成 2/4 段" in prog["book"]["label"]
     finally:
         await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_monolithic_book_splits_even_on_1m_context_and_upgrade_failure_surfaces_reason(tmp_path):
+    """A 100k+ token unchaptered HTML book on a 1M-context reasoning model MUST split into
+    <=24k-token parallel Map-Reduce segments (never dumped into one 120s-timeout call),
+    and failed upgrade jobs must surface recent_failed_count + last_failure_reason."""
+    import json
+    from types import SimpleNamespace
+    import app.services.material_distillation_service as mds
+    from app.services.silent_ai_policy import resolve_silent_timeout
+
+    # 1) Reasoning cloud models get >= 240s timeout; standard cloud models keep 120s
+    reasoning_cloud = SimpleNamespace(
+        model="gemini-4-neon-xhigh",
+        api_protocol="responses",
+        base_url="https://api.example.com/v1",
+        provider_name="openai-grok",
+    )
+    plain_cloud = SimpleNamespace(
+        model="gpt-4o",
+        api_protocol="chat_completions",
+        base_url="https://api.openai.com/v1",
+        provider_name="openai",
+    )
+    assert resolve_silent_timeout(reasoning_cloud, default_timeout=120.0, local_timeout=420.0) == 240.0
+    assert resolve_silent_timeout(plain_cloud, default_timeout=120.0, local_timeout=420.0) == 120.0
+
+    # 2) Even with a 1,000,000-token context window, a ~75k-token multi-chapter blob splits into >=3 segments
+    chapter_blocks = []
+    for i in range(1, 7):
+        chapter_blocks.append(
+            f"# 第 {i} 章 核心机制\n\n"
+            + ("时间序列与智能体上下文工程强调状态隔离、边界校验与工具幂等性设计。" * 380)
+        )
+    huge_book = "\n\n".join(chapter_blocks)
+
+    seen_calls = 0
+
+    class _HugeCtxProvider:
+        model = "gemini-4-neon-xhigh"
+        api_protocol = "responses"
+        context_window = 1_000_000
+        max_output_tokens = 32_000
+
+        async def chat(self, messages, **_kwargs):
+            nonlocal seen_calls
+            seen_calls += 1
+            return json.dumps({
+                "summary_index": f"第{seen_calls}段摘要",
+                "concepts": [{
+                    "title": f"机制{seen_calls}",
+                    "quote": "时间序列与智能体上下文工程强调状态隔离、边界校验与工具幂等性设计",
+                    "requires": ["边界明确"],
+                    "supports": "稳定执行",
+                    "does_not_establish": ["无副作用保证"],
+                }],
+            }, ensure_ascii=False)
+
+    payload, verified_status, calls, _ = await mds._distill_text_segments(
+        _HugeCtxProvider(),
+        full_text=huge_book,
+        header="资料：《阅读.html》",
+        chapter_id=0,
+        source_hash_val="hugehash",
+        page_start=None,
+        timeout=240.0,
+        reasoning_budget=16384,
+        segment_concurrency=5,
+    )
+    assert calls >= 3
+    assert payload["segment_count"] == calls
+    assert verified_status == "auto_verified"
+
+    # 3) Recent failed upgrade job exposes recent_failed_count & plain-Chinese last_failure_reason
+    engine, sessions = await _make_sessions(tmp_path, "upgrade_fail_reason.db")
+    try:
+        now = utc_now_db()
+        doc_text = "智能体上下文工程与记忆隔离核心原理。" * 10
+        async with sessions.begin() as db:
+            db.add(User(id=1, username="uf", email="uf@test.invalid", hashed_password="x"))
+            await db.flush()
+            db.add(Material(id=263, user_id=1, title="阅读.html", file_type="html", content=doc_text, content_status="extracted"))
+            await db.flush()
+            db.add(MaterialDistillation(
+                user_id=1, material_id=263, chapter_id=None, scope="document", scope_key="doc",
+                source_hash=mds.content_hash(doc_text), extractor_version="v1",
+                status="auto_verified", summary_index="旧v1", payload_json={"summary_index": "旧v1"},
+                created_at=now, updated_at=now,
+            ))
+            db.add(AgentJob(
+                id="fail-upg-263", user_id=1, agent=mds.CHAPTER_DISTILL_AGENT, task="distill_document",
+                scenario=mds.CHAPTER_DISTILL_SCENARIO, status="failed",
+                run_key=f"docdistill:1:263:h:{mds.EXTRACTOR_VERSION}",
+                payload={"material_id": 263, "force": True, "preserve_human_confirmed": True},
+                started_at=now - timedelta(minutes=3),
+                finished_at=now - timedelta(minutes=1),
+                created_at=now - timedelta(minutes=3),
+                result={"status": "failed", "error": "TimeoutError"},
+            ))
+        async with sessions() as db:
+            st = await mds.get_legacy_distillation_upgrade_status(db, 1)
+            assert st["has_legacy_upgrades"] is True
+            assert st["is_upgrading"] is False
+            assert st["recent_failed_count"] == 1
+            assert st["last_failure_reason"] and "超时" in st["last_failure_reason"]
+    finally:
+        await engine.dispose()

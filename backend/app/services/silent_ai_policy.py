@@ -245,9 +245,11 @@ def resolve_silent_timeout(
     default_timeout: float,
     local_timeout: float,
 ) -> float:
-    """Select a relaxed timeout for local inference while preserving cloud defaults."""
+    """Select a relaxed timeout for local inference and cloud reasoning models."""
     if is_local_provider(provider):
         return float(max(default_timeout, local_timeout))
+    if _needs_reasoning_headroom(provider):
+        return float(max(default_timeout, 240.0))
     return float(default_timeout)
 
 

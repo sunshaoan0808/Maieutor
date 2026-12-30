@@ -70,7 +70,11 @@ BOOK_MIN_CHAPTERS = 3
 # model's resolved context/output window and segment losslessly only when truly oversized.
 MAX_CHAPTER_INPUT_CHARS = 12000
 MIN_DISTILLATION_INPUT_TOKENS = 1200
-MAX_DISTILLATION_SEGMENTS = 12
+# Optimal per-segment Map target (~32k-38k CJK chars, roughly one full textbook chapter):
+# avoids dumping 200k-500k token monolithic HTML/PDF books into a single giant non-streaming call
+# that times out and suffers lost-in-the-middle degradation, while enabling parallel Map-Reduce.
+MAX_SINGLE_DISTILLATION_SEGMENT_TOKENS = 24000
+MAX_DISTILLATION_SEGMENTS = 24
 TRANSIENT_SKIP_REASONS = frozenset({"backoff", "budget_exhausted", "no_provider"})
 ELIGIBLE_LEGACY_UPGRADE_STATUSES = ("auto_verified", "ready", "stale", "needs_review")
 UPGRADE_PROMPT_OVERHEAD_TOKENS = 1200
@@ -484,9 +488,14 @@ def _split_source_for_distillation(text: str, max_input_tokens: int) -> list[str
     segments: list[str] = []
     buf: list[str] = []
     buf_tokens = 0
+    heading_flush_threshold = int(limit * 0.65)
     for unit in units:
         u_tokens = estimate_tokens(unit)
-        if buf and buf_tokens + u_tokens > limit:
+        is_major_heading = bool(re.match(r"^\s*#{1,2}\s+\S", unit))
+        if buf and (
+            buf_tokens + u_tokens > limit
+            or (is_major_heading and buf_tokens >= heading_flush_threshold)
+        ):
             segments.append("".join(buf).strip())
             buf = [unit]
             buf_tokens = u_tokens
@@ -555,7 +564,8 @@ async def _distill_text_segments(
         base_max_tokens=base_max_tokens,
         reasoning_max_tokens=reasoning_budget,
     )
-    segments = _split_source_for_distillation(full_text, input_budget)
+    segment_token_budget = min(input_budget, MAX_SINGLE_DISTILLATION_SEGMENT_TOKENS)
+    segments = _split_source_for_distillation(full_text, segment_token_budget)
     if len(segments) <= 1:
         prompt_body = f"{header}\n\n原文：\n{full_text}"
         est_tokens = max(1400, estimate_tokens(prompt_body) + base_max_tokens)
@@ -589,20 +599,42 @@ async def _distill_text_segments(
 
     async def _run_one_segment(idx: int, seg: str) -> tuple[dict[str, Any], int]:
         nonlocal completed_segs
+        from app.ai.structured import IncompleteResponse, InvalidCandidate
+
         prompt_body = f"{header}（第 {idx}/{total_segs} 段）\n\n原文：\n{seg}"
         seg_est_tokens = max(1200, estimate_tokens(prompt_body) + base_max_tokens)
-        async with sem:
-            raw_reply = await call_silent_chat(
-                provider,
-                [{"role": "user", "content": prompt_body}],
-                system_prompt=CHAPTER_SYSTEM_PROMPT,
-                temperature=0.1,
-                base_max_tokens=base_max_tokens,
-                reasoning_max_tokens=reasoning_budget,
-                timeout=timeout,
-                use_full_provider_output=True,
-            )
-        parsed = parse_structured_json(raw_reply)
+        last_exc: Exception | None = None
+        parsed: Any = None
+        for attempt in range(2):
+            try:
+                async with sem:
+                    raw_reply = await call_silent_chat(
+                        provider,
+                        [{"role": "user", "content": prompt_body}],
+                        system_prompt=CHAPTER_SYSTEM_PROMPT,
+                        temperature=0.1,
+                        base_max_tokens=base_max_tokens,
+                        reasoning_max_tokens=reasoning_budget,
+                        timeout=timeout,
+                        use_full_provider_output=True,
+                    )
+                parsed = parse_structured_json(raw_reply)
+                last_exc = None
+                break
+            except (TimeoutError, asyncio.TimeoutError, IncompleteResponse, InvalidCandidate, json.JSONDecodeError) as exc:
+                last_exc = exc
+                if attempt == 0:
+                    logger.warning(
+                        "Distillation segment %d/%d transient error (%s), retrying once",
+                        idx,
+                        total_segs,
+                        type(exc).__name__,
+                    )
+                    await asyncio.sleep(1.5)
+                    continue
+                raise
+        if last_exc is not None:
+            raise last_exc
         seg_payload, _ = verify_chapter_distillation(
             verify_source,
             parsed,
@@ -4721,12 +4753,28 @@ async def _collect_legacy_upgrade_plan(
         if len(current_upgrading_titles) >= 2:
             break
 
-    # Wave-level live progress for active or recently completed upgrade batches
+    # Wave-level live progress for active or recently completed/failed upgrade batches
     upgrade_total_jobs = 0
     upgrade_completed_jobs = 0
     upgrade_failed_jobs = 0
     upgrade_percent = 0
     recently_completed_count = 0
+    recent_failed_count = 0
+    last_failure_reason: str | None = None
+
+    def _format_upgrade_failure_reason(err_code: str) -> str:
+        low = err_code.lower()
+        if "timeout" in low:
+            return "模型响应超时（超长文档已启用自动分段并行，请点击重试）"
+        if "ratelimit" in low or "429" in low:
+            return "模型接口触发限流，请调低并发数或稍后重试"
+        if "incomplete" in low or "json" in low or "invalidcandidate" in low:
+            return "模型输出格式异常或被截断，请点击重试"
+        if "auth" in low or "permission" in low or "401" in low or "403" in low:
+            return "AI 接口鉴权失败，请检查「设置 → AI 模型配置」"
+        if err_code:
+            return f"模型调用失败（{err_code[:48]}），请点击重试"
+        return "上次升级未成功，请点击重试"
 
     def _is_upgrade_job(job: AgentJob) -> bool:
         p = job.payload if isinstance(job.payload, dict) else {}
@@ -4757,10 +4805,18 @@ async def _collect_legacy_upgrade_plan(
         w_fail = sum(1 for j in wave_jobs if j.status == "failed")
         w_run = sum(1 for j in wave_jobs if j.status == "running")
         w_pend = sum(1 for j in wave_jobs if j.status == "pending")
+        # Include real completed Map-Reduce segment progress on actively running multi-segment jobs
+        seg_fraction_done = 0.0
+        for rj in running_jobs:
+            rres = rj.result if isinstance(rj.result, dict) else {}
+            st = int(rres.get("segments_total") or 0)
+            sd = int(rres.get("segments_done") or 0)
+            if st > 1 and sd > 0:
+                seg_fraction_done += min(0.95, min(sd, st) / st)
         upgrade_completed_jobs = w_done
         upgrade_failed_jobs = w_fail
         upgrade_total_jobs = max(queued_or_running_count, w_done + w_fail + w_run + w_pend)
-        raw_pct = round((w_done / max(1, upgrade_total_jobs)) * 100)
+        raw_pct = round(((w_done + seg_fraction_done) / max(1, upgrade_total_jobs)) * 100)
         upgrade_percent = min(99, max(2, raw_pct))
     elif not eligible_entries:
         recent_cutoff = utc_now_db() - timedelta(minutes=5)
@@ -4779,6 +4835,28 @@ async def _collect_legacy_upgrade_plan(
             upgrade_total_jobs = recently_completed_count
             upgrade_completed_jobs = recently_completed_count
             upgrade_percent = 100
+    else:
+        fail_cutoff = utc_now_db() - timedelta(minutes=60)
+        failed_rows = list((await db.scalars(
+            select(AgentJob).where(
+                AgentJob.user_id == uid,
+                AgentJob.agent.in_((CHAPTER_DISTILL_AGENT, "exam_distill")),
+                AgentJob.task.in_(("distill_chapter", "distill_book", "distill_document", "distill_folder", "distill_exam")),
+                AgentJob.status == "failed",
+                AgentJob.finished_at >= fail_cutoff,
+            )
+            .order_by(AgentJob.finished_at.desc(), AgentJob.id.desc())
+            .limit(20)
+        )).all())
+        recent_failed = [
+            j for j in failed_rows
+            if _job_matches_scope(j)
+            and (_is_upgrade_job(j) or (_job_identity_key(j) in seen_eligible_keys))
+        ]
+        if recent_failed:
+            recent_failed_count = len(recent_failed)
+            latest_res = recent_failed[0].result if isinstance(recent_failed[0].result, dict) else {}
+            last_failure_reason = _format_upgrade_failure_reason(str(latest_res.get("error") or ""))
 
     return {
         "entries": eligible_entries,
@@ -4794,6 +4872,8 @@ async def _collect_legacy_upgrade_plan(
         "upgrade_percent": upgrade_percent,
         "current_upgrading_titles": current_upgrading_titles,
         "recently_completed_count": recently_completed_count,
+        "recent_failed_count": recent_failed_count,
+        "last_failure_reason": last_failure_reason,
     }
 
 
@@ -4865,6 +4945,8 @@ async def get_legacy_distillation_upgrade_status(
         "upgrade_percent": int(plan["upgrade_percent"]),
         "current_upgrading_titles": list(plan["current_upgrading_titles"]),
         "recently_completed_count": int(plan["recently_completed_count"]),
+        "recent_failed_count": int(plan["recent_failed_count"]),
+        "last_failure_reason": plan["last_failure_reason"],
         "estimated_input_tokens": int(total_input),
         "estimated_output_tokens": int(total_output),
         "estimated_total_tokens": int(total_input + total_output),
