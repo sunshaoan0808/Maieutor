@@ -1,9 +1,9 @@
 {
-  "latest_version": "2.5.4",
-  "release_notes": "启问 Maieutor v2.5.4：落地「Tier 0 确定性高保真解析 → Tier 1 轻量全局考法扫描 → Tier 2 学习中按需精析与最小反例（JIT）」三层渐进式题目蒸馏与 PDF 特殊字体/乱码视觉 OCR 自动兜底；蒸馏引擎 v2 彻底移除人为字数/条数/章数上限，引入无损 Map-Reduce、v2 升级进度胶囊（上移至资料库顶栏 + Portal 液态玻璃浮层，单篇文案统一为「本篇 / 分节」）、用户手改锁定与透明 Token 预估；一次蒸馏零额外 Token 同时驱动单章/全书/文件夹思维导图与知识星图三层净化（支持后台持久化 AI 筛查进度与明面一键移出/删除，修复层级闪动死循环与筛选胶囊悬停对比度）；上线 P1 跨年考法地图、五级渐退脚手架、精准 48h 变式复测、螺旋动机蒸馏与防剧透出题规则；打通主教练三层蒸馏工具集、学习 DNA 正反馈自动演进与双向外部 MCP Client。",
-  "release_page": "https://github.com/wlohf/Maieutor/releases/tag/v2.5.4",
-  "published_at": "2026-12-30T01:56:00Z",
+  "latest_version": "2.5.5",
+  "release_notes": "启问 Maieutor v2.5.5：蒸馏全面提速与体验加固——默认 5 并发（桌面/云端统一）并支持蒸馏中拖拽 1–10 并发调节条，超长整书/HTML 自动按章节 24k 分段并行与云端推理模型 240s 超时宽限，彻底根治进度条倒退、队列卡死与批量上传分母缩水（新增「蒸馏 X/Y」独立不缩水波次进度）；题源考点索引全面静默后台化并移除页面「一键轻扫」技术按钮，纯试卷蒸馏 0 额外 Token 直写通用考点索引底座消除双花钱；修复概念审核 Phase 2 超时 datetime 解包导致 StatementError 卡死 running 的底层 Bug；全面清除主教练硬编码正则拦截，支持 AI 语义直存长期记忆与全库 65 个工具嵌套 Schema 递归内联。",
+  "release_page": "https://github.com/wlohf/Maieutor/releases/tag/v2.5.5",
+  "published_at": "2026-12-30T16:38:00Z",
   "downloads": {
-    "windows": "https://github.com/wlohf/Maieutor/releases/download/v2.5.4/Maieutor-Setup-2.5.4.exe"
+    "windows": "https://github.com/wlohf/Maieutor/releases/download/v2.5.5/Maieutor-Setup-2.5.5.exe"
   }
 }

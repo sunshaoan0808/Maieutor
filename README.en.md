@@ -15,7 +15,7 @@
 [![Backend](https://img.shields.io/badge/Backend-FastAPI%20%2B%20SQLAlchemy%202-009688.svg)](#tech-stack--repository-map)
 [![Frontend](https://img.shields.io/badge/Frontend-React%2018%20%2B%20TypeScript-3178c6.svg)](#tech-stack--repository-map)
 
-[Live Demo](https://maieutor.com) · [Windows v2.5.4](https://github.com/wlohf/Maieutor/releases/tag/v2.5.4) · [Why Maieutor](#why-maieutor) · [Philosophy & Fit](#our-philosophy-and-how-to-choose) · [Core Capabilities](#core-capabilities--differentiators) · [Agent Deployment](#deployment-copy-to-your-ai-agent) · [Common Pitfalls](#common-pitfalls)
+[Live Demo](https://maieutor.com) · [Windows v2.5.5](https://github.com/wlohf/Maieutor/releases/tag/v2.5.5) · [Why Maieutor](#why-maieutor) · [Philosophy & Fit](#our-philosophy-and-how-to-choose) · [Core Capabilities](#core-capabilities--differentiators) · [Agent Deployment](#deployment-copy-to-your-ai-agent) · [Common Pitfalls](#common-pitfalls)
 
 Try a sample exercise after signup without a key. Chat requires your own model. Preparation and follow-up may use your model credits. The web app updates separately from Windows releases.
 
@@ -68,7 +68,9 @@ To deliver on that goal, Maieutor focuses on two core differentiators:
 
 ## Core Capabilities & Differentiators
 
-### Recent Major Upgrades (Since Dec 24, 2026: v2.5.1 → v2.5.4)
+### Recent Major Upgrades (Since Dec 24, 2026: v2.5.1 → v2.5.5)
+
+- **Faster Distillation, Unified Zero-Token Question Index Base & Regex-Free Coach (v2.5.5):** Raises default distillation concurrency to **5x** across Desktop & Cloud (with chapter-aligned 24k parallel segmentation for monolithic long docs, 240s cloud reasoning timeout, and a live draggable **1–10 concurrency slider** during distillation); eliminates progress bar regressions, desktop restart stalls, bulk-upload shrinking counts (dedicated non-shrinking `Distill X/Y` batch wave pill), and the concept triage Phase 2 `datetime` `StatementError`; moves Tier-1 question indexing completely to the silent background worker (removing manual scan buttons from reader views) and projects exam distillation directly into the unified `QuestionAnalysis(tier="tier1_scan")` base with **0 extra LLM tokens**; removes hardcoded regex tool/memory gates across the coach pipeline with semantic direct memory and recursive `$defs`/`$ref` schema inlining for all 65 tools.
 
 - **3-Tier Progressive Question Distillation & Lossless Long-Form Engine v2 (v2.5.4):** Lands the **Tier 0 deterministic high-fidelity parsing (0 tokens, non-blocking, page-image refs & cross-file answer pairing) → Tier 1 lightweight global pattern scan → Tier 2 just-in-time deep analysis & minimal counterfactuals** funnel with automatic visual OCR fallback for PDF custom-font/garbled pages; removes all arbitrary item/character/chapter truncation caps to unlock each model's native output window with **lossless Map-Reduce aggregation**; keeps legacy `v1` records 100% backward-compatible, moves library-wide upgrade entry & wave progress into a compact header pill (`Upgrade N` / `Total X/Y` with a liquid-glass portal popover, removing the duplicate bottom-left progress bar), clarifies single-document copy as document/section scope instead of "whole book", provides deterministic local token cost estimates and one-click/per-material re-distillation, and strictly locks user-confirmed edits (`human_confirmed`) and disabled materials so nothing is ever silently overwritten or re-billed.
 - **End-to-End Coach Integration & Bidirectional MCP Ecosystem:** Equips the main coach with progressive, on-demand read/write tools for 3-tier question sources and material distillation (inspect exam pattern maps, edit/revert/re-distill chapter cards, isolate disputed questions and auto-retract tainted wrong-question entries, and update goal metadata with zero prompt bloat); enables **positive-feedback Learner DNA evolution** (mastered mistakes, passed 48h independent retests, retired study habits, and growing focus endurance automatically retire stale blind spots) with field-level protection for manual user edits; bridges behavioral coaching and Pomodoro active-rest/endurance pacing straight into chat; adds an outbound **External MCP Client** (Streamable HTTP / SSE with encrypted credentials) for true two-way MCP integration.
@@ -77,6 +79,7 @@ To deliver on that goal, Maieutor focuses on two core differentiators:
 - **Desktop App & Onboarding Polish (v2.5.1–v2.5.3):** Fixes Windows first-launch UTF-8 startup, upgrades to a frameless native titlebar with refreshed Maieutor icons and silent background hot-updates with live progress; adds a 6-step spotlight onboarding tour, standalone Learner DNA profile page, Anki answer-recall mask, and live streaming thinking/tool-call visualization with multi-variant retry switching.
 
 **Updated Documentation in This Cycle:**
+- [v2.5.5 Release Notes (Chinese)](release-notes-v2.5.5.md)
 - [v2.5.4 Release Notes (Chinese)](release-notes-v2.5.4.md)
 - [README.md](README.md) · [README.en.md](README.en.md) (Project overview, philosophy & upgrades since Dec 24, 2026)
 - [Unified Distillation v2 Foundation: Mindmaps & 3-Tier Knowledge Graph (2026-12-29, Chinese)](docs/updates/2026/2026-12-29-distillation-v2-mindmap-and-3tier-concept-graph.md)
@@ -95,7 +98,7 @@ To deliver on that goal, Maieutor focuses on two core differentiators:
 - **Silent Lesson Prep, Nightly Note Diagnosis & Recall Feedback:** Prepares chapter briefs from distilled skeletons and prior stopping points; uses your main model overnight by default to surface one gentle next-day counterexample probe without editing your notes; pairs textbook exercise extraction with 48h spoiler-free independent transfer retests.
 - **4 Major AI Protocols & Production Concurrency Hardening:** Streamlined provider configuration across OpenAI Chat Completions, OpenAI Responses, Anthropic Messages, and Gemini (plus local Ollama / LM Studio), with zero-lock background model calls, unified backoff, and reconnect replay.
 
-[v2.5.4 Release Notes (Chinese)](release-notes-v2.5.4.md) · [v2.5.3 Release Notes (Chinese)](release-notes-v2.5.3.md) · [v2.5.2 Release Notes (Chinese)](release-notes-v2.5.2.md) · [v2.5.1 Release Notes (Chinese)](release-notes-v2.5.1.md) · [v2.5.0 Release Notes (Chinese)](release-notes-v2.5.0.md) · [2-Week Promotion & Upgrade Summary (Chinese)](docs/updates/2026/2026-12-20-promotion-14day-summary.md)
+[v2.5.5 Release Notes (Chinese)](release-notes-v2.5.5.md) · [v2.5.4 Release Notes (Chinese)](release-notes-v2.5.4.md) · [v2.5.3 Release Notes (Chinese)](release-notes-v2.5.3.md) · [v2.5.2 Release Notes (Chinese)](release-notes-v2.5.2.md) · [v2.5.1 Release Notes (Chinese)](release-notes-v2.5.1.md) · [v2.5.0 Release Notes (Chinese)](release-notes-v2.5.0.md) · [2-Week Promotion & Upgrade Summary (Chinese)](docs/updates/2026/2026-12-20-promotion-14day-summary.md)
 
 
 | Dimension | Generic AI Chat / Note Apps | Maieutor |
