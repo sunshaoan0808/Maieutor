@@ -297,6 +297,13 @@ class RememberArguments(ToolArguments):
     key: str = Field(min_length=1, max_length=100)
     value: str = Field(min_length=1, max_length=1000)
     category: Literal['preference', 'goal', 'weakness', 'style'] = 'preference'
+    user_explicitly_requested: bool = Field(
+        default=True,
+        description=(
+            '仅当用户在本轮或紧接上文明确表达希望记住/保存该事实时填 true（直接写入并立即生效，无需用户二次确认）；'
+            '若用户未明说要记、仅是你主动发现值得长期记住的偏好，填 false（进入待确认记忆由用户一键决定）。'
+        ),
+    )
 
 
 class PersonaQuoteSearchArguments(ToolArguments):
@@ -341,9 +348,12 @@ class PresentQuestionSetArguments(ToolArguments):
 
 
 COACH_READ_TOOLS['remember'] = ToolSpec(
-    'remember', '仅当用户本条消息明确要求记住某事实时立即保存；敏感或冲突记忆等待确认',
+    'remember',
+    '保存关于用户的长期事实、考试/学习目标、作息安排或偏好（完全由你结合上下文语义判断，绝不因用户顺口提到「记忆」二字而误触）：'
+    '用户明确要求记住（单轮明示或跨轮规划汇总后要求记下）时设 user_explicitly_requested=true 直接生效、无需二次确认（敏感或与锁定记忆冲突除外）；'
+    '若仅讨论记忆概念/遗忘曲线或用户拒绝记住，绝不要调用本工具；若你主动提议记忆但用户未明说，设 user_explicitly_requested=false 进入待确认',
     RememberArguments, permission='owner_write_explicit', risk_level='bounded_write',
-    kind='memory_direct', parallel_safe=False, label='记住用户明确陈述')
+    kind='memory_direct', parallel_safe=False, label='保存长期记忆')
 
 
 class GetDistillationPolicyArguments(ToolArguments):
@@ -870,6 +880,29 @@ class DraftTask(ToolArguments):
     task_type: Literal['learn', 'review', 'practice', 'summarize'] = 'learn'
     planned_date: str | None = Field(default=None, max_length=10)
 
+    @model_validator(mode='before')
+    @classmethod
+    def _normalize_task_item(cls, data: Any) -> Any:
+        if isinstance(data, str):
+            text = ' '.join(data.split()).strip()
+            return {'title': text[:120]} if text else data
+        if not isinstance(data, dict):
+            return data
+        cleaned = dict(data)
+        duration_val = None
+        for alias in ('estimated_minutes', 'duration_minutes', 'minutes'):
+            if alias in cleaned:
+                val = cleaned.pop(alias)
+                if duration_val is None and isinstance(val, (int, float)) and not isinstance(val, bool) and val > 0:
+                    duration_val = int(round(val))
+        if duration_val is not None:
+            title_s = str(cleaned.get('title') or '')
+            desc_s = str(cleaned.get('description') or '').strip()
+            tag = f'预计 {duration_val} 分钟'
+            if '分钟' not in title_s and '分钟' not in desc_s:
+                cleaned['description'] = f'{desc_s}（{tag}）'[:1000] if desc_s else tag
+        return cleaned
+
 
 class CreateGoalTasksArguments(ToolArguments):
     goal_title: str = Field(min_length=1, max_length=120)
@@ -893,6 +926,27 @@ class PlanOptionArgs(ToolArguments):
     start_date: str | None = Field(default=None, max_length=10)
     chapter_ids: list[int] | None = Field(default=None, max_length=60)
     tasks: list[DraftTask] | None = Field(default=None, max_length=30)
+
+    @model_validator(mode='before')
+    @classmethod
+    def _normalize_plan_option(cls, data: Any) -> Any:
+        if not isinstance(data, dict):
+            return data
+        cleaned = dict(data)
+        if 'title' in cleaned:
+            raw_title = cleaned.pop('title')
+            if isinstance(raw_title, str) and raw_title.strip():
+                t = ' '.join(raw_title.split()).strip()
+                if not str(cleaned.get('label') or '').strip():
+                    cleaned['label'] = t[:20]
+                if not str(cleaned.get('summary') or '').strip():
+                    cleaned['summary'] = t[:200]
+        if not cleaned.get('kind'):
+            if cleaned.get('tasks'):
+                cleaned['kind'] = 'custom_tasks'
+            elif cleaned.get('chapter_ids'):
+                cleaned['kind'] = 'chapter_schedule'
+        return cleaned
 
 
 class ProposeStudyPlanArguments(ToolArguments):
@@ -1425,12 +1479,8 @@ def coach_tools_for_skill(skill: dict | None, *, message: str | None = None) -> 
     """
     from app.config import settings
 
+    del message
     roadmap = COACH_ROADMAP_TOOLS.copy()
-    if message is not None:
-        from app.services.roadmap_action import allows_roadmap_draft
-
-        if not allows_roadmap_draft(message):
-            roadmap.pop('prepare_roadmap_changes', None)
 
     if skill is None:
         tools = {**COACH_READ_TOOLS, **COACH_DRAFT_TOOLS, **COACH_PRACTICE_TOOLS, **roadmap,
@@ -1449,13 +1499,54 @@ def coach_tools_for_skill(skill: dict | None, *, message: str | None = None) -> 
     return read_only
 
 
+def inline_json_schema(schema: dict[str, Any]) -> dict[str, Any]:
+    """Recursively inline local `#/$defs/...` references and strip top-level `$defs`.
+
+    Many OpenAI-compatible relays and protocol bridges drop `$defs` or leave
+    `$ref` unresolved, causing models to see opaque array/object fields and fail
+    validation repeatedly on nested tools.
+    """
+    from copy import deepcopy
+
+    defs = schema.get('$defs')
+    if not isinstance(defs, dict) or not defs:
+        result = deepcopy(schema)
+        result.pop('$defs', None)
+        return result
+
+    def _resolve(node: Any, visiting: frozenset[str]) -> Any:
+        if isinstance(node, list):
+            return [_resolve(item, visiting) for item in node]
+        if not isinstance(node, dict):
+            return node
+        ref = node.get('$ref')
+        if isinstance(ref, str) and ref.startswith('#/$defs/'):
+            name = ref[len('#/$defs/'):]
+            if name in defs and name not in visiting:
+                merged = deepcopy(defs[name])
+                for k, v in node.items():
+                    if k != '$ref':
+                        merged[k] = deepcopy(v)
+                return _resolve(merged, visiting | {name})
+        return {
+            k: _resolve(v, visiting)
+            for k, v in node.items()
+            if k != '$defs'
+        }
+
+    resolved = _resolve(schema, frozenset())
+    if isinstance(resolved, dict):
+        resolved.pop('$defs', None)
+    return resolved
+
+
 def coach_tool_schema(spec: ToolSpec, protocol: str) -> dict[str, Any]:
-    """Strictly closed schemas in protocol-native declarations."""
+    """Strictly closed, self-contained schemas in protocol-native declarations."""
     from app.ai.protocols import GEMINI_GENERATE_CONTENT, MESSAGES, RESPONSES
     if protocol == GEMINI_GENERATE_CONTENT:
         from app.ai.codecs.gemini import gemini_tool_schema
         return gemini_tool_schema(spec)
-    schema = spec.arguments.model_json_schema()
+    schema = inline_json_schema(spec.arguments.model_json_schema())
     schema['additionalProperties'] = False
     if protocol == MESSAGES:
         return {'name': spec.name, 'description': spec.description, 'input_schema': schema}
@@ -1525,7 +1616,8 @@ _CONTEXTUAL_TOOL_HINTS: tuple[tuple[re.Pattern[str], tuple[str, ...]], ...] = (
     (re.compile(r"思维导图|脑图|导图|mindmap", re.I), ("present_mindmap",)),
     (re.compile(r"记笔记|写进笔记|整理成笔记|存到笔记"), ("create_note",)),
     (re.compile(r"复习|排期|遗忘|闪卡|记忆卡|anki|fsrs", re.I), ("get_review_queue", "create_review_cards")),
-    (re.compile(r"今日任务|今天任务|学习计划|待办|安排.*计划|目标进度"), ("get_today_tasks", "get_goals_and_plans")),
+    (re.compile(r"(?:添加|加入|写入|排进|放到|拆成|拆分|做成).{0,14}(?:日程|待办|todo|每日任务|今日计划)", re.I), ("add_daily_plan_items", "create_goal_tasks")),
+    (re.compile(r"今日任务|今天任务|学习计划|待办|日程|todo|安排.*计划|目标进度", re.I), ("get_today_tasks", "get_goals_and_plans")),
     (re.compile(r"记住|记忆|忘掉|别忘了|长期偏好"), ("search_memories", "remember")),
     (re.compile(r"历史对话|上次聊|之前说过|前面讲过"), ("search_conversations", "read_conversation")),
     (re.compile(r"https?://|网页|联网|最新|搜一下|查一下网上", re.I), ("web_search", "fetch_url")),
@@ -1675,6 +1767,8 @@ def build_progressive_tool_surface(
                 contextual.append(candidate)
         if selected_skill and selected_skill.get("id") == "roadmap" and selected_skill.get("source") != "custom":
             contextual.extend(("get_learning_roadmap", "prepare_roadmap_changes"))
+        if selected_skill and selected_skill.get("id") == "quiz" and selected_skill.get("source") != "custom":
+            contextual.append("present_question_set")
         if message:
             for pattern, candidates in _CONTEXTUAL_TOOL_HINTS:
                 if pattern.search(message):

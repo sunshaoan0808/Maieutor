@@ -1746,7 +1746,7 @@ async def execute_agent_action(
     return result
 
 
-_WRITE_PREFIX = re.compile(r'^(?:please\s+|(?:请你?|麻烦你?|你)?(?:帮我|给我|替我|为我)?\s*)', re.I)
+_WRITE_PREFIX = re.compile(r'^(?:please\s+|(?:确认(?:一下)?)?(?:请你?|麻烦你?|你)?(?:帮我|给我|替我|为我)?\s*)', re.I)
 _POLITE_WRITE = re.compile(
     r'^(?:(?:能不能|可以|能否|能)(?=(?:请)?(?:帮我|给我|替我|为我|把|将|记|写|存|加|安排|创建|新建|添加))'
     r'|(?:can|could|would) you\s+)', re.I,
@@ -1757,20 +1757,38 @@ _NOTE_REQUEST = re.compile(
     r'(?:(?:create|make|write|take|save) a note|save (?:this|it) as a note|'
     r'save .{0,48}?(?:to|into|as) (?:my )?notes?|add .{0,48}?to my notes?|remember this)\b', re.I)
 _PLAN_REQUEST = re.compile(
-    r'(?:今天|今日|明天|明日|后天)的?(?:任务|计划|待办)(?:是|为|[:：])\s*\S|'
-    r'(?:今天|今日|明天|明日|后天)(?:请|麻烦)?(?:帮我|给我|先)?(?:安排|计划|加入|放进|排)(?:一下)?\s*\S|'
-    r'(?:加入|加到|写到|安排到|放进|放到)(?:今天|今日|明天|明日|后天)|'
-    r'(?:plan for|add .{0,48}?to (?:today|tomorrow)(?:\'s)?(?:\s+(?:plan|tasks?|schedule|todo))?|'
-    r'(?:today|tomorrow)(?:\'s)? (?:tasks?|plan)\s*[:\-])', re.I)
+    r'(?:今天|今日|今晚|明天|明日|后天|每日|每天)的?(?:任务|计划|待办|日程|todo)(?:是|为|[:：])?\s*\S|'
+    r'(?:今天|今日|今晚|明天|明日|后天|每日|每天)(?:请|麻烦)?(?:帮我|给我|先)?(?:安排|计划|加入|放进|排)(?:一下)?\s*\S|'
+    r'(?:加入|加到|写到|写入|添加到|安排到|放进|放到)(?:今天|今日|今晚|明天|明日|后天)|'
+    r'(?:加入|加到|写到|写入|添加到|安排到|放进|放到)(?:每日|每天)?的?(?:学习)?(?:计划|日程|待办|todo)|'
+    r'(?:plan for|add .{0,48}?to (?:today|tomorrow|daily|my)(?:\'s)?(?:\s+(?:plan|tasks?|schedule|todo))?|'
+    r'(?:today|tomorrow)(?:\'s)? (?:tasks?|plan|todo)\s*[:\-])', re.I)
 _TASK_REQUEST = re.compile(
-    r'(?:新建|创建|添加|加入|建立|制定|设置|安排|拆解|生成)(?:一个|一条|两个|几个|\d+个?)?(?:学习|练习|复习)?(?:目标|子?任务)|'
-    r'(?:给|为|在)[^，,。；;：:\n]{1,24}(?:目标|项目)?(?:里|中)?(?:添加|加|加上|新建|创建|补充)(?:一个|一条|两个|几个|\d+个?)?(?:学习|练习|复习)?子?任务|'
+    r'(?:新建|创建|添加|加入|建立|制定|设置|安排|拆解|拆分|生成|做成)(?:一个|一条|两个|几个|\d+个?)?(?:每日|每天|学习|练习|复习)?(?:目标|子?任务|待办|todo)|'
+    r'(?:给|为|在)[^，,。；;：:\n]{1,24}(?:目标|项目)?(?:里|中)?(?:添加|加|加上|新建|创建|补充)(?:一个|一条|两个|几个|\d+个?)?(?:学习|练习|复习)?(?:子?任务|待办|todo)|'
     r'(?:接下来)?(?:我的)?目标(?:是|为|[:：])\s*\S|'
-    r'(?:create a goal|set a goal|my goal is|(?:create|add) (?:\d+\s+|a\s+|an\s+|two\s+|three\s+)?(?:practice\s+|study\s+)?tasks?)\b', re.I)
+    r'(?:create a goal|set a goal|my goal is|(?:create|add) (?:\d+\s+|a\s+|an\s+|two\s+|three\s+)?(?:practice\s+|study\s+|daily\s+)?(?:tasks?|todos?))\b', re.I)
 _WRITE_VETO = re.compile(
     r'算了|取消|(?:不(?:用|要|必|需要|想|许)?|别|无需|勿)(?:再|帮我|给我|做任何)*'
     r'(?:记(?:笔记|录|下)|写入|保存|存到|创建|添加|安排|新建)|'
     r'\b(?:cancel|never mind|(?:do not|don.t|never) (?:save|record|create|add|write))\b', re.I)
+_EXPLICIT_DRAFT_VETO = re.compile(
+    r'(?:^|[，,。；;\s])(?:算了|取消)(?:吧|好了)?(?:[，,。；;!！]|$)|'
+    r'(?:不(?:用|要|必|需要|想|许)?|别|无需|勿)(?:再|帮我|给我|做任何)*'
+    r'(?:记(?:笔记|录|下)|写入|保存|存到|(?:创建|新建|添加)(?:一条|一篇|一个|个)?(?:笔记|任务|目标|计划|日程|待办|todo)|(?:加入|加到|添加到|写到|放到)(?:今天|今日|明天|明日)?的?(?:计划|日程|待办|任务|笔记|todo))|'
+    r'\b(?:cancel|never mind|(?:do not|don\'t|never)\s+(?:save|record|create|add|write))\b',
+    re.I,
+)
+
+
+def has_explicit_write_veto(message: str) -> bool:
+    """Return True only when the user explicitly refuses writing/saving in this turn."""
+    from app.services.learning_directives import strip_quoted_spans
+
+    text = strip_quoted_spans((message or '').strip()).strip()
+    if not text:
+        return False
+    return bool(_EXPLICIT_DRAFT_VETO.search(text))
 
 
 def literal_plan_request(message: str) -> tuple[str, str] | None:
@@ -1820,7 +1838,7 @@ def write_request_kind(message: str) -> str:
     if text.startswith(('把', '将')):
         if re.search(r'(?:记|存|保存|写|整理)(?:成|为|到|入|进)(?:我的|一条|一篇|个)?笔记|记下来', text):
             return 'create_note'
-        if re.search(r'(?:拆成|拆为|拆解成|生成|做成|转成|变成)子?任务', text):
+        if re.search(r'(?:拆成|拆为|拆解成|拆分成|拆分做成|生成|做成|转成|变成)(?:每日|每天)?(?:子?任务|待办|todo)', text, re.I):
             return 'create_goal_tasks'
         if _PLAN_REQUEST.search(text):
             return 'add_daily_plan_items'

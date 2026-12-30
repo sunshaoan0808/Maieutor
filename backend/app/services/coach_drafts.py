@@ -75,14 +75,13 @@ async def create_action_draft(user_id: int, conversation_id: int | None,
             ChatActionDraft.turn_id == str(turn_id), ChatActionDraft.tool_call_id == tool_call_id))
         if row is None:
             if intent in ('create_note', 'create_goal_tasks', 'add_daily_plan_items'):
-                from app.services.agent_service import may_propose_write
-
-                # Only this user's original turn can authorize a proposal. A
-                # model tool argument or a quotation in history cannot do so.
+                # Draft creation never mutates domain tables: human confirmation
+                # in decide_action_draft is the write boundary. Only verify that
+                # the owned user turn exists (no rigid regex interception).
                 request = await db.scalar(select(ChatMessage.content).where(
                     ChatMessage.conversation_id == conversation_id,
                     ChatMessage.turn_id == str(turn_id), ChatMessage.role == 'user'))
-                if not request or not may_propose_write(request, intent):
+                if not request:
                     return {'status': 'not_executed', 'error': 'write_request_not_confirmed', 'tool': intent}
             result = None
             if intent == 'propose_study_plan':

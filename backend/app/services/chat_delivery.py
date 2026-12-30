@@ -123,38 +123,13 @@ def _mindmap_action(message: str) -> ChatAction | None:
     return ChatAction('present_mindmap', explain_first=explain_first)
 
 
-def requested_action(body, skill, question: QuestionAction | None) -> ChatAction | None:
+def requested_action(body, skill, question: QuestionAction | None = None) -> ChatAction | None:
+    """Only explicit UI action buttons trigger direct delivery; all prose goes to the Coach AI."""
+    del question
     if body._resume_source_turn_id or body.image_data or not body.conversation_id:
         return None
     if body.action == 'mindmap' and not skill:
         return ChatAction('present_mindmap')
-    if body.chat_mode not in ('normal', 'coach', 'project', None) and not skill:
-        return None
-    if question and not question.error:
-        return ChatAction('present_question_set', question=question)
-    if skill and skill.get('id') == 'roadmap' and skill.get('source') != 'custom':
-        from app.services.roadmap_action import is_roadmap_edit
-        if is_roadmap_edit(body.message, skill):
-            return ChatAction('prepare_roadmap_changes')
-    if not skill:
-        from app.services.roadmap_action import is_plain_roadmap_edit
-        if body.chat_mode != 'project' and is_plain_roadmap_edit(body.message):
-            return ChatAction('prepare_roadmap_changes')
-        if mindmap_act := _mindmap_action(body.message):
-            return mindmap_act
-        from app.services.explicit_coach_action import explicit_coach_action
-        if request := explicit_coach_action(body.message):
-            return ChatAction(request[0], arguments=request[1])
-        # Literal lists and single-task commands work without native tools.
-        # Discussions and multi-step plans still belong to the main coach.
-        from app.services.agent_service import literal_plan_request, write_request_kind
-        kind = write_request_kind(body.message)
-        if kind == 'add_daily_plan_items' and literal_plan_request(body.message):
-            return ChatAction(kind)
-        if (kind in ('add_daily_plan_items', 'create_goal_tasks')
-                and re.fullmatch(r'[^:：\n]{1,28}[:：]\s*[^\n?？]{1,120}', body.message.strip())
-                and not re.search(r'然后|顺便|再帮我|或者|还是|\band then\b', body.message, re.I)):
-            return ChatAction(kind)
     return None
 
 
@@ -185,7 +160,13 @@ async def guard_lesson_stream(stream, *, no_followup, records):
         await close_stream(stream)
 
 
-async def delivery_events(uid: int, conversation_id: int, turn_id: str) -> list[dict]:
+async def delivery_events(
+    uid: int,
+    conversation_id: int,
+    turn_id: str,
+    *,
+    include_tool_artifacts: bool = False,
+) -> list[dict]:
     """Only advertise committed, owner-readable blocks. Also used for replay."""
     from app.database import async_session_maker
     async with async_session_maker() as db:
@@ -211,11 +192,11 @@ async def delivery_events(uid: int, conversation_id: int, turn_id: str) -> list[
             events.append(dict(type='question_card_available', **ref))
         if preview := metadata.get('roadmap_preview_path'):
             events.append(dict(type='roadmap_draft_ready', preview_path=preview, **ref))
-        if metadata.get('requested_action') in _DRAFT_COMMANDS:
+        if include_tool_artifacts or metadata.get('requested_action') in _DRAFT_COMMANDS:
             from app.services.coach_drafts import get_drafts_for_messages
             drafts = await get_drafts_for_messages(db, uid, conversation_id, [row.id])
             events.extend(dict(type='draft_created', draft=d) for d in drafts.get(row.id, []) if d['status'] == 'pending')
-        if metadata.get('requested_action') == 'remember':
+        if include_tool_artifacts or metadata.get('requested_action') == 'remember':
             from app.models.memory import ChatMemoryEvent, UserMemory
             memories = (await db.execute(select(ChatMemoryEvent, UserMemory).join(
                 UserMemory, UserMemory.id == ChatMemoryEvent.memory_id).where(

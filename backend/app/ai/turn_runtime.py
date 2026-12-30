@@ -648,6 +648,74 @@ def _sources(value: Any) -> list[dict]:
             and (item.get('url') or item.get('id'))]
 
 
+def _unwrap_object_schema(node: Any) -> dict[str, Any] | None:
+    if not isinstance(node, dict):
+        return None
+    if isinstance(node.get('properties'), dict):
+        return node
+    for branch in node.get('anyOf') or ():
+        found = _unwrap_object_schema(branch)
+        if found is not None:
+            return found
+    return None
+
+
+def _unwrap_array_items(node: Any) -> dict[str, Any] | None:
+    if not isinstance(node, dict):
+        return None
+    if isinstance(node.get('items'), dict):
+        return node['items']
+    for branch in node.get('anyOf') or ():
+        found = _unwrap_array_items(branch)
+        if found is not None:
+            return found
+    return None
+
+
+def _format_safe_validation_error(spec: Any, exc: ValidationError) -> str:
+    """Format Pydantic ValidationError with safe schema-defined paths only."""
+    from app.services.tool_registry import inline_json_schema
+
+    root_schema = inline_json_schema(spec.arguments.model_json_schema()) if spec else {}
+    summaries: list[str] = []
+    seen: set[str] = set()
+    for error in exc.errors(include_url=False, include_context=False, include_input=False)[:6]:
+        cur: Any = root_schema
+        path_parts: list[str] = []
+        for part in error.get('loc') or ():
+            if isinstance(part, int):
+                if path_parts:
+                    path_parts[-1] = f'{path_parts[-1]}[{part}]'
+                else:
+                    path_parts.append(f'[{part}]')
+                items_schema = _unwrap_array_items(cur)
+                cur = items_schema if items_schema is not None else {}
+            else:
+                obj = _unwrap_object_schema(cur)
+                props = obj.get('properties') if obj else None
+                if isinstance(props, dict) and part in props:
+                    path_parts.append(str(part))
+                    cur = props[part]
+                else:
+                    # Never echo unknown/user-supplied extra field names.
+                    break
+        label = '.'.join(path_parts) if path_parts else 'arguments'
+        err_type = str(error.get('type') or 'value_error')
+        hint = ''
+        if err_type in ('extra_forbidden', 'model_type', 'dict_type'):
+            obj = _unwrap_object_schema(cur)
+            if obj and isinstance(obj.get('properties'), dict) and obj['properties']:
+                allowed = ', '.join(list(obj['properties'].keys())[:8])
+                hint = f'（允许字段: {allowed}）'
+        entry = f'{label}: {err_type}{hint}'
+        if entry not in seen:
+            seen.add(entry)
+            summaries.append(entry)
+        if len(summaries) >= 4:
+            break
+    return f'参数校验失败（{"；".join(summaries)}），请按工具定义修正参数后重试'
+
+
 def _append_steer_message(history: list[dict], protocol: str, steers: list[str]) -> str:
     combined = '\n'.join(s.strip() for s in steers if s and s.strip())
     prompt = (
@@ -859,13 +927,17 @@ async def run_turn(
                 error_code, message = refinement['error'], refinement['message']
                 digest = message
             elif isinstance(exc, ValidationError):
-                # Never include input values or arbitrary extra-field keys.
-                fields = spec.arguments.model_fields if spec else {}
-                summaries = []
-                for error in exc.errors(include_url=False, include_context=False, include_input=False)[:4]:
-                    field = next((part for part in error['loc'] if part in fields), 'arguments')
-                    summaries.append(f"{field}: {error['type']}")
-                message = f'参数校验失败（{"；".join(summaries)}），请按工具定义修正参数后重试'
+                # Never include input values or arbitrary extra-field keys; only
+                # emit safe schema-defined paths and allowed field names.
+                message = _format_safe_validation_error(spec, exc)
+            elif name == 'remember' and isinstance(exc, ValueError) and str(exc) in (
+                'explicit_remember_request_required',
+                'memory_value_must_appear_in_user_statement',
+            ):
+                if str(exc) == 'explicit_remember_request_required':
+                    message = '未执行记忆保存：用户当前未要求记住或明确拒绝记住该信息，请直接向用户确认后再保存。'
+                else:
+                    message = '未执行记忆保存：记忆内容需基于用户在本对话中明确提供的事实，请核对后重试或直接向用户确认。'
             else:
                 message = '工具执行失败，请换一种方式查询或直接基于已有信息回答。'
             if error_code == 'arguments_parse_error' or isinstance(exc, ValidationError):
@@ -1236,9 +1308,9 @@ async def run_turn(
             if call['name'] in SESSION_STATE_TOOLS:
                 continue
             call_args = call.get('arguments') if isinstance(call.get('arguments'), dict) else {}
+            spec_for_label = tool_specs.get(call['name'])
             yield {'type': 'tool_call_started', 'call_id': call['id'], 'tool': call['name'],
-                   'label': tool_specs.get(call['name'], ToolSpec(
-                       call['name'], '', COACH_READ_TOOLS['web_search'].arguments)).label or call['name'],
+                   'label': (spec_for_label.label if spec_for_label else '') or call['name'],
                    'preview': str(call_args.get('query') or call_args.get('url')
                                   or call_args.get('asset_path') or call_args.get('material_id') or '')[:160],
                    'round': round_count}

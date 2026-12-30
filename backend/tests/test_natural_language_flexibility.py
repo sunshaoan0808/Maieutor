@@ -265,27 +265,26 @@ def test_chat_prompt_universal_visual_diagram_guidance(message: str, expect_merm
 
 
 @pytest.mark.parametrize(
-    "message,expect_name,expect_explain_first",
+    "message",
     [
-        ("帮我画一张进程和线程区别的思维导图", "present_mindmap", False),
-        ("帮我画一张语音识别原理的思维导图", "present_mindmap", False),
-        ("帮我画一张不要太复杂的思维导图", "present_mindmap", False),
-        ("帮我用思维导图梳理一下第二章的知识点", "present_mindmap", False),
-        ("能不能帮我画一张第三章的思维导图？", "present_mindmap", False),
-        ("画个脑图整理一下动态规划", "present_mindmap", False),
-        ("Draw a mindmap of chapter 2", "present_mindmap", False),
-        ("先讲一下第二章，再帮我画一张思维导图", "present_mindmap", True),
-        ("不要画思维导图，只用文字讲", None, False),
-        ("什么是思维导图？怎么画思维导图？", None, False),
-        ("帮我翻译“画一张思维导图”", None, False),
+        "帮我画一张进程和线程区别的思维导图",
+        "帮我画一张语音识别原理的思维导图",
+        "帮我画一张不要太复杂的思维导图",
+        "帮我用思维导图梳理一下第二章的知识点",
+        "能不能帮我画一张第三章的思维导图？",
+        "画个脑图整理一下动态规划",
+        "Draw a mindmap of chapter 2",
+        "先讲一下第二章，再帮我画一张思维导图",
+        "不要画思维导图，只用文字讲",
+        "什么是思维导图？怎么画思维导图？",
+        "帮我翻译“画一张思维导图”",
     ],
 )
-def test_chat_delivery_mindmap_natural_phrasings_and_compound(
-    message: str, expect_name: str | None, expect_explain_first: bool
-):
+def test_chat_delivery_mindmap_natural_phrasings_and_compound(message: str):
     from types import SimpleNamespace
     from app.services.chat_delivery import requested_action
 
+    # Natural prose is never hijacked by requested_action; Coach AI handles it via tools.
     body = SimpleNamespace(
         _resume_source_turn_id=None,
         image_data=None,
@@ -295,9 +294,19 @@ def test_chat_delivery_mindmap_natural_phrasings_and_compound(
         message=message,
     )
     act = requested_action(body, None, None)
-    assert (act.name if act else None) == expect_name
-    if act:
-        assert act.explain_first is expect_explain_first
+    assert act is None
+
+    # Explicit UI button action='mindmap' triggers present_mindmap directly.
+    button_body = SimpleNamespace(
+        _resume_source_turn_id=None,
+        image_data=None,
+        conversation_id=1,
+        action="mindmap",
+        chat_mode="coach",
+        message=message,
+    )
+    button_act = requested_action(button_body, None, None)
+    assert button_act is not None and button_act.name == "present_mindmap"
 
 
 def test_lesson_tools_preserves_present_mindmap_on_explanation_turns():

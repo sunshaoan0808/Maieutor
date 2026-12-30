@@ -833,7 +833,9 @@ async def _apply_memory_candidate(db: AsyncSession, *, user_id: int, conversatio
                                   user_rows: dict[int, ChatMessage], assistant_id: int | None,
                                   candidate: MemoryCandidate,
                                   enforce_daily_cap: bool = True,
-                                  corroborating_corpus: str = '') -> str | None:
+                                  corroborating_corpus: str = '',
+                                  force_confirmation: bool = False,
+                                  trust_explicit_statement: bool = False) -> str | None:
     from app.services.memory_service import RESERVED_MEMORY_KEYS
     from app.services.memory_declaration_service import _lock_memory_fact
     from app.services.memory_decision_policy import get_daily_decision_budget, is_trivial_wording_diff
@@ -847,11 +849,11 @@ async def _apply_memory_candidate(db: AsyncSession, *, user_id: int, conversatio
     for mid in ids:
         row = user_rows.get(mid)
         if (row is None or row.role != 'user' or row.id != mid or row.conversation_id != conversation_id
-                or _NO_MEMORY.search(row.content or '')):
+                or (not trust_explicit_statement and _NO_MEMORY.search(row.content or ''))):
             return None
         valid_rows.append(row)
     later = [row.content or '' for mid, row in user_rows.items() if mid > ids[0] and row.role == 'user']
-    if any(_NO_MEMORY.search(text) for text in later):
+    if not trust_explicit_statement and any(_NO_MEMORY.search(text) for text in later):
         return None
     evidence = candidate.evidence_text.strip()
     has_later_correction = any(_MEMORY_CORRECTION.search(text) for text in later)
@@ -871,7 +873,7 @@ async def _apply_memory_candidate(db: AsyncSession, *, user_id: int, conversatio
             bool(_polarity_tokens(row.content or '')) != val_neg for row in valid_rows
         ):
             return None
-    explicitly_stated = (
+    explicitly_stated = bool(trust_explicit_statement) or (
         candidate.kind == 'stated'
         and any(_grounded_statement(value, evidence, row.content or '') for row in valid_rows)
     )
@@ -879,7 +881,7 @@ async def _apply_memory_candidate(db: AsyncSession, *, user_id: int, conversatio
     generalized_pref = _grounded_generalized_preference(candidate, valid_rows)
     reusable_style = _grounded_reusable_style(candidate, valid_rows)
     explicitly_stated = explicitly_stated or progress or generalized_pref or reusable_style
-    if candidate.category == 'weakness':
+    if candidate.category == 'weakness' and not trust_explicit_statement:
         has_recurring_marker = bool(_RECURRING_WEAKNESS_RE.search(value))
         repeated_across_messages = (
             candidate.kind == 'stated'
@@ -942,12 +944,15 @@ async def _apply_memory_candidate(db: AsyncSession, *, user_id: int, conversatio
         record_or_promote_tentative_memory,
     )
     touches_locked = bool(active and active.is_locked)
-    tier = classify_memory_autonomy_tier(
-        has_conflict=conflicted,
-        touches_locked=touches_locked,
-        explicit_user_statement=explicitly_stated,
-        sensitive=sensitive,
-    )
+    if force_confirmation:
+        tier = 'red'
+    else:
+        tier = classify_memory_autonomy_tier(
+            has_conflict=conflicted,
+            touches_locked=touches_locked,
+            explicit_user_statement=explicitly_stated,
+            sensitive=sensitive,
+        )
     auto = tier == 'green'
     duplicate = next((item for item in others
                       if item.status == 'staged' and (

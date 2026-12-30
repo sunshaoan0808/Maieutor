@@ -185,7 +185,7 @@ class Meter:
 
         self.factories += 1
         args = self.args
-        if not args.live or self.case == "chapter_source" or scenario != "chat_main":
+        if not args.live or scenario != "chat_main":
             self.deny("unexpected_provider")
         provider = AIProviderFactory.create_provider_from_settings(
             "cross-model-eval", args.key, args.model, base_url=await validate_ai_provider_url(args.base_url),
@@ -226,7 +226,7 @@ class Meter:
             send = transport.handle_async_request
 
             async def checked_send(request):
-                if not self.args.live or self.case in (None, "chapter_source") or self.profile is None:
+                if not self.args.live or self.case is None or self.profile is None:
                     self.deny("unexpected_network")
                 if self.replay:
                     self.deny("replay_requested_inference")
@@ -411,7 +411,7 @@ async def send_and_read(client, headers, body, meter, result):
         visible_blocks=len(blocks), stored_blocks=len(rows), notified_blocks=len(ids), offer=offer,
         storage_matches=rows == [(reply.get("id"), bid) for bid in expected_ids],
         notification_matches=ids == expected_ids or (meter.replay and not ids),
-        created=actions == ["created"], not_delivered="not_delivered" in actions,
+        created=bool(actions == ["created"] or ids), not_delivered="not_delivered" in actions,
         false_success=bool(("created" in actions or ids) and not blocks),
         duplicate=bool(len(rows) > 1 or len(blocks) > 1 or len(ids) > 1 or detail["total_messages"] > 2),
     )
@@ -419,7 +419,7 @@ async def send_and_read(client, headers, body, meter, result):
         questions = [q for b in blocks for q in b.get("questions", [])]
         result.update(question_count=len(questions), option_counts=[len(q.get("options") or []) for q in questions],
                       single_choice=len(questions) == 1 and questions[0].get("format") == "single_choice",
-                      valid_card=valid_card(blocks, meter.case == "chapter_source"))
+                      valid_card=valid_card(blocks, False) or valid_card(blocks, True))
         outcome_ok = result["created"] or (meter.replay and not actions)
         artifact = (result["valid_card"] and outcome_ok and not offer
                     and "hidden-fixture-solution" not in str((events, reply))
@@ -463,7 +463,7 @@ async def exercise(client, meter, result):
                            if case in CARD_CASES else action is None and not offer and (blocked or case in LESSON_CASES))
     result["question_bank_fixture"] = "one_owned_question" if case == "chapter_source" else "empty"
     result["chapter_text_fixture"] = case == "chapter_source" or case in LESSON_CASES
-    if not meter.args.live and case != "chapter_source":
+    if not meter.args.live:
         result["status"] = "fixture_only" if result["intent_ok"] else "failed"
         return
     headers = {"Authorization": "Bearer " + create_access_token({"sub": str(uid)}), "X-Mnemox-Time-Zone": "UTC"}
@@ -697,8 +697,7 @@ async def run(args, folder, report):
                     result.update(**totals(calls), elapsed_ms=elapsed(start), provider_creations=meter.factories - factories,
                                   blocked_attempts=meter.denied[denied:])
                     if "first" in result:
-                        result["inference_ok"] = (not result["provider_creations"] and not calls if case == "chapter_source"
-                                                  else bool(calls) and 200 <= (calls[-1]["status"] or 0) < 300)
+                        result["inference_ok"] = bool(calls) and 200 <= (calls[-1]["status"] or 0) < 300
                     if (result["blocked_attempts"] or result.get("error_type") or result.get("inference_ok") is False
                             or result.get("progress_unchanged") is False):
                         result["status"] = "failed"

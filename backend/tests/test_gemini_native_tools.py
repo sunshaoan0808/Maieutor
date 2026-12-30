@@ -170,7 +170,10 @@ async def test_chat_history_conversion_schema_budget_and_cross_model_replay(monk
     assert request['toolConfig']['functionCallingConfig']['mode'] == 'ANY'
     declarations = {d.name: d for d in types.Tool.model_validate(request['tools'][0]).function_declarations}
     schema = declarations['present_question_set'].parameters_json_schema
-    assert schema['properties']['questions']['items']['$ref'].split('/')[-1] in schema['$defs']
+    assert '$defs' not in schema
+    assert '$ref' not in json.dumps(schema)
+    question_item = schema['properties']['questions']['items']
+    assert question_item['type'] == 'object' and 'text' in question_item['properties']
     assert [p['functionResponse']['response']['output'] for p in request['contents'][-1]['parts']] == ['A', 'B']
     with pytest.raises(ValueError, match='nonempty'):
         codec.build_request(model=MODEL, profile=profile, messages=PROMPT, tools=[], tool_choice='required')

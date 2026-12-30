@@ -51,7 +51,8 @@ def test_account_graph_and_coach_tool_gating_for_new_tables():
     assert classes["question_analyses"].kind == "owned"
     assert secret_columns_without_policy() == []
 
-    # Coach tool plan_targeted_practice is registered and strictly blocked in formal / explanation-only modes.
+    # Coach tool plan_targeted_practice is registered, blocked on server-bound formal retests,
+    # and kept available to the Coach AI on non-retest turns.
     assert "plan_targeted_practice" in COACH_READ_TOOLS
     formal_tools = lesson_tools(COACH_READ_TOOLS, {"teaching_move": "independent_check", "allow_questions": True})
     assert "plan_targeted_practice" not in formal_tools
@@ -59,12 +60,12 @@ def test_account_graph_and_coach_tool_gating_for_new_tables():
         COACH_READ_TOOLS,
         {"teaching_move": "explain", "explanation_only": True, "allow_questions": False},
     )
-    assert "plan_targeted_practice" not in explain_tools
+    assert "plan_targeted_practice" in explain_tools
     blocked_tools = lesson_tools(
         COACH_READ_TOOLS,
         {"teaching_move": "probe", "allow_questions": True, "block_questions": True},
     )
-    assert "plan_targeted_practice" not in blocked_tools
+    assert "plan_targeted_practice" in blocked_tools
     practice_tools = lesson_tools(
         COACH_READ_TOOLS,
         {"teaching_move": "probe", "allow_questions": True},

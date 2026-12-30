@@ -535,9 +535,10 @@ async def test_capability_is_main_coach_only():
     tools = coach_tools_for_skill(None)
     assert names <= lesson_tools(tools, dict(teaching_move='answer_directly', allow_questions=0,
                                             explanation_only=True)).keys()
-    for move in ('independent_check', 'independent_evidence_check', 'pause'):
+    for move in ('independent_check', 'independent_evidence_check'):
         assert not names.intersection(lesson_tools(tools, dict(teaching_move=move)))
-    assert not names.intersection(lesson_tools(tools, dict(teaching_move='answer_directly', self_directed=True)))
+    assert names <= lesson_tools(tools, dict(teaching_move='pause')).keys()
+    assert names <= lesson_tools(tools, dict(teaching_move='answer_directly', self_directed=True)).keys()
     for skill in ({'id': 'roadmap'}, {'id': 'quiz'}, {'id': 'custom', 'source': 'custom'}):
         assert not names.intersection(coach_tools_for_skill(skill))
     assert tools['update_session_state'].permission != tools['remember'].permission

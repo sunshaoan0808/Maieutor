@@ -36,13 +36,13 @@ async def memory_db(tmp_path):
     await engine.dispose()
 
 
-async def add_turn(factory, cid, text):
+async def add_turn(factory, cid, text, assistant_text=''):
     tid = str(uuid4())
     async with factory() as db:
         db.add_all([
             ChatMessage(conversation_id=cid, turn_id=tid, role='user', content=text),
             ChatMessage(conversation_id=cid, turn_id=tid, role='assistant',
-                        content='', status='streaming'),
+                        content=assistant_text, status='completed' if assistant_text else 'streaming'),
         ])
         await db.commit()
     return tid
@@ -99,20 +99,54 @@ async def test_remember_uses_same_silent_progress_replacement_policy(memory_db):
 
 
 @pytest.mark.asyncio
-async def test_remember_rejects_model_hallucination_and_nonexplicit_user_intent(memory_db):
+async def test_remember_rejects_model_hallucination_and_supports_proactive_staging(memory_db):
     factory, owner, _, cid = memory_db
-    tid = await add_turn(factory, cid, '帮我解释概率')
-    with pytest.raises(ValueError, match='explicit_remember_request_required'):
-        await remember_direct_statement(owner, cid, tid,
-                                        {'key': 'random', 'value': '概率'}, sessionmaker=factory)
     tid = await add_turn(factory, cid, '记住我喜欢举例')
     with pytest.raises(ValueError, match='memory_value_must_appear'):
         await remember_direct_statement(owner, cid, tid,
                                         {'key': 'fake', 'value': '我身价几千万'}, sessionmaker=factory)
-    tid = await add_turn(factory, cid, '不要记住我喜欢游戏')
-    with pytest.raises(ValueError, match='explicit_remember_request_required'):
-        await remember_direct_statement(owner, cid, tid,
-                                        {'key': 'game', 'value': '喜欢游戏'}, sessionmaker=factory)
     async with factory() as db:
         assert not (await db.scalars(select(UserMemory).where(
             UserMemory.user_id == owner))).all()
+
+    # When the Coach AI marks user_explicitly_requested=False (proactive unrequested
+    # suggestion), grounded memories are staged for one-click user confirmation.
+    staged = await remember_direct_statement(
+        owner, cid, tid,
+        {'key': 'example_pref', 'value': '我喜欢举例', 'user_explicitly_requested': False},
+        sessionmaker=factory,
+    )
+    assert staged['status'] == 'needs_confirmation'
+    assert staged['review_status'] == 'staged'
+
+
+@pytest.mark.asyncio
+async def test_remember_saves_assistant_explained_knowledge_point_directly(memory_db):
+    factory, owner, _, cid = memory_db
+    await add_turn(
+        factory,
+        cid,
+        '讲一下这道极限题的易错点',
+        assistant_text='洛必达法则求极限前，必须先验证分子分母同时趋于 0 或 ∞，属于 0/0 或 ∞/∞ 未定式。',
+    )
+    tid = await add_turn(factory, cid, '把这个易错知识点记住')
+    result = await remember_direct_statement(
+        owner,
+        cid,
+        tid,
+        {
+            'key': 'lhospital_precondition',
+            'value': '洛必达法则使用前必须先验证 0/0 或 ∞/∞ 未定式',
+            'category': 'weakness',
+            'user_explicitly_requested': True,
+        },
+        sessionmaker=factory,
+    )
+    assert result['status'] == 'auto_remembered'
+    assert result['review_status'] == 'confirmed'
+    async with factory() as db:
+        row = await db.get(UserMemory, result['id'])
+        assert row is not None
+        assert row.status == 'active'
+        assert row.review_status == 'confirmed'
+        assert row.confirmed_by == 'auto'
