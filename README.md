@@ -15,7 +15,7 @@
 [![Backend](https://img.shields.io/badge/Backend-FastAPI%20%2B%20SQLAlchemy%202-009688.svg)](#技术栈与目录速览)
 [![Frontend](https://img.shields.io/badge/Frontend-React%2018%20%2B%20TypeScript-3178c6.svg)](#技术栈与目录速览)
 
-[在线体验](https://maieutor.com) · [Windows v2.5.3](https://github.com/wlohf/Maieutor/releases/tag/v2.5.3) · [为什么做启问](#为什么做启问) · [理念与选型](#核心理念与差异化选择) · [核心能力](#核心能力与差异化优势) · [自部署](#自部署直接复制给-ai-agent) · [高频避坑](#高频避坑)
+[在线体验](https://maieutor.com) · [Windows v2.5.4](https://github.com/wlohf/Maieutor/releases/tag/v2.5.4) · [为什么做启问](#为什么做启问) · [理念与选型](#核心理念与差异化选择) · [核心能力](#核心能力与差异化优势) · [自部署](#自部署直接复制给-ai-agent) · [高频避坑](#高频避坑)
 
 注册后可以免 Key 试做样题。自由对话需要连接自己的模型，备课和课后整理也可能消耗模型额度。网页版独立更新，桌面功能以对应版本的发布说明为准。
 
@@ -68,15 +68,16 @@
 
 ## 核心能力与差异化优势
 
-### 近期重大升级（2026-12-24 以来：v2.5.1 → v2.5.3 → `main` 最新）
+### 近期重大升级（2026-12-24 以来：v2.5.1 → v2.5.4）
 
-- **三层题库蒸馏 & 无损长文蒸馏引擎（v2）**：落地「原题档案 → 逐题无痛解析 → 高频考法地图」三层渐进式题目蒸馏与 PDF 特殊字体/乱码视觉 OCR 自动兜底；彻底移除所有人为字数/条数/章数截断上限，直通模型原生最大输出能力并引入**无损 Map-Reduce 长文聚合**；存量旧版（`v1`）资料完全向后兼容可读，新增透明的 **v2 升级提醒、本地确定性 Token 消耗预估与一键/单份重蒸**，并严格锁定用户亲手确认修改的内容（`human_confirmed`）与已停用资料，绝不静默偷跑或覆盖。
+- **三层渐进式题目蒸馏 & 无损长文蒸馏引擎 v2（v2.5.4）**：落地「**Tier 0 确定性高保真解析（0 Token，不阻塞阅读、含图页引用与跨文件答案配对）→ Tier 1 轻量全局考法扫描 → Tier 2 学习中按需精析与最小反例（JIT）**」三层题目蒸馏漏斗与 PDF 特殊字体/乱码视觉 OCR 自动兜底；彻底移除所有人为字数/条数/章数截断上限，直通模型原生最大输出能力并引入**无损 Map-Reduce 长文聚合**；兼容 `v1` 旧版资料，升级入口与全库总进度收拢至资料库顶栏精简胶囊（`升级 N` / `总 X/Y` + Portal 液态玻璃浮层，移除左下角重复进度坞），单文档文案统一为「本篇 / 分节」避免与全库混淆，提供透明的本地确定性 Token 消耗预估与一键/单份重蒸，并严格锁定用户亲手确认修改的内容（`human_confirmed`）与已停用资料，绝不静默偷跑或覆盖。
 - **主教练全链路打通 & 双向 MCP 生态**：主教练按需渐进式调用三层题库与蒸馏读写工具（查高频考法地图与题源、受控修订/回滚/单章重蒸资料认知卡、隔离争议题并自动撤回误记错题、调整学习目标元数据，零常驻提示词膨胀）；**学习 DNA 支持正反馈自动成长**（攻克的旧错题、48h 独立复测通过、稳固习惯退役与专注续航成长自动汇入，及时摘掉老盲区）并按字段细粒度锁定用户手动编辑；行为建议与番茄钟主动休息/专注续航节奏无缝融入主对话；新增通用外部 **MCP Client**（支持 Streamable HTTP / SSE 与凭证加密），补齐“外部连启问 + 启问连外部知识工具”双向 MCP 闭环。
 - **防偷懒教学闭环（P1 强化）**：落地五级渐退脚手架（越熟练提示越少直至隐身）、精准 48 小时变式复测、螺旋式学习动机蒸馏与深度渐进、以及反直接剧透与反“三观送分”出题规则（含单选逐项独立核验），确保系统真正教方法而不是替你做题。
-- **知识星图 v2 深度净化、蒸馏统一底座（导图 + 星图）与阅读升级**：以 v2 蒸馏作为统一认知底座，**一次蒸馏零额外 Token 同时自动驱动单章/全书/文件夹思维导图（自带核心直觉、前提与边界，严格保留手改导图）与三层干净知识星图**，彻底停掉笨正则盲扒正文冒号/括号/代码块的垃圾源头；支持后台持久化 AI 筛查（带实时进度条、预计耗时、离开页面继续跑与随时停止）及已确认节点明面一键移出/删除；升级 Word 1:1 原版保真预览与 MathType/OMML 公式及插图提取、资料自然排序与无暗箱限流的本地模型（Ollama / 思考模型）友好体验。
+- **知识星图 v2 深度净化、蒸馏统一底座（导图 + 星图）与阅读升级**：以 v2 蒸馏作为统一认知底座，**一次蒸馏零额外 Token 同时自动驱动单章/全书/文件夹思维导图（自带核心直觉、前提与边界，严格保留手改导图）与三层干净知识星图**，彻底停掉笨正则盲扒正文冒号/括号/代码块的垃圾源头；支持后台持久化 AI 筛查（带实时进度条、预计耗时、离开页面继续跑与随时停止）及已确认节点明面一键移出/删除；修复图谱层级切换闪动死循环与激活态筛选胶囊悬停对比度，精简全站冗余说明书式副标题与技术术语徽章；升级 Word 1:1 原版保真预览与 MathType/OMML 公式及插图提取、资料自然排序与无暗箱限流的本地模型（Ollama / 思考模型）友好体验。
 - **桌面端与新手体验（v2.5.1–v2.5.3）**：修复 Windows 首次启动编码问题，升级无边框原生标题栏、全新 Maieutor 图标与后台静默热更新（带进度条一键安装）；新增 6 步聚光灯新手功能导览、独立旗舰「学习 DNA」档案页、Anki 默写遮罩防偷看，以及流式思考与工具调用可视化 + 多版本重试对比切换。
 
 **本次同步更新的文档**：
+- [v2.5.4 发布说明](release-notes-v2.5.4.md)
 - [README.md](README.md) · [README.en.md](README.en.md)（项目总览、核心理念与选型说明、2026-12-24 以来升级汇总）
 - [蒸馏引擎 v2 统一底座：思维导图升级与知识星图三层净化（2026-12-29）](docs/updates/2026/2026-12-29-distillation-v2-mindmap-and-3tier-concept-graph.md)
 - [蒸馏引擎 v2 透明升级提示与知识星图 v2 深度净化（2026-12-29）](docs/updates/2026/2026-12-29-distillation-v2-upgrade-banner-and-graph-hygiene.md)
@@ -94,7 +95,7 @@
 - **后台静默备课、夜间笔记诊断与原答反馈闭环**：空闲时结合蒸馏骨架与上次停点按章备课；默认启用主模型夜间轻读个人笔记，次日自然抛出反例追问（原笔记绝不擅自篡改）；识别教材课后习题、按难度筛选随堂题，并用 48 小时无提示防泄题独立复测验证真实掌握。
 - **四大主流协议与生产级并发加固**：精简为 OpenAI Chat Completions / OpenAI Responses / Anthropic Messages / Gemini 四大主流协议（兼容自定义厂商与本地 Ollama / LM Studio）；消除后台任务持写锁调用模型，完善预算退避、错误精细分类与断线重放恢复。
 
-[v2.5.3 发布说明](release-notes-v2.5.3.md) · [v2.5.2 发布说明](release-notes-v2.5.2.md) · [v2.5.1 发布说明](release-notes-v2.5.1.md) · [v2.5.0 发布说明](release-notes-v2.5.0.md) · [近两周完整更新与推广亮点汇总](docs/updates/2026/2026-12-20-promotion-14day-summary.md)
+[v2.5.4 发布说明](release-notes-v2.5.4.md) · [v2.5.3 发布说明](release-notes-v2.5.3.md) · [v2.5.2 发布说明](release-notes-v2.5.2.md) · [v2.5.1 发布说明](release-notes-v2.5.1.md) · [v2.5.0 发布说明](release-notes-v2.5.0.md) · [近两周完整更新与推广亮点汇总](docs/updates/2026/2026-12-20-promotion-14day-summary.md)
 
 
 | 维度 | 传统 AI 聊天 / 普通笔记工具 | 启问 Maieutor |
@@ -107,7 +108,7 @@
 | **学习计划与节律** | 手工填表脱离真实习惯 | **月 / 周 / 日三层计划 + 习惯感知 AI 分层规划器** + **主题融合番茄钟统计环图**：结合上游月/周重点、跨午夜/分峰作息节律、完成率与到期复习生成计划 |
 | **错题与记忆沉淀** | 边聊边写易受误判污染；人工分类繁琐 | **基于原话的课后整理**（跨时段撤回、原话溯源）+ **结合蒸馏边界的 AI 静默自动打标** + **夜间笔记诊断（默认开启主模型）次日反例追问** |
 | **长期记忆与续学** | 开新窗丢上下文；硬规则机械拦截 | **三层跨窗口续接** + **工具/Skill 渐进式披露 & 教练每日零成本自复盘** + **主动元认知雷达 / 无锁可逆记忆压缩 / 跨学科迁移** |
-| **跨日复习与部署** | 孤立背题；依赖多套外置向量/图库 | **48h 知识脉络 + 防泄题换情境变式复测**；**PostgreSQL / SQL 单一存储收敛架构（110 版迁移）**，零外置向量/图数据库，支持 4 大主流协议与本地 Ollama |
+| **跨日复习与部署** | 孤立背题；依赖多套外置向量/图库 | **48h 知识脉络 + 防泄题换情境变式复测**；**PostgreSQL / SQL 单一存储收敛架构（117 版迁移）**，零外置向量/图数据库，支持 4 大主流协议与本地 Ollama |
 
 ---
 
@@ -313,7 +314,7 @@ flowchart TB
     end
 
     subgraph Storage["单 PostgreSQL 存储与后台任务"]
-        SQL[("Canonical SQL 真相库<br/>PostgreSQL 16 或 SQLite · 110 版迁移")]
+        SQL[("Canonical SQL 真相库<br/>PostgreSQL 16 或 SQLite · 117 版迁移")]
         Files[("本地媒体卷<br/>原文档 · 教材插图 · OCR 缓存")]
         Outbox["异步后台 Worker<br/>优先预处理 · 静默蒸馏 · 夜间诊断"]
     end
@@ -358,7 +359,7 @@ flowchart LR
 
 ### 技术栈与目录速览
 
-- **后端**：Python 3.12 · FastAPI · SQLAlchemy 2 (Async) · Alembic（110 版迁移）· PostgreSQL 16（`pg_trgm` + 单一 SQL 检索/蒸馏/图谱/时态记忆收敛） / SQLite · `py-fsrs` · `pypdf`
+- **后端**：Python 3.12 · FastAPI · SQLAlchemy 2 (Async) · Alembic（117 版迁移）· PostgreSQL 16（`pg_trgm` + 单一 SQL 检索/蒸馏/图谱/时态记忆收敛） / SQLite · `py-fsrs` · `pypdf`
 - **前端**：React 18 · TypeScript · Vite · TanStack Query · Zustand · Dexie (IndexedDB 离线同步) · CodeMirror 无工具栏实时 Markdown 编辑器 · KaTeX · Mermaid · 自研 XMind 风格交互导图画布
 - **桌面与生态**：Electron (Windows) · Streamable HTTP MCP Server (OAuth 2.0 / PAT) · Obsidian Sync
 
@@ -371,7 +372,7 @@ Maieutor/
 │   ├── app/models/           # SQLAlchemy 领域模型（PeriodPlan、ChapterPrepJob、NoteDiagnosis、SQL 概念图谱与时态记忆等）
 │   ├── app/routers/          # REST / SSE 路由（chat / materials / plans / memory / review / today / anki / wrong_questions ...）
 │   ├── app/services/         # 课后整理、三层章节续接、脉络变式复测、PDF 优先预处理与懒 OCR、PostgreSQL 混合 RAG、夜间诊断、FSRS
-│   └── alembic/versions/     # SQLite / PostgreSQL 统一增量迁移脚本（110 版）
+│   └── alembic/versions/     # SQLite / PostgreSQL 统一增量迁移脚本（117 版）
 ├── frontend/src/
 │   ├── app/                  # 4 入口精简导航、Shell、常驻右侧工具栏、命令面板与离线 Query 配置
 │   ├── features/             # today / coach / materials / notes / plans / memory / review / cards / wrong / roadmap / graph / focus / report / settings

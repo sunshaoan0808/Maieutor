@@ -1,9 +1,9 @@
 {
-  "latest_version": "2.5.3",
-  "release_notes": "启问 Maieutor v2.5.3：桌面端全新无框融合顶栏、新版图标与静默自动下载更新；新增资料库智能自动归纳整理、笔记与资料跨区拖拽互通、我的笔记去重与网址导入图片本地化；主教练升级 Antigravity 式实时思考/执行流、重试多版本对比切换、全能全域感知工具集与三色静默记忆自治（独立学习 DNA 旗舰页）；文档支持 Word 1:1 原版保真预览、PDF/Word 连续滚动与全屏阅读、LaTeX 公式修复与界面去黑话；知识星图上线两阶段 AI 智能筛查，知识蒸馏新增零消耗价值守门、随时取消/停用已蒸馏结果、默认极简收纳胶囊、品牌化导图加载动效与自适应并发蒸馏（支持设置页自定义）。",
-  "release_page": "https://github.com/wlohf/Maieutor/releases/tag/v2.5.3",
-  "published_at": "2026-12-27T11:15:00Z",
+  "latest_version": "2.5.4",
+  "release_notes": "启问 Maieutor v2.5.4：落地「Tier 0 确定性高保真解析 → Tier 1 轻量全局考法扫描 → Tier 2 学习中按需精析与最小反例（JIT）」三层渐进式题目蒸馏与 PDF 特殊字体/乱码视觉 OCR 自动兜底；蒸馏引擎 v2 彻底移除人为字数/条数/章数上限，引入无损 Map-Reduce、v2 升级进度胶囊（上移至资料库顶栏 + Portal 液态玻璃浮层，单篇文案统一为「本篇 / 分节」）、用户手改锁定与透明 Token 预估；一次蒸馏零额外 Token 同时驱动单章/全书/文件夹思维导图与知识星图三层净化（支持后台持久化 AI 筛查进度与明面一键移出/删除，修复层级闪动死循环与筛选胶囊悬停对比度）；上线 P1 跨年考法地图、五级渐退脚手架、精准 48h 变式复测、螺旋动机蒸馏与防剧透出题规则；打通主教练三层蒸馏工具集、学习 DNA 正反馈自动演进与双向外部 MCP Client。",
+  "release_page": "https://github.com/wlohf/Maieutor/releases/tag/v2.5.4",
+  "published_at": "2026-12-30T01:56:00Z",
   "downloads": {
-    "windows": "https://github.com/wlohf/Maieutor/releases/download/v2.5.3/Maieutor-Setup-2.5.3.exe"
+    "windows": "https://github.com/wlohf/Maieutor/releases/download/v2.5.4/Maieutor-Setup-2.5.4.exe"
   }
 }

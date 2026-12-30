@@ -15,7 +15,7 @@
 [![Backend](https://img.shields.io/badge/Backend-FastAPI%20%2B%20SQLAlchemy%202-009688.svg)](#tech-stack--repository-map)
 [![Frontend](https://img.shields.io/badge/Frontend-React%2018%20%2B%20TypeScript-3178c6.svg)](#tech-stack--repository-map)
 
-[Live Demo](https://maieutor.com) · [Windows v2.5.3](https://github.com/wlohf/Maieutor/releases/tag/v2.5.3) · [Why Maieutor](#why-maieutor) · [Philosophy & Fit](#our-philosophy-and-how-to-choose) · [Core Capabilities](#core-capabilities--differentiators) · [Agent Deployment](#deployment-copy-to-your-ai-agent) · [Common Pitfalls](#common-pitfalls)
+[Live Demo](https://maieutor.com) · [Windows v2.5.4](https://github.com/wlohf/Maieutor/releases/tag/v2.5.4) · [Why Maieutor](#why-maieutor) · [Philosophy & Fit](#our-philosophy-and-how-to-choose) · [Core Capabilities](#core-capabilities--differentiators) · [Agent Deployment](#deployment-copy-to-your-ai-agent) · [Common Pitfalls](#common-pitfalls)
 
 Try a sample exercise after signup without a key. Chat requires your own model. Preparation and follow-up may use your model credits. The web app updates separately from Windows releases.
 
@@ -68,15 +68,16 @@ To deliver on that goal, Maieutor focuses on two core differentiators:
 
 ## Core Capabilities & Differentiators
 
-### Recent Major Upgrades (Since Dec 24, 2026: v2.5.1 → v2.5.3 → `main` latest)
+### Recent Major Upgrades (Since Dec 24, 2026: v2.5.1 → v2.5.4)
 
-- **3-Tier Question Distillation & Lossless Long-Form Distillation Engine (v2):** Lands the three-tier question pipeline (original problem archive → painless item-by-item breakdown → high-frequency exam pattern map) with automatic visual OCR fallback for PDF custom-font/garbled pages; removes all arbitrary item/character/chapter truncation caps to unlock each model's native output window with **lossless Map-Reduce aggregation**; keeps legacy `v1` records 100% backward-compatible while adding transparent **v2 upgrade notices, deterministic local token cost estimation, and one-click/per-material re-distillation** — strictly locking user-confirmed edits (`human_confirmed`) and disabled materials so nothing is ever silently overwritten or re-billed.
+- **3-Tier Progressive Question Distillation & Lossless Long-Form Engine v2 (v2.5.4):** Lands the **Tier 0 deterministic high-fidelity parsing (0 tokens, non-blocking, page-image refs & cross-file answer pairing) → Tier 1 lightweight global pattern scan → Tier 2 just-in-time deep analysis & minimal counterfactuals** funnel with automatic visual OCR fallback for PDF custom-font/garbled pages; removes all arbitrary item/character/chapter truncation caps to unlock each model's native output window with **lossless Map-Reduce aggregation**; keeps legacy `v1` records 100% backward-compatible, moves library-wide upgrade entry & wave progress into a compact header pill (`Upgrade N` / `Total X/Y` with a liquid-glass portal popover, removing the duplicate bottom-left progress bar), clarifies single-document copy as document/section scope instead of "whole book", provides deterministic local token cost estimates and one-click/per-material re-distillation, and strictly locks user-confirmed edits (`human_confirmed`) and disabled materials so nothing is ever silently overwritten or re-billed.
 - **End-to-End Coach Integration & Bidirectional MCP Ecosystem:** Equips the main coach with progressive, on-demand read/write tools for 3-tier question sources and material distillation (inspect exam pattern maps, edit/revert/re-distill chapter cards, isolate disputed questions and auto-retract tainted wrong-question entries, and update goal metadata with zero prompt bloat); enables **positive-feedback Learner DNA evolution** (mastered mistakes, passed 48h independent retests, retired study habits, and growing focus endurance automatically retire stale blind spots) with field-level protection for manual user edits; bridges behavioral coaching and Pomodoro active-rest/endurance pacing straight into chat; adds an outbound **External MCP Client** (Streamable HTTP / SSE with encrypted credentials) for true two-way MCP integration.
 - **Anti-Shortcut Pedagogy Loop (P1 Hardening):** Ships a 5-level fading scaffold (hints recede as mastery rises until invisible), exact 48-hour variant retests, spiral motivation distillation, and anti-spoiler / anti-giveaway item verification rules so the coach truly teaches transferable methods instead of solving problems for you.
-- **Unified Distillation v2 Foundation (Mindmaps + 3-Tier Knowledge Graph) & Reader Upgrades:** Uses Distillation v2 as a single zero-extra-token cognitive backbone that automatically powers single-chapter, whole-book, and folder mindmaps (with core intuition, preconditions, and boundaries while strictly protecting user-edited maps) alongside a clean 3-tier Knowledge Graph — replacing crude regex body scraping with distilled concepts, background-persistent AI triage (with live progress, ETA, cancel, and page-leave resilience), and one-click remove/delete on confirmed nodes; adds 1:1 fidelity Word preview with MathType/OMML formula & image extraction, natural & per-folder persisted sorting, and unthrottled local-model (Ollama / thinking models) ergonomics.
+- **Unified Distillation v2 Foundation (Mindmaps + 3-Tier Knowledge Graph) & Reader Upgrades:** Uses Distillation v2 as a single zero-extra-token cognitive backbone that automatically powers single-chapter, whole-book, and folder mindmaps (with core intuition, preconditions, and boundaries while strictly protecting user-edited maps) alongside a clean 3-tier Knowledge Graph — replacing crude regex body scraping with distilled concepts, background-persistent AI triage (with live progress, ETA, cancel, and page-leave resilience), and one-click remove/delete on confirmed nodes; fixes the global/local depth-toggle flicker loop and active filter-chip hover contrast, trims redundant manual-style page subtitles and jargon badges, and adds 1:1 fidelity Word preview with MathType/OMML formula & image extraction, natural & per-folder persisted sorting, and unthrottled local-model (Ollama / thinking models) ergonomics.
 - **Desktop App & Onboarding Polish (v2.5.1–v2.5.3):** Fixes Windows first-launch UTF-8 startup, upgrades to a frameless native titlebar with refreshed Maieutor icons and silent background hot-updates with live progress; adds a 6-step spotlight onboarding tour, standalone Learner DNA profile page, Anki answer-recall mask, and live streaming thinking/tool-call visualization with multi-variant retry switching.
 
 **Updated Documentation in This Cycle:**
+- [v2.5.4 Release Notes (Chinese)](release-notes-v2.5.4.md)
 - [README.md](README.md) · [README.en.md](README.en.md) (Project overview, philosophy & upgrades since Dec 24, 2026)
 - [Unified Distillation v2 Foundation: Mindmaps & 3-Tier Knowledge Graph (2026-12-29, Chinese)](docs/updates/2026/2026-12-29-distillation-v2-mindmap-and-3tier-concept-graph.md)
 - [Distillation v2 Upgrade Banner & Knowledge Graph v2 Purification (2026-12-29, Chinese)](docs/updates/2026/2026-12-29-distillation-v2-upgrade-banner-and-graph-hygiene.md)
@@ -94,7 +95,7 @@ To deliver on that goal, Maieutor focuses on two core differentiators:
 - **Silent Lesson Prep, Nightly Note Diagnosis & Recall Feedback:** Prepares chapter briefs from distilled skeletons and prior stopping points; uses your main model overnight by default to surface one gentle next-day counterexample probe without editing your notes; pairs textbook exercise extraction with 48h spoiler-free independent transfer retests.
 - **4 Major AI Protocols & Production Concurrency Hardening:** Streamlined provider configuration across OpenAI Chat Completions, OpenAI Responses, Anthropic Messages, and Gemini (plus local Ollama / LM Studio), with zero-lock background model calls, unified backoff, and reconnect replay.
 
-[v2.5.3 Release Notes (Chinese)](release-notes-v2.5.3.md) · [v2.5.2 Release Notes (Chinese)](release-notes-v2.5.2.md) · [v2.5.1 Release Notes (Chinese)](release-notes-v2.5.1.md) · [v2.5.0 Release Notes (Chinese)](release-notes-v2.5.0.md) · [2-Week Promotion & Upgrade Summary (Chinese)](docs/updates/2026/2026-12-20-promotion-14day-summary.md)
+[v2.5.4 Release Notes (Chinese)](release-notes-v2.5.4.md) · [v2.5.3 Release Notes (Chinese)](release-notes-v2.5.3.md) · [v2.5.2 Release Notes (Chinese)](release-notes-v2.5.2.md) · [v2.5.1 Release Notes (Chinese)](release-notes-v2.5.1.md) · [v2.5.0 Release Notes (Chinese)](release-notes-v2.5.0.md) · [2-Week Promotion & Upgrade Summary (Chinese)](docs/updates/2026/2026-12-20-promotion-14day-summary.md)
 
 
 | Dimension | Generic AI Chat / Note Apps | Maieutor |
@@ -107,7 +108,7 @@ To deliver on that goal, Maieutor focuses on two core differentiators:
 | **Study Plans & Habits** | Manual checklists disconnected from real pace | **3-tier Month/Week/Day plans + habit-aware AI hierarchical planner** + **theme-matched Pomodoro donut analytics** with cross-midnight & weekday/weekend rhythm learning |
 | **Mistakes & Memory** | Misjudgments and manual tagging | **Transcript-based lesson review** (source-turn audit & undo) + **distillation-aware silent auto-tagging** + **default-on nightly note diagnosis with next-day Socratic probes** |
 | **Long-Term Governance** | New chats lose context; brittle rule blocks | **3-layer cross-window handoff** + **progressive tool/skill disclosure & zero-token daily self-review** + **proactive metacognitive radar & lock-free reversible compaction** |
-| **Verification & Ops** | Isolated verbatim flashcards; heavy multi-DB infra | **48h concept-lineage + spoiler-free variant retests**; **converged PostgreSQL / SQL single-database architecture (110 migrations)**, zero external vector/graph DBs, 4 major protocols + Ollama |
+| **Verification & Ops** | Isolated verbatim flashcards; heavy multi-DB infra | **48h concept-lineage + spoiler-free variant retests**; **converged PostgreSQL / SQL single-database architecture (117 migrations)**, zero external vector/graph DBs, 4 major protocols + Ollama |
 
 ---
 
@@ -300,7 +301,7 @@ flowchart TB
     end
 
     subgraph Storage["Single PostgreSQL Storage and Workers"]
-        SQL[("Canonical SQL Truth Store<br/>PostgreSQL 16 or SQLite · 110 Migrations")]
+        SQL[("Canonical SQL Truth Store<br/>PostgreSQL 16 or SQLite · 117 Migrations")]
         Files[("Local Media Volume<br/>Source Docs · Figures · OCR Cache")]
         Outbox["Async Background Workers<br/>Priority Prep · Distillation · Nightly Diagnosis"]
     end
@@ -345,7 +346,7 @@ flowchart LR
 
 ### Tech Stack & Repository Map
 
-- **Backend**: Python 3.12 · FastAPI · SQLAlchemy 2 (Async) · Alembic (110 revisions) · PostgreSQL 16 (`pg_trgm` + converged SQL retrieval, distillation, concept graph & temporal memory) / SQLite · `py-fsrs` · `pypdf`
+- **Backend**: Python 3.12 · FastAPI · SQLAlchemy 2 (Async) · Alembic (117 revisions) · PostgreSQL 16 (`pg_trgm` + converged SQL retrieval, distillation, concept graph & temporal memory) / SQLite · `py-fsrs` · `pypdf`
 - **Frontend**: React 18 · TypeScript · Vite · TanStack Query · Zustand · Dexie (IndexedDB sync) · CodeMirror Toolbar-Free Live Markdown Editor · KaTeX · Mermaid · Custom XMind-Style Mindmap Canvas
 - **Desktop & Ecosystem**: Electron (Windows) · Streamable HTTP MCP Server (OAuth 2.0 / PAT) · Obsidian Sync
 
@@ -358,7 +359,7 @@ Maieutor/
 │   ├── app/models/           # SQLAlchemy models (PeriodPlan, ChapterPrepJob, NoteDiagnosis, SQL concept graph & temporal memory)
 │   ├── app/routers/          # REST / SSE routers (chat, materials, plans, memory, review, today, anki, wrong_questions ...)
 │   ├── app/services/         # Lesson review, 3-layer handoff, lineage retests, priority PDF prep & lazy OCR, PostgreSQL RAG, nightly diagnosis
-│   └── alembic/versions/     # Unified SQLite / PostgreSQL migrations (110 revisions)
+│   └── alembic/versions/     # Unified SQLite / PostgreSQL migrations (117 revisions)
 ├── frontend/src/
 │   ├── app/                  # 4-core sidebar, AppShell, Right Utility Rail, command palette & offline Query client
 │   ├── features/             # today / coach / materials / notes / plans / memory / review / cards / wrong / roadmap / graph / focus / report / settings

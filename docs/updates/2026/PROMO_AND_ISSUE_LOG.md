@@ -5,6 +5,22 @@
 
 ---
 
+## 2026-12-30 发布 v2.5.4：三层蒸馏模式、Distillation v2 统一底座与 README / 版本清单同步
+
+- **发现来源**：站长发布确认（确认最新三层蒸馏模式与线上 `2ba36705` 一致后，同步更新 GitHub、中英文 README 与 Release 版本号）。
+- **问题现象（用户痛点）**：
+  1. 最新 15 个 Distillation v2 / 三层蒸馏提交虽已部署线上，但尚未打标发布新版本（`APP_VERSION` 与桌面端/镜像清单仍停留在 `2.5.3`）；
+  2. `README.md` / `README.en.md` 的发布链接、迁移脚本数量（旧写 `110` 版，实际已有 `117` 版迁移）与顶栏升级胶囊、`本篇 / 分节` 去歧义文案等最新体验尚未同步更新。
+- **真实根因**：`v2.5.3` 发布后连续迭代了三层渐进式题目蒸馏、P1 教学闭环、Distillation v2 无损长文与统一底座、知识星图净化与 UI 精简，尚未执行版本递增和发布元数据更新。
+- **解决思路与落地方式**：
+  1. 核对所有本地分支均早于 `maieutor-main`（最近的其他备份分支停留在 `2026-12-17`），确认无需反向合并旧分支；
+  2. 按三段式 SemVer 补丁序列从 `2.5.3` 递增至 **`2.5.4`**，同步更新 `.env.example`、`backend/app/__init__.py`、`backend/app/config.py`、`frontend/package.json` & lockfile、`desktop/package.json` & lockfile、`docker-compose.prebuilt.yml`、`release-manifest/latest.json`，并新增 `release-notes-v2.5.4.md`；
+  3. 更新 `README.md` 与 `README.en.md`：切至 `v2.5.4` 下载/发布说明链接、补齐三层蒸馏漏斗（Tier 0 → Tier 1 → Tier 2）与顶栏胶囊/单篇文案最新表述、修复迁移数量为 `117` 版；
+  4. 通过 `python3 scripts/release_preflight.py --version 2.5.4 --release` 与 `git diff --check`，提交并打 tag `v2.5.4` 推送至 GitHub `wlohf/Maieutor`（同步触发 GHCR 预构建镜像与 Windows 桌面端 `.exe` 发布流水线），并重建线上生产容器至最新 40 位 commit SHA。
+- **宣传 / 复盘亮点**：正式发布 **Maieutor v2.5.4**——三层渐进式题目蒸馏 + 无损长文蒸馏引擎 v2（一次蒸馏零额外 Token 同时喂饱主教练、思维导图与三层干净知识星图）全平台同步上线，Web / Docker / Windows 桌面端可一键升级。
+
+---
+
 ## 2026-12-29 全库升级入口上移至资料库顶栏 + 单篇蒸馏告别「全书」歧义文案
 
 - **发现来源**：站长实操体验反馈（① 放在侧栏最底部的「蒸馏可升级」入口位置较怪且不易发现，但全库批量重蒸的总进度依然有查看价值；② 打开单个多节 Markdown 文档如《02-第02章-上下文工程》时，进度卡片和按钮写着「整本书知识蒸馏进度 / 开始全书蒸馏」，让人误以为会去蒸整个文件夹或整个资料库）。
