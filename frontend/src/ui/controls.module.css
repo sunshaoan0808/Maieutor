@@ -591,6 +591,14 @@
   pointer-events: none;
   animation: none;
 }
+/* Touch-only devices have no hover pointer; suppress hover-only icon tooltips
+   so programmatic focus-restore (e.g. closing a mobile drawer) never leaves a
+   stray dark bubble floating over page headings. */
+@media (hover: none) and (pointer: coarse) {
+  .tooltip[data-hover-only='true'] {
+    display: none;
+  }
+}
 :global([data-mx-theme='dark']) .tooltip {
   background: oklch(0.32 0.014 264);
 }

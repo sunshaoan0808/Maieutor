@@ -180,19 +180,27 @@ export function Tooltip({
   side = 'top',
   children,
   disabled,
+  hoverOnly = false,
 }: {
   label: ReactNode
   kbd?: string[]
   side?: 'top' | 'right' | 'bottom' | 'left'
   children: ReactNode
   disabled?: boolean
+  hoverOnly?: boolean
 }) {
   if (disabled) return <>{children}</>
   return (
     <RTooltip.Root>
       <RTooltip.Trigger asChild>{children}</RTooltip.Trigger>
       <RTooltip.Portal>
-        <RTooltip.Content side={side} sideOffset={6} collisionPadding={8} className={s.tooltip}>
+        <RTooltip.Content
+          side={side}
+          sideOffset={6}
+          collisionPadding={8}
+          data-hover-only={hoverOnly ? 'true' : undefined}
+          className={s.tooltip}
+        >
           {label}
           {kbd && (
             <span style={{ display: 'inline-flex', gap: 3 }}>
@@ -241,7 +249,7 @@ export const IconButton = forwardRef<HTMLButtonElement, IconButtonProps>(functio
   )
   if (noTooltip) return button
   return (
-    <Tooltip label={label} kbd={kbd} side={tooltipSide}>
+    <Tooltip label={label} kbd={kbd} side={tooltipSide} hoverOnly>
       {button}
     </Tooltip>
   )

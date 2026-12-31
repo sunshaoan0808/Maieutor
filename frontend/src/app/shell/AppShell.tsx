@@ -157,7 +157,7 @@ function ChromeTopbar({ ready, showOffline, showRail }: { ready: boolean; showOf
     <div className={s.topbar}>
       <span className={s.mobileOnly}>
          <RDialog.Trigger asChild>
-           <IconButton label="打开导航" onClick={() => setMobileNav(true)}>
+           <IconButton label="打开导航" noTooltip onClick={() => setMobileNav(true)}>
              <Menu />
            </IconButton>
          </RDialog.Trigger>
