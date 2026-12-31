@@ -15,7 +15,7 @@
 [![Backend](https://img.shields.io/badge/Backend-FastAPI%20%2B%20SQLAlchemy%202-009688.svg)](#tech-stack--repository-map)
 [![Frontend](https://img.shields.io/badge/Frontend-React%2018%20%2B%20TypeScript-3178c6.svg)](#tech-stack--repository-map)
 
-[Live Demo](https://maieutor.com) · [Windows v2.5.6](https://github.com/wlohf/Maieutor/releases/tag/v2.5.6) · [Why Maieutor](#why-maieutor) · [Philosophy & Fit](#our-philosophy-and-how-to-choose) · [Core Capabilities](#core-capabilities--differentiators) · [Agent Deployment](#deployment-copy-to-your-ai-agent) · [Common Pitfalls](#common-pitfalls)
+[Live Demo](https://maieutor.com) · [Windows v2.5.7](https://github.com/wlohf/Maieutor/releases/tag/v2.5.7) · [Why Maieutor](#why-maieutor) · [Philosophy & Fit](#our-philosophy-and-how-to-choose) · [Core Capabilities](#core-capabilities--differentiators) · [Agent Deployment](#deployment-copy-to-your-ai-agent) · [Common Pitfalls](#common-pitfalls)
 
 Try a sample exercise after signup without a key. Chat requires your own model. Preparation and follow-up may use your model credits. The web app updates separately from Windows releases.
 
@@ -68,7 +68,9 @@ To deliver on that goal, Maieutor focuses on two core differentiators:
 
 ## Core Capabilities & Differentiators
 
-### Recent Major Upgrades (Since Dec 24, 2026: v2.5.1 → v2.5.6)
+### Recent Major Upgrades (Since Dec 24, 2026: v2.5.1 → v2.5.7)
+
+- **Goal–Material Decoupling, Two-Layer Distillation Speedup, Multi-Book Difficulty Routing & Mobile PWA Polish (v2.5.7):** Decouples goals and tasks from material lifecycles so they live independently around **knowledge topics + schedule** — deleting materials (just like notes) never wipes out goals or tasks, retires fragmented auto-generated per-file goals, and lets the coach batch-reschedule tasks on demand with automatic `DailyPlan` sync; promotes `read_distilled_knowledge` to a Turn-1 core coach tool with a **distilled-map-first, raw-text-on-demand** two-layer reading strategy (cutting long-chapter tokens by **70%–84%** and speeding up responses **3–5x** in benchmarks); upgrades single-document difficulty tier profiles (*Foundational / Intermediate / Advanced / Multi-Level*) and folder-wide **multi-book complementary routing** (per-book strength profiles, difficulty-tiered topic routing, and cross-book perspective comparisons); updates the cognitive skeleton drawer to show 6 cards by default with one-click expand-all, fixes inflated AI latency after mobile screen-lock pauses, and polishes mobile PWA learning-roadmap layouts plus pinch-to-zoom, single-finger pan, and fullscreen viewing for mindmaps and flowcharts.
 
 - **Batch Task Rescheduling with DailyPlan Sync & Full Regex/Schema Hard-Limit Cleanup (v2.5.6):** Upgrades `update_task` with explicit `planned_date` support and single-card batch rescheduling for up to **30 pending tasks** (split a heavy single-day plan across multiple days in one click), automatically syncing linked `DailyPlan` Markdown documents across moved dates while keeping completed tasks strictly immutable; fixes midnight UTC-vs-local timezone misses in `get_today_tasks` and the 12-task cutoff in `get_goals_and_plans`, paired with a refreshed batch reschedule confirmation card; refines memory sensitivity detection so academic subjects and study schedules (politics/civics, cryptography, authentication, accounting, holiday rest) are never misflagged as sensitive, fixes 6 unanchored negation regex traps across Chinese compounds and inverted visual rules, adds lossless wire-scalar/date/enum normalization across all 65 tools (preserving `extra="forbid"` and strict type safety), and raises write caps to 30 goal tasks, 24 daily items, 20 review cards, and 20,000-char notes.
 
@@ -81,10 +83,13 @@ To deliver on that goal, Maieutor focuses on two core differentiators:
 - **Desktop App & Onboarding Polish (v2.5.1–v2.5.3):** Fixes Windows first-launch UTF-8 startup, upgrades to a frameless native titlebar with refreshed Maieutor icons and silent background hot-updates with live progress; adds a 6-step spotlight onboarding tour, standalone Learner DNA profile page, Anki answer-recall mask, and live streaming thinking/tool-call visualization with multi-variant retry switching.
 
 **Updated Documentation in This Cycle:**
+- [v2.5.7 Release Notes (Chinese)](release-notes-v2.5.7.md)
 - [v2.5.6 Release Notes (Chinese)](release-notes-v2.5.6.md)
 - [v2.5.5 Release Notes (Chinese)](release-notes-v2.5.5.md)
 - [v2.5.4 Release Notes (Chinese)](release-notes-v2.5.4.md)
 - [README.md](README.md) · [README.en.md](README.en.md) (Project overview, philosophy & upgrades since Dec 24, 2026)
+- [Goal/Task & Material Lifecycle Decoupling + Two-Layer Progressive Distillation Reading (2026-12-31, Chinese)](docs/updates/2026/2026-12-31-goal-material-decoupling-and-two-layer-distillation.md)
+- [Multi-Book Cross-Source Complementary Routing & Difficulty-Tiered Distillation (2026-12-31, Chinese)](docs/updates/2026/2026-12-31-multi-book-cross-source-difficulty-routing.md)
 - [Unified Distillation v2 Foundation: Mindmaps & 3-Tier Knowledge Graph (2026-12-29, Chinese)](docs/updates/2026/2026-12-29-distillation-v2-mindmap-and-3tier-concept-graph.md)
 - [Distillation v2 Upgrade Banner & Knowledge Graph v2 Purification (2026-12-29, Chinese)](docs/updates/2026/2026-12-29-distillation-v2-upgrade-banner-and-graph-hygiene.md)
 - [Manual-Edit Protection, Learner DNA Evolution & Coach Distillation Tools (2026-12-29, Chinese)](docs/updates/2026/2026-12-29-dna-evolution-manual-edit-protection-and-coach-distillation-tools.md)
@@ -101,7 +106,7 @@ To deliver on that goal, Maieutor focuses on two core differentiators:
 - **Silent Lesson Prep, Nightly Note Diagnosis & Recall Feedback:** Prepares chapter briefs from distilled skeletons and prior stopping points; uses your main model overnight by default to surface one gentle next-day counterexample probe without editing your notes; pairs textbook exercise extraction with 48h spoiler-free independent transfer retests.
 - **4 Major AI Protocols & Production Concurrency Hardening:** Streamlined provider configuration across OpenAI Chat Completions, OpenAI Responses, Anthropic Messages, and Gemini (plus local Ollama / LM Studio), with zero-lock background model calls, unified backoff, and reconnect replay.
 
-[v2.5.6 Release Notes (Chinese)](release-notes-v2.5.6.md) · [v2.5.5 Release Notes (Chinese)](release-notes-v2.5.5.md) · [v2.5.4 Release Notes (Chinese)](release-notes-v2.5.4.md) · [v2.5.3 Release Notes (Chinese)](release-notes-v2.5.3.md) · [v2.5.2 Release Notes (Chinese)](release-notes-v2.5.2.md) · [v2.5.1 Release Notes (Chinese)](release-notes-v2.5.1.md) · [v2.5.0 Release Notes (Chinese)](release-notes-v2.5.0.md) · [2-Week Promotion & Upgrade Summary (Chinese)](docs/updates/2026/2026-12-20-promotion-14day-summary.md)
+[v2.5.7 Release Notes (Chinese)](release-notes-v2.5.7.md) · [v2.5.6 Release Notes (Chinese)](release-notes-v2.5.6.md) · [v2.5.5 Release Notes (Chinese)](release-notes-v2.5.5.md) · [v2.5.4 Release Notes (Chinese)](release-notes-v2.5.4.md) · [v2.5.3 Release Notes (Chinese)](release-notes-v2.5.3.md) · [v2.5.2 Release Notes (Chinese)](release-notes-v2.5.2.md) · [v2.5.1 Release Notes (Chinese)](release-notes-v2.5.1.md) · [v2.5.0 Release Notes (Chinese)](release-notes-v2.5.0.md) · [2-Week Promotion & Upgrade Summary (Chinese)](docs/updates/2026/2026-12-20-promotion-14day-summary.md)
 
 
 | Dimension | Generic AI Chat / Note Apps | Maieutor |
@@ -111,7 +116,7 @@ To deliver on that goal, Maieutor focuses on two core differentiators:
 | **Large & Scanned PDFs** | Whole-book prompts overflow context; scanned PDFs break | **P0/P1/P2 priority chapter queue + jump preemption + incremental chapter search**; built-in **scanned PDF lazy visual OCR, instant page capture & vision fallback chain** |
 | **Materials & Notes** | Reference sources mixed with personal notes; clunky toolbars | **Unified Materials & Notes file tree** (strict ground-truth vs learner-note isolation) + **Obsidian-style toolbar-free live Markdown editor** (live `- [ ] ` checkboxes, inline Mermaid/mindmaps, drag-and-drop charts into notes, silent autosave) |
 | **Mindmaps & Roadmaps** | Static, uneditable outline dumps | **XMind-style canvas editor** (in-place add/edit/delete/undo, multiline nodes, inline textbook images, coach `present_mindmap`), **folder-level mindmaps** and distillation-ordered AI roadmaps |
-| **Study Plans & Habits** | Manual checklists disconnected from real pace | **3-tier Month/Week/Day plans + habit-aware AI hierarchical planner** + **theme-matched Pomodoro donut analytics** with cross-midnight & weekday/weekend rhythm learning |
+| **Study Plans & Habits** | Manual checklists disconnected from real pace | **3-tier Month/Week/Day plans + A/B plan preview-before-write (`propose_study_plan`) + habit-aware AI hierarchical planner** + **theme-matched Pomodoro donut analytics** with cross-midnight & weekday/weekend rhythm learning |
 | **Mistakes & Memory** | Misjudgments and manual tagging | **Transcript-based lesson review** (source-turn audit & undo) + **distillation-aware silent auto-tagging** + **default-on nightly note diagnosis with next-day Socratic probes** |
 | **Long-Term Governance** | New chats lose context; brittle rule blocks | **3-layer cross-window handoff** + **progressive tool/skill disclosure & zero-token daily self-review** + **proactive metacognitive radar & lock-free reversible compaction** |
 | **Verification & Ops** | Isolated verbatim flashcards; heavy multi-DB infra | **48h concept-lineage + spoiler-free variant retests**; **converged PostgreSQL / SQL single-database architecture (117 migrations)**, zero external vector/graph DBs, 4 major protocols + Ollama |
@@ -159,10 +164,12 @@ To deliver on that goal, Maieutor focuses on two core differentiators:
   <img src="docs/assets/maieutor-coach.png" alt="Coach Socratic Dialogue, Editable XMind-Style Mindmap & Side-Thread Clarification" width="96%" />
 </p>
 
-### 3. 3-Tier Month / Week / Day Plans & Habit-Aware AI Hierarchical Planner
+### 3. 3-Tier Month / Week / Day Plans, A/B Plan Preview & Habit-Aware AI Planner
 
 - **Cohesive 3-Tier Planning Workspace**: Switch smoothly across **Month / Week / Day** plans with an Apple-grade calendar & collapsible week strip. Daily plans automatically surface upstream weekly focus and monthly goals while staying in live two-way sync with goal tasks and the Today checklist.
 - **Habit-Aware AI Hierarchical Planner**: Instead of generating generic checklists, the planner reads your **upstream month/week priorities, Pomodoro focus rhythm, recent completion rate, and due FSRS review load** to draft realistic, actionable plans.
+
+> **A/B Study Plan Comparison & Review-Before-Write (`propose_study_plan`):** When mapping out a multi-day roadmap or larger goal, the coach proposes **2–3 trade-off plans** (e.g., *Full Coverage* vs. *Lighter Pace*) inside an interactive preview sheet where you can inspect **every single dated task, projected finish date, and deadline warning** — and tweak study days or load on the fly. Confirmation is guarded by **`revision` and preview-hash checks**, so no Goal or Task is ever created until you explicitly approve the exact plan you reviewed.
 
 <p align="center">
   <img src="docs/assets/maieutor-plans.png" alt="3-Tier Month/Week/Day Study Plans & Habit-Aware AI Planner" width="96%" />

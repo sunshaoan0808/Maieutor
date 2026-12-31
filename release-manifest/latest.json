@@ -1,9 +1,9 @@
 {
-  "latest_version": "2.5.6",
-  "release_notes": "启问 Maieutor v2.5.6：主教练支持单张确认卡一键批量调整多达 30 项未完成任务的计划日期（planned_date）并自动同步每日计划 Markdown 文档，修复凌晨跨零点 get_today_tasks 时区漏查与 get_goals_and_plans 12 条截断盲区，升级前端批量调整卡片展示；全量清理残余正则误杀与硬上限——精准化敏感记忆识别（学政治/思政、密码学、身份认证、财务会计、回家休息不再误拦），修复全库 6 处中文复合词「别」与倒置「只用」否定误杀，为 65 个工具补充无损标量/日期/枚举兼容并将目标任务放宽至 30 条、每日待办 24 条、新建笔记 20000 字。",
-  "release_page": "https://github.com/wlohf/Maieutor/releases/tag/v2.5.6",
-  "published_at": "2026-12-31T01:35:00Z",
+  "latest_version": "2.5.7",
+  "release_notes": "启问 Maieutor v2.5.7：目标与任务彻底与单份资料解耦（删资料只解绑引用、绝不删目标和任务，停用单文件自动碎目标）；read_distilled_knowledge 晋升教练首轮常备核心工具并落地「蒸馏地图优先、深学按需回查原文」双层读取策略（长章节实测省 70%～84% Token、提速 3～5 倍）；新增单篇难度分层画像（基础入门/中阶进阶/拔高拓展/阶梯综合）与文件夹「多书互补・跨书择优路由」；认知骨架抽屉支持默认 6 张一键展开全部，修复手机锁屏导致 AI 耗时偏大；全面升级移动端 PWA 学习路线舒展排布与思维导图/流程图双指捏合缩放、单指拖拽、悬浮缩放胶囊与贴边全屏。",
+  "release_page": "https://github.com/wlohf/Maieutor/releases/tag/v2.5.7",
+  "published_at": "2026-12-31T06:28:00Z",
   "downloads": {
-    "windows": "https://github.com/wlohf/Maieutor/releases/download/v2.5.6/Maieutor-Setup-2.5.6.exe"
+    "windows": "https://github.com/wlohf/Maieutor/releases/download/v2.5.7/Maieutor-Setup-2.5.7.exe"
   }
 }
