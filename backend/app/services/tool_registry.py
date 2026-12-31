@@ -2,14 +2,123 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import date as _date
+import math
 import re
-from typing import AbstractSet, Literal, Callable, Any, Sequence
+import types
+from typing import AbstractSet, Annotated, Any, Callable, Literal, Sequence, Union, get_args, get_origin, get_type_hints
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
+
+_WIRE_INT_RE = re.compile(r"^[+-]?\d+$")
+_ISO_DATE_PREFIX_RE = re.compile(
+    r"^(\d{4})[-/](\d{1,2})[-/](\d{1,2})"
+    r"(?:$|[\sT]\d{1,2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?$)"
+)
+
+
+def _unwrap_optional_annotation(annotation: Any) -> Any:
+    while True:
+        origin = get_origin(annotation)
+        if origin is Annotated:
+            args = get_args(annotation)
+            if args:
+                annotation = args[0]
+                continue
+        if origin in (Union, types.UnionType):
+            non_none = [arg for arg in get_args(annotation) if arg is not type(None)]
+            if len(non_none) == 1:
+                annotation = non_none[0]
+                continue
+        break
+    return annotation
+
+
+def _coerce_lossless_int(value: Any) -> Any:
+    if isinstance(value, bool):
+        return value
+    if type(value) is int:
+        return value
+    if isinstance(value, str):
+        stripped = value.strip()
+        if _WIRE_INT_RE.match(stripped):
+            return int(stripped)
+        return value
+    if isinstance(value, float):
+        if math.isfinite(value) and value.is_integer():
+            return int(value)
+        return value
+    return value
+
+
+def _coerce_lossless_bool(value: Any) -> Any:
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        lowered = value.strip().lower()
+        if lowered == "true":
+            return True
+        if lowered == "false":
+            return False
+    return value
+
+
+def _normalize_iso_date(value: Any) -> Any:
+    if not isinstance(value, str):
+        return value
+    stripped = value.strip()
+    if not stripped:
+        return value
+    match = _ISO_DATE_PREFIX_RE.match(stripped)
+    if not match:
+        return value
+    year, month, day = int(match.group(1)), int(match.group(2)), int(match.group(3))
+    try:
+        return _date(year, month, day).isoformat()
+    except ValueError:
+        return value
 
 
 class ToolArguments(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _coerce_llm_wire_scalars(cls, data: Any) -> Any:
+        """Losslessly coerce LLM wire-type quirks without weakening strict=True."""
+        if not isinstance(data, dict):
+            return data
+        coerced: dict[str, Any] | None = None
+        type_hints: dict[str, Any] | None = None
+        for field_name, field in cls.model_fields.items():
+            if field_name not in data:
+                continue
+            ann = field.annotation
+            if isinstance(ann, str):
+                if type_hints is None:
+                    try:
+                        type_hints = get_type_hints(cls)
+                    except Exception:
+                        type_hints = {}
+                ann = type_hints.get(field_name, ann)
+            ann = _unwrap_optional_annotation(ann)
+            raw_val = data[field_name]
+            new_val = raw_val
+            origin = get_origin(ann)
+            args = get_args(ann)
+            if ann is int or (origin is Literal and args and all(type(a) is int for a in args)):
+                new_val = _coerce_lossless_int(raw_val)
+            elif ann is bool:
+                new_val = _coerce_lossless_bool(raw_val)
+            elif origin is list and len(args) == 1:
+                elem_ann = _unwrap_optional_annotation(args[0])
+                if elem_ann is int and isinstance(raw_val, list):
+                    new_val = [_coerce_lossless_int(item) for item in raw_val]
+            if new_val is not raw_val:
+                if coerced is None:
+                    coerced = dict(data)
+                coerced[field_name] = new_val
+        return coerced if coerced is not None else data
 
 
 def _clamp_integer(value, maximum: int):
@@ -98,6 +207,13 @@ TOOL_REGISTRY = {spec.name: spec for spec in [
 ]}
 
 
+class TodayTasksArguments(ToolArguments):
+    date: str | None = Field(default=None, max_length=20)
+    limit: int = Field(default=30, ge=1, le=50)
+    _normalize_date = field_validator('date', mode='before')(_normalize_iso_date)
+    clamp_limit = field_validator('limit', mode='before')(lambda v: _clamp_integer(v, 50))
+
+
 class WebSearchArguments(ToolArguments):
     query: str = Field(min_length=1, max_length=2000)
     limit: int = Field(default=5, ge=1, le=10)
@@ -132,6 +248,12 @@ COACH_READ_TOOLS: dict[str, ToolSpec] = {
                    }.get(name, name))
     for name, spec in TOOL_REGISTRY.items() if name != 'context_retrieve'
 }
+COACH_READ_TOOLS['get_today_tasks'] = ToolSpec(
+    'get_today_tasks',
+    '获取我今天（按用户本地时区，或指定日期 YYYY-MM-DD）的计划任务清单（含 task_id、planned_date、状态与类型）',
+    TodayTasksArguments,
+    label='查今日任务',
+)
 COACH_READ_TOOLS['web_search'] = ToolSpec(
     'web_search', '搜索最新公共网页信息（只在用户开启联网时使用）', WebSearchArguments,
     label='查网页', enabled_when='coach_web_search_enabled')
@@ -869,9 +991,27 @@ COACH_READ_TOOLS['present_mindmap'] = ToolSpec(
 
 class CreateNoteArguments(ToolArguments):
     title: str = Field(min_length=1, max_length=120)
-    content: str = Field(min_length=1, max_length=8000)
+    content: str = Field(min_length=1, max_length=20000)
     note_type: Literal['general', 'idea', 'method', 'summary', 'question', 'resource'] = 'general'
-    tags: list[str] = Field(default_factory=list, max_length=6)
+    tags: list[str] = Field(default_factory=list, max_length=12)
+
+
+_TASK_TYPE_ALIASES: dict[str, Literal['learn', 'review', 'practice', 'summarize']] = {
+    'study': 'learn',
+    'read': 'learn',
+    'reading': 'learn',
+    'exercise': 'practice',
+    'quiz': 'practice',
+    'drill': 'practice',
+    'test': 'practice',
+    'problem': 'practice',
+    'revise': 'review',
+    'revision': 'review',
+    'summary': 'summarize',
+    'recap': 'summarize',
+    'notes': 'summarize',
+    'note': 'summarize',
+}
 
 
 class DraftTask(ToolArguments):
@@ -879,6 +1019,18 @@ class DraftTask(ToolArguments):
     description: str = Field(default='', max_length=1000)
     task_type: Literal['learn', 'review', 'practice', 'summarize'] = 'learn'
     planned_date: str | None = Field(default=None, max_length=10)
+
+    _normalize_planned_date = field_validator('planned_date', mode='before')(_normalize_iso_date)
+
+    @field_validator('task_type', mode='before')
+    @classmethod
+    def _normalize_task_type(cls, value: Any) -> Any:
+        if not isinstance(value, str):
+            return value
+        cleaned = value.strip().lower()
+        if cleaned in ('learn', 'review', 'practice', 'summarize'):
+            return cleaned
+        return _TASK_TYPE_ALIASES.get(cleaned, value)
 
     @model_validator(mode='before')
     @classmethod
@@ -908,18 +1060,20 @@ class CreateGoalTasksArguments(ToolArguments):
     goal_title: str = Field(min_length=1, max_length=120)
     goal_description: str = Field(default='', max_length=1000)
     existing_goal_id: int | None = Field(default=None, gt=0)
-    tasks: list[DraftTask] = Field(min_length=1, max_length=12)
+    tasks: list[DraftTask] = Field(min_length=1, max_length=30)
 
 
 class DailyPlanItemsArguments(ToolArguments):
     date: str = Field(min_length=10, max_length=10)
-    items: list[DraftTask] = Field(min_length=1, max_length=12)
+    items: list[DraftTask] = Field(min_length=1, max_length=24)
+
+    _normalize_date = field_validator('date', mode='before')(_normalize_iso_date)
 
 
 class PlanOptionArgs(ToolArguments):
     key: Literal['a', 'b', 'c']
-    label: str = Field(min_length=1, max_length=20)
-    summary: str = Field(min_length=1, max_length=200)
+    label: str = Field(min_length=1, max_length=60)
+    summary: str = Field(min_length=1, max_length=500)
     kind: Literal['chapter_schedule', 'custom_tasks']
     weekdays: list[int] | None = Field(default=None, max_length=7)
     per_session: int | None = Field(default=None, ge=1, le=3)
@@ -927,20 +1081,24 @@ class PlanOptionArgs(ToolArguments):
     chapter_ids: list[int] | None = Field(default=None, max_length=60)
     tasks: list[DraftTask] | None = Field(default=None, max_length=30)
 
+    _normalize_start_date = field_validator('start_date', mode='before')(_normalize_iso_date)
+
     @model_validator(mode='before')
     @classmethod
     def _normalize_plan_option(cls, data: Any) -> Any:
         if not isinstance(data, dict):
             return data
         cleaned = dict(data)
+        if isinstance(cleaned.get('key'), str):
+            cleaned['key'] = cleaned['key'].strip().lower()
         if 'title' in cleaned:
             raw_title = cleaned.pop('title')
             if isinstance(raw_title, str) and raw_title.strip():
                 t = ' '.join(raw_title.split()).strip()
                 if not str(cleaned.get('label') or '').strip():
-                    cleaned['label'] = t[:20]
+                    cleaned['label'] = t[:60]
                 if not str(cleaned.get('summary') or '').strip():
-                    cleaned['summary'] = t[:200]
+                    cleaned['summary'] = t[:500]
         if not cleaned.get('kind'):
             if cleaned.get('tasks'):
                 cleaned['kind'] = 'custom_tasks'
@@ -957,6 +1115,29 @@ class ProposeStudyPlanArguments(ToolArguments):
     options: list[PlanOptionArgs] = Field(min_length=1, max_length=3)
     recommended_key: Literal['a', 'b', 'c']
 
+    @model_validator(mode='before')
+    @classmethod
+    def _normalize_proposal(cls, data: Any) -> Any:
+        if not isinstance(data, dict):
+            return data
+        cleaned = dict(data)
+        rec = cleaned.get('recommended_key')
+        if isinstance(rec, str):
+            rec_norm = rec.strip().lower()
+            if rec_norm:
+                cleaned['recommended_key'] = rec_norm
+            else:
+                rec = None
+        if rec is None:
+            opts = cleaned.get('options')
+            if isinstance(opts, list) and opts and isinstance(opts[0], dict):
+                first_key = opts[0].get('key')
+                if isinstance(first_key, str):
+                    fk = first_key.strip().lower()
+                    if fk in ('a', 'b', 'c'):
+                        cleaned['recommended_key'] = fk
+        return cleaned
+
 
 class DraftReviewCard(ToolArguments):
     front: str = Field(min_length=1, max_length=4000)
@@ -965,7 +1146,7 @@ class DraftReviewCard(ToolArguments):
 
 
 class CreateReviewCardsArguments(ToolArguments):
-    cards: list[DraftReviewCard] = Field(min_length=1, max_length=12)
+    cards: list[DraftReviewCard] = Field(min_length=1, max_length=20)
 
 
 class AddWrongQuestionArguments(ToolArguments):
@@ -1211,25 +1392,79 @@ class UpdateWrongQuestionArguments(ToolArguments):
         return self
 
 
-class UpdateTaskArguments(ToolArguments):
+class TaskUpdateItem(ToolArguments):
     task_id: int = Field(gt=0)
     title: str | None = Field(default=None, max_length=200)
+    planned_date: str | None = Field(default=None, max_length=20)
     due_date: str | None = Field(default=None, max_length=20)
     priority: Literal['high', 'medium', 'low'] | None = None
     estimated_minutes: int | None = Field(default=None, ge=5, le=480)
     description: str | None = Field(default=None, max_length=1500)
-    reason: str | None = Field(default=None, max_length=240)
+    # Optional read-only preview metadata populated server-side for draft cards.
+    current_title: str | None = Field(default=None, max_length=200)
+    from_date: str | None = Field(default=None, max_length=20)
+
+    _normalize_planned_date = field_validator('planned_date', mode='before')(_normalize_iso_date)
+    _normalize_due_date = field_validator('due_date', mode='before')(_normalize_iso_date)
+    _normalize_from_date = field_validator('from_date', mode='before')(_normalize_iso_date)
 
     @model_validator(mode='after')
-    def _require_task_change(self) -> 'UpdateTaskArguments':
+    def _require_item_change(self) -> 'TaskUpdateItem':
         if (
             self.title is None
+            and self.planned_date is None
             and self.due_date is None
             and self.priority is None
             and self.estimated_minutes is None
             and self.description is None
         ):
-            raise ValueError('至少提供一项任务调整字段')
+            raise ValueError('每条任务更新至少提供一项调整字段（如 planned_date、title、priority）')
+        return self
+
+
+class UpdateTaskArguments(ToolArguments):
+    task_id: int | None = Field(default=None, gt=0)
+    title: str | None = Field(default=None, max_length=200)
+    planned_date: str | None = Field(default=None, max_length=20)
+    due_date: str | None = Field(default=None, max_length=20)
+    priority: Literal['high', 'medium', 'low'] | None = None
+    estimated_minutes: int | None = Field(default=None, ge=5, le=480)
+    description: str | None = Field(default=None, max_length=1500)
+    tasks: list[TaskUpdateItem] | None = Field(default=None, min_length=1, max_length=30)
+    reason: str | None = Field(default=None, max_length=240)
+    # Optional read-only preview metadata populated server-side for single-task draft cards.
+    current_title: str | None = Field(default=None, max_length=200)
+    from_date: str | None = Field(default=None, max_length=20)
+
+    _normalize_planned_date = field_validator('planned_date', mode='before')(_normalize_iso_date)
+    _normalize_due_date = field_validator('due_date', mode='before')(_normalize_iso_date)
+    _normalize_from_date = field_validator('from_date', mode='before')(_normalize_iso_date)
+
+    @model_validator(mode='before')
+    @classmethod
+    def _normalize_batch_alias(cls, data: Any) -> Any:
+        if not isinstance(data, dict):
+            return data
+        cleaned = dict(data)
+        if 'updates' in cleaned and 'tasks' not in cleaned:
+            cleaned['tasks'] = cleaned.pop('updates')
+        return cleaned
+
+    @model_validator(mode='after')
+    def _require_task_change(self) -> 'UpdateTaskArguments':
+        if self.tasks:
+            return self
+        if self.task_id is None:
+            raise ValueError('必须提供 task_id（单条修改）或 tasks（批量调整列表）')
+        if (
+            self.title is None
+            and self.planned_date is None
+            and self.due_date is None
+            and self.priority is None
+            and self.estimated_minutes is None
+            and self.description is None
+        ):
+            raise ValueError('至少提供一项任务调整字段（如 planned_date、title、priority）')
         return self
 
 
@@ -1288,6 +1523,8 @@ class UpdateGoalArguments(ToolArguments):
     status: Literal['active', 'paused', 'completed'] | None = None
     plan_study_days_per_week: int | None = Field(default=None, ge=1, le=7)
     reason: str | None = Field(default=None, max_length=240)
+
+    _normalize_deadline = field_validator('deadline', mode='before')(_normalize_iso_date)
 
     @model_validator(mode='after')
     def _require_goal_change(self) -> 'UpdateGoalArguments':
@@ -1353,7 +1590,7 @@ COACH_DRAFT_TOOLS: dict[str, ToolSpec] = {
         ToolSpec('update_wrong_question', '准备补充或修订错题的错因分析、复盘笔记、标签或掌握标注草案；绝不篡改历史测验得分',
                  UpdateWrongQuestionArguments, kind='write_draft', risk_level='pending_write',
                  requires_confirmation=True, parallel_safe=False, label='准备补充错题复盘草案'),
-        ToolSpec('update_task', '准备调整未完成任务的标题、截止日期、优先级、预计耗时或说明草案；严禁修改已完成任务',
+        ToolSpec('update_task', '准备调整单个或批量调整多个未完成任务的计划日期（planned_date）、标题、优先级、预计耗时或说明草案，确认后自动同步每日计划文档；支持将已有任务拆排/挪动到多天（传入 tasks 列表一次性生成单张确认卡，最多 30 项）；严禁修改已完成任务',
                  UpdateTaskArguments, kind='write_draft', risk_level='pending_write',
                  requires_confirmation=True, parallel_safe=False, label='准备调整任务草案'),
         ToolSpec('update_material_distillation', '准备修订资料/章节蒸馏知识卡（自动锁定为人工确认版防静默覆盖）、回退上一版快照或按需触发单章重蒸草案，用户确认后生效',
@@ -1600,7 +1837,7 @@ _CONTEXTUAL_TOOL_HINTS: tuple[tuple[re.Pattern[str], tuple[str, ...]], ...] = (
     (re.compile(r"(?:读|查看|打开|修改|编辑|润色|更新|补充).{0,6}(?:那篇|这篇|我的)?笔记|笔记(?:全文|原文|内容)"), ("read_note", "update_note")),
     (re.compile(r"(?:易忘卡|顽固卡|leech|全部闪卡|所有闪卡|复习卡(?:列表|清单)|修改.{0,4}(?:闪卡|复习卡)|改.{0,4}(?:闪卡|复习卡))", re.I), ("browse_review_cards", "update_review_card")),
     (re.compile(r"(?:补充|修改|更新|整理).{0,6}错题|错题(?:复盘|错因|笔记)"), ("search_wrong_questions", "update_wrong_question")),
-    (re.compile(r"(?:修改|调整|改一下|推迟|延期).{0,6}任务|任务(?:优先级|截止|日期|时间)"), ("get_today_tasks", "update_task")),
+    (re.compile(r"(?:修改|调整|改一下|重排|改排|推迟|延期|挪到|移到|顺延).{0,10}(?:任务|计划|日程|待办|日期|明天|后天|下周)|任务(?:优先级|截止|计划日期|日期|时间)|(?:分|拆成|拆为|排成|安排成).{0,4}[两二三四五六七八九十\d]+天"), ("update_task", "get_today_tasks", "get_goals_and_plans")),
     (re.compile(r"(?:修改|调整|改一下|推迟|延期|暂停|完成).{0,6}(?:学习)?目标|目标(?:截止|期限|状态|节奏)"), ("get_goals_and_plans", "update_goal")),
     (re.compile(r"(?:这|那)道?题(?:有错|错了|缺图|歧义|答案错|解析错)|标记争议|争议题|纠正答案|另一种解法|新解法"), ("report_question_dispute", "inspect_question_distillation")),
     (re.compile(r"考法图谱|高频考法|题型分布|题型图谱|题目蒸馏|三层蒸馏|题源|真题规律|哪些题.*扫描"), ("inspect_question_distillation", "plan_targeted_practice")),

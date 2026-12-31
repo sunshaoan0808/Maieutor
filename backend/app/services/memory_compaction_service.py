@@ -36,6 +36,7 @@ from app.models.memory import MemoryCompactionProposal, MemoryDeclaration, UserM
 from app.models.outcome import OutcomeRetest
 from app.models.progress import OutputEvaluation
 from app.services.coach_preference_service import coach_preferences_to_dict, get_or_create_coach_preferences
+from app.services.conversation_digest_service import is_sensitive_memory_text
 from app.services.memory_declaration_service import invalidate_derived_memory_profiles
 from app.services.silent_ai_policy import call_silent_chat
 from app.utils.mutation_lock import lock_user_mutation
@@ -102,12 +103,6 @@ _CHAPTER_BINDING_RE = re.compile(
     re.I,
 )
 _HARD_NUMBER_RE = re.compile(r"\d+(?:\.\d+)?")
-_SENSITIVE_RE = re.compile(
-    r"健康|疾病|病史|抑郁|焦虑|家庭|家人|父亲|母亲|工资|薪资|收入|财务|银行卡|住址|身份证|"
-    r"宗教|信仰|政治|密码|口令|凭据|密钥|\b(?:health|medical|family|income|salary|political|"
-    r"password|credential|api_key|access_token)\b",
-    re.I,
-)
 _AUTO_LLM_MULTI_CONFIDENCE = 0.75
 _AUTO_LLM_SINGLE_ABSTRACT_CONFIDENCE = 0.80
 _AUTO_LLM_MEDIUM_RISK_CONFIDENCE = 0.78
@@ -195,8 +190,8 @@ def _has_chapter_binding(text: str) -> bool:
     return bool(_CHAPTER_BINDING_RE.search(text or ""))
 
 
-def _sensitive_text(text: str) -> bool:
-    return bool(_SENSITIVE_RE.search(text or ""))
+def _sensitive_text(text: str, key: str = "") -> bool:
+    return is_sensitive_memory_text(text, key)
 
 
 def _compatible_category(a: str | None, b: str | None, *, allow_preference_family: bool = False) -> bool:
@@ -1041,8 +1036,8 @@ async def _propose_semantic_groups_with_llm(
         )
 
         has_fabricated_numbers = _has_ungrounded_hard_numbers(proposed_value, group_rows)
-        has_sensitive = any(
-            _sensitive_text(text) for text in [proposed_value, *(m.memory_value or "" for m in group_rows)]
+        has_sensitive = _sensitive_text(proposed_value, base.memory_key or "") or any(
+            _sensitive_text(m.memory_value or "", m.memory_key or "") for m in group_rows
         )
         min_llm_conf = _AUTO_LLM_SINGLE_ABSTRACT_CONFIDENCE if len(group_rows) == 1 else _AUTO_LLM_MULTI_CONFIDENCE
         single_abstract_ok = (

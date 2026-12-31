@@ -89,6 +89,40 @@ async def create_action_draft(user_id: int, conversation_id: int | None,
                 result = await create_coach_plan_proposal(
                     db, user_id, conversation_id, str(turn_id), tool_call_id, payload,
                 )
+            elif intent == 'update_task':
+                # Enrich preview card with owned task titles & current planned_date
+                # so batch/single date reschedules render cleanly without raw IDs.
+                from app.models.goal import Goal, Task
+                batch_items = payload.get('tasks') if isinstance(payload.get('tasks'), list) else None
+                target_ids = (
+                    [int(item['task_id']) for item in batch_items if isinstance(item, dict) and item.get('task_id')]
+                    if batch_items
+                    else ([int(payload['task_id'])] if payload.get('task_id') else [])
+                )
+                if target_ids:
+                    owned_rows = (await db.scalars(
+                        select(Task)
+                        .join(Goal, Goal.id == Task.goal_id)
+                        .where(Goal.user_id == user_id, Task.id.in_(target_ids))
+                    )).all()
+                    owned_map = {int(t.id): t for t in owned_rows}
+                    if batch_items:
+                        for item in batch_items:
+                            if not isinstance(item, dict):
+                                continue
+                            owned_task = owned_map.get(int(item.get('task_id') or 0))
+                            if owned_task is not None:
+                                if not item.get('current_title'):
+                                    item['current_title'] = (owned_task.title or '')[:200]
+                                if not item.get('from_date') and owned_task.planned_date is not None:
+                                    item['from_date'] = owned_task.planned_date.isoformat()
+                    else:
+                        owned_task = owned_map.get(int(payload.get('task_id') or 0))
+                        if owned_task is not None:
+                            if not payload.get('current_title'):
+                                payload['current_title'] = (owned_task.title or '')[:200]
+                            if not payload.get('from_date') and owned_task.planned_date is not None:
+                                payload['from_date'] = owned_task.planned_date.isoformat()
             row = ChatActionDraft(
                 user_id=user_id, conversation_id=conversation_id, message_id=message.id,
                 turn_id=str(turn_id), tool_call_id=tool_call_id[:128],

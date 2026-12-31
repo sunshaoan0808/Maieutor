@@ -5,6 +5,60 @@
 
 ---
 
+## 2026-12-31 支持教练 AI 批量改期重排已有任务并自动同步每日计划（修复跨零点时区漏查与单条受限）
+
+- **发现来源**：真实使用反馈（用户在 12 月 31 日凌晨把第 3 章拆成 10 项清单后，希望改为分三天学完、分别安排到 12 月 31 日 / 1 月 1 日 / 1 月 2 日，但教练回复「不能直接改已有任务的计划日期」）。
+- **问题现象（用户痛点）**：
+  1. **教练以为自己不能改已有任务的计划日期**：用户把一整章先排到同一天后，想改成 3 天拆分学习时，教练不敢调用工具，只能口头建议用户手动逐条去改日期；
+  2. **跨零点（北京时间 00:00–08:00）查不到刚创建的今日任务**：`get_today_tasks` 返回空列表；
+  3. **待办较多时新任务被静默截断**：`get_goals_and_plans` 只取前 12 条待办，刚建好的 10 条清单可能根本不在返回列表里；
+  4. **旧版 `update_task` 仅改单条且不同步每日计划文档**：不仅一次只能改 1 条（挪 6 条要弹 6 张确认卡），而且只改了 `Task.planned_date`，不会同步把每日计划 Markdown（`DailyPlan`）里的勾选条目从旧日期挪到新日期。
+- **真实根因**：
+  1. `tool_registry.py` 中 `UpdateTaskArguments` 仅声明单条 `task_id` 与易产生歧义的 `due_date`（描述写作“截止日期”而非“计划日期 `planned_date`”），且缺少批量 `tasks` 列表，`_CONTEXTUAL_TOOL_HINTS` 也未覆盖「分三天学完 / 改一下计划 / 挪到明天」等重排表达；
+  2. `coach_tools.py` 未独立接管 `get_today_tasks`，回退到了 `ChatAgent._get_today_tasks` 的 `utc_today()`（凌晨 UTC 慢一天）且条数上限仅 10 条；`get_goals_and_plans` 硬截断 `.limit(12)`；
+  3. `coach_omniscient_tools.py` 的 `execute_update_task` 只更新了 `tasks` 表，没有联动迁移 `daily_plans` 表中的 `<!-- task:ID:vN -->` 关联行；
+  4. 前端 `ActionDraftCards.tsx` 的 `update_task` 卡片仅支持渲染单条任务和 `due_date`。
+- **解决思路与落地方式**：
+  1. **升级 `update_task` 支持 `planned_date` 与单卡批量改期**（`tool_registry.py`、`coach_drafts.py`、`coach_omniscient_tools.py`）：
+     - 保留单条调用与 `due_date` 完全向后兼容，新增清晰的 `planned_date` 字段与批量 `tasks`（最多 30 项，兼容 `updates` 别名）模式，一次生成单张确认卡、一键确认全部落盘；
+     - `create_action_draft` 服务端自动补全每条任务的原名称（`current_title`）与原计划日期（`from_date`），预览卡直观展示「任务名 · 原日期 → 新日期」；
+     - `execute_update_task` 全量校验归属权与「已完成任务严禁篡改」原子红线后，自动同步所有受影响日期的 `DailyPlan` Markdown 文档（从原日期移除关联任务行、写入目标日期计划并记录 `DailyPlanRevision`）；
+  2. **修复时区与截断盲区**（`coach_tools.py`、`tool_registry.py`）：
+     - `coach_tools.py` 独立实现 `get_today_tasks`，统一按用户本地时区 `user_today` 查询并支持指定 `date` 与最高 50 条返回；
+     - `get_goals_and_plans` 扩容至 50 条待办且优先返回今日及未来待办，确保新拆任务稳定可见；
+     - 扩展 `_CONTEXTUAL_TOOL_HINTS` 并将 `update_task` 置顶，说「分三天学完 / 改一下计划 / 挪到明天」首轮即直出工具；
+  3. **升级前端草稿卡展示**（`frontend/src/features/coach/ActionDraftCards.tsx`）：支持批量调整列表预览（原日期 → 目标日期箭头胶囊）、一键确认及确认后直达 `/plans` 查看多日计划；
+  4. 新增全链路后端与前端单测（10 任务一键拆 3 天并验证 3 天 `DailyPlan` 同步、已完成任务原子拒改、前端批量草稿卡渲染与跳转），后端 91 passed + 前端 18 passed + `tsc --noEmit` 0 报错。
+- **宣传 / 复盘亮点**：
+  - 「计划随时重排，一键同步全盘」：临时想把一天的重任务拆成 3 天、或把今天没空做的清单顺延到明后天？直接一句话告诉教练，一张确认卡就能批量调整多达 30 项任务的计划日期，系统自动把今日清单和每日计划文档一起挪好，彻底告别手动逐条改日期。
+
+---
+
+## 2026-12-31 全量清理残余正则误杀与工具参数硬限制：精准敏感词、锚定否定词、放宽标量与条数上限
+
+- **发现来源**：产品主理人要求全量巡检（继前期移除写入前置正则拦截与对话快捷短路后，对全库进行二次拉网排查，彻底清零残余正则误判与过紧硬上限）。
+- **问题现象（用户痛点）**：
+  1. **正常学科名词和复习安排被误判为「隐私敏感信息」**：例如学习「政治/思政期末、考研政治、密码学对称/公钥密码、OAuth 身份认证、财务会计、国民收入」或安排「元旦回家陪家人休息」，即使明确要求教练记住，也会因敏感词子串命中被强行卡在「待确认」，并阻止记忆整理；
+  2. **中文复合词里的「别」和倒置的「只用」被当成否定指令**：说「特别记住」「分别记录」「分别写入日程」「识别问题」「区别图表」「分别给出解法」「只用图解讲一下」「只用动画演示一下」，会被未锚定的 `别` 或写反的 `只用` 命中否定正则，导致静默丢记忆、禁画图/禁教具、误判不让出题或只给提示；
+  3. **明确要调工具的话术被对话策略误降级**：说「直接帮我记住……」「直接把计划写进日程」「先不学新内容了，帮我存笔记」，因命中 `direct_style`/`stop` 被归为受限的 `answer_directly`/`pause`，导致提示词组装器裁掉全部工具策略模块；
+  4. **工具参数校验对模型常见格式过严且上限偏紧**：`ToolArguments` 开启 `strict=True` 导致模型输出 `"47"`、`30.0`、`"true"`、`2026-1-6`、大写方案编号 `A` 或 `task_type="study"` 时整次工具调用直接失败；方案短标题 20 字、目标任务 12 条、每日待办 12 条、新建笔记 8000 字等上限在真实期末多天规划场景下极易触顶报错。
+- **真实根因**：
+  1. `conversation_digest_service.py`（`_SENSITIVE`）与 `memory_compaction_service.py`（`_SENSITIVE_RE`）采用宽泛裸词子串匹配，未区分真实隐私凭据与学科/日程词；
+  2. `conversation_digest_service.py`（`_NO_MEMORY`）、`explanation_scope.py`（`_NO_VISUAL`、`_NOT_SHORT`）、`teaching_demo.py`（`_SKIP`、`_DECLINED_SUBJECT`）、`learning_intent.py`（`_NO_QUIZ_RE`、`_NEGATION`、`_WITHHOLD_SOLUTION`）、`agent_service.py`（`_WRITE_VETO`、`_EXPLICIT_DRAFT_VETO`）多处把裸字 `别` 当否定前缀，且 `_NO_VISUAL` 把 `只用` 误放进禁图分支；
+  3. `chat.py` 的 `_lesson_turn_policy` 与 `_infer_turn_teaching_move` 未在 `direct_style`/`stop` 降级分支检查显式操作意图（`_OTHER_OPERATION`）；
+  4. `tool_registry.py` 缺少无损标量与 ISO 日期/枚举归一化，`agent_service.py` 执行切片同步硬截断在 12 条与 8000 字。
+- **解决思路与落地方式**：
+  1. **精准化敏感记忆识别**（`conversation_digest_service.py`、`memory_compaction_service.py`）：统一封装 `is_sensitive_memory_text()`，剥离学科/技术/正常日程中性词组后再检测真实隐私、心理医疗、财务与凭据 Token，做到学术内容直记不误拦、真实秘密与焦虑/病史/银行卡仍严密保护；
+  2. **全库修复 6 处未锚定「别」与倒置「只用」正则**（`explanation_scope.py`、`teaching_demo.py`、`learning_intent.py`、`conversation_digest_service.py`、`agent_service.py`）：统一使用负向前后瞻锚定中文否定词 `别`，并将 `只用` 从禁图前缀移除；
+  3. **显式工具操作不降级为受限策略**（`chat.py`）：`_lesson_turn_policy` 与 `_infer_turn_teaching_move` 在识别到 `_OTHER_OPERATION` 时不再降级为 `answer_directly`/`pause`，完整保留工具策略模块与上下文；
+  4. **保持 `extra="forbid"` 安全底线的同时做无损参数兼容与合理扩容**（`tool_registry.py`、`agent_service.py`）：在 `ToolArguments` 基类支持整数字串/整数浮点/布尔字串无损转换（严禁 `bool` 转 `int` 或注入额外字段），统一支持非零填充/斜杠/时间戳日期归一化、`PlanOptionArgs` 大写 key 与默认推荐项、`DraftTask` 常见类型别名，并将方案标题/摘要放宽至 60/500 字、目标任务 30 条、每日待办 24 条、复习卡 20 张、新建笔记 20000 字与 12 标签（前后端执行切片同步对齐）；
+  5. 新增 35 项专项回归测试 `backend/tests/test_regex_and_hard_limit_audit_regressions.py`，联动既有 16 个核心测试套件共 412 项用例全部通过。
+- **宣传 / 复盘亮点**：
+  - 「真正读懂中文语境的 AI 学习教练」：全量清零 6 处中文复合词否定误杀与学科词敏感误判，聊政治/思政、密码学、财务会计、说“特别记住”“只用图解”不再莫名其妙被系统拦截；
+  - 「全模型友好、长计划不截断」：65 个内置工具全面兼容主流 API 与本地自部署模型的常见参数格式，单次可稳定生成多达 30 条拆解微任务与 2 万字长复习笔记，同时完整守住租户隔离与防字段注入安全底线。
+
+---
+
 ## 2026-12-31 统一题目蒸馏与考点索引底座：纯试卷蒸馏 0 Token 直写通用考点索引（消除双花钱）
 
 - **发现来源**：产品主理人深度架构复盘（指出“知识点与题目可以分轨蒸馏、但考点索引应当直接复用蒸馏底座，不应让试卷白白重复扫两遍”）。

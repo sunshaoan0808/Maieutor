@@ -189,7 +189,7 @@ def _extract_plan_items(text: str, today: date) -> list[dict[str, Any]]:
         parts = [cleaned or text]
     stop_words = {"今天的任务是", "今天任务是", "今日任务是", "今天计划是", "今日计划是", "任务是"}
     items = []
-    for part in parts[:12]:
+    for part in parts[:24]:
         title = _compact_text(part, 100)
         if not title or title in stop_words:
             continue
@@ -1769,12 +1769,12 @@ _TASK_REQUEST = re.compile(
     r'(?:接下来)?(?:我的)?目标(?:是|为|[:：])\s*\S|'
     r'(?:create a goal|set a goal|my goal is|(?:create|add) (?:\d+\s+|a\s+|an\s+|two\s+|three\s+)?(?:practice\s+|study\s+|daily\s+)?(?:tasks?|todos?))\b', re.I)
 _WRITE_VETO = re.compile(
-    r'算了|取消|(?:不(?:用|要|必|需要|想|许)?|别|无需|勿)(?:再|帮我|给我|做任何)*'
+    r'算了|取消|(?:不(?:用|要|必|需要|想|许)?|(?<![识区辨鉴判甄分特个级类性告辞道离永久阔派国界组班科门差之])别(?!人|的|处|样)|无需|勿)(?:再|帮我|给我|做任何)*'
     r'(?:记(?:笔记|录|下)|写入|保存|存到|创建|添加|安排|新建)|'
     r'\b(?:cancel|never mind|(?:do not|don.t|never) (?:save|record|create|add|write))\b', re.I)
 _EXPLICIT_DRAFT_VETO = re.compile(
     r'(?:^|[，,。；;\s])(?:算了|取消)(?:吧|好了)?(?:[，,。；;!！]|$)|'
-    r'(?:不(?:用|要|必|需要|想|许)?|别|无需|勿)(?:再|帮我|给我|做任何)*'
+    r'(?:不(?:用|要|必|需要|想|许)?|(?<![识区辨鉴判甄分特个级类性告辞道离永久阔派国界组班科门差之])别(?!人|的|处|样)|无需|勿)(?:再|帮我|给我|做任何)*'
     r'(?:记(?:笔记|录|下)|写入|保存|存到|(?:创建|新建|添加)(?:一条|一篇|一个|个)?(?:笔记|任务|目标|计划|日程|待办|todo)|(?:加入|加到|添加到|写到|放到)(?:今天|今日|明天|明日)?的?(?:计划|日程|待办|任务|笔记|todo))|'
     r'\b(?:cancel|never mind|(?:do not|don\'t|never)\s+(?:save|record|create|add|write))\b',
     re.I,
@@ -1881,7 +1881,7 @@ def _heuristic_write_intent(message: str, today: date) -> dict[str, Any]:
                 "title": title,
                 "content": content,
                 "note_type": note_type,
-                "tags": tags[:6],
+                "tags": tags[:12],
             },
         }
 
@@ -1932,7 +1932,7 @@ def _sanitize_write_intent(raw: dict[str, Any] | None, message: str, today: date
         note = raw.get("note") if isinstance(raw.get("note"), dict) else raw.get("draft")
         if not isinstance(note, dict):
             return fallback
-        content = _clean_note_content(str(note.get("content") or message).strip())[:8000]
+        content = _clean_note_content(str(note.get("content") or message).strip())[:20000]
         title = _compact_text(note.get("title") or content.splitlines()[0] or "对话笔记", 80)
         note_type, inferred_tags = _classify_note(content, message)
         tags_raw = note.get("tags") if isinstance(note.get("tags"), list) else []
@@ -1948,7 +1948,7 @@ def _sanitize_write_intent(raw: dict[str, Any] | None, message: str, today: date
                 "title": title,
                 "content": content,
                 "note_type": str(note.get("note_type") or note_type)[:20],
-                "tags": tags[:6],
+                "tags": tags[:12],
             },
         }
 
@@ -1956,7 +1956,7 @@ def _sanitize_write_intent(raw: dict[str, Any] | None, message: str, today: date
         plan = raw.get("plan") if isinstance(raw.get("plan"), dict) else raw.get("draft")
         items_raw = plan.get("items") if isinstance(plan, dict) and isinstance(plan.get("items"), list) else []
         items = []
-        for item in items_raw[:12]:
+        for item in items_raw[:24]:
             if not isinstance(item, dict):
                 continue
             title = _compact_text(item.get("title"), 120)
@@ -1986,7 +1986,7 @@ def _sanitize_write_intent(raw: dict[str, Any] | None, message: str, today: date
             "summary": _compact_text(raw.get("summary") or f"加入 {len(items)} 条到当天计划", 120),
             "draft": {
                 "date": plan_date,
-                "items": items[:12],
+                "items": items[:24],
                 "also_create_tasks": bool((plan or {}).get("also_create_tasks", False)) if isinstance(plan, dict) else False,
             },
         }
@@ -1998,7 +1998,7 @@ def _sanitize_write_intent(raw: dict[str, Any] | None, message: str, today: date
     goal_description = _compact_text(goal.get("description") or goal.get("goal_description") or message, 800)
     tasks_raw = goal.get("tasks") if isinstance(goal.get("tasks"), list) else []
     tasks = []
-    for item in tasks_raw[:12]:
+    for item in tasks_raw[:30]:
         if not isinstance(item, dict):
             continue
         title = _compact_text(item.get("title"), 120)
@@ -2023,7 +2023,7 @@ def _sanitize_write_intent(raw: dict[str, Any] | None, message: str, today: date
         "draft": {
             "goal_title": goal_title,
             "goal_description": goal_description,
-            "tasks": tasks[:12],
+            "tasks": tasks[:30],
         },
     }
 
@@ -2155,7 +2155,7 @@ async def execute_agent_write_draft(db: AsyncSession, user_id: int, intent: str,
         from app.routers.anki import AnkiCardCreate, create_card
         from types import SimpleNamespace
         cards = []
-        for raw in (draft.get('cards') or [])[:12]:
+        for raw in (draft.get('cards') or [])[:20]:
             body = AnkiCardCreate(
                 front=str(raw.get('front', '')).strip(),
                 back=str(raw.get('back', '')).strip(),
@@ -2216,7 +2216,7 @@ async def execute_agent_write_draft(db: AsyncSession, user_id: int, intent: str,
             if note:
                 return {"status": "skipped_duplicate", "intent": intent, "created": None, "route": "/notes", "message": f"已存在笔记：{note.title}"}
         title = _compact_text(draft.get('title') or '对话笔记', 120)
-        content = str(draft.get('content') or '').strip()[:8000]
+        content = str(draft.get('content') or '').strip()[:20000]
         # Recheck after locking: an earlier confirmation may have succeeded
         # even if its response never reached the legacy draft editor.
         if await db.scalar(select(Note.id).where(Note.user_id == user_id, Note.title == title,
@@ -2229,7 +2229,7 @@ async def execute_agent_write_draft(db: AsyncSession, user_id: int, intent: str,
             title=title,
             content=content,
             note_type=str(draft.get("note_type") or "general")[:20],
-            tags=json.dumps([_compact_text(t, 20) for t in tags if _compact_text(t, 20)][:6], ensure_ascii=False),
+            tags=json.dumps([_compact_text(t, 20) for t in tags if _compact_text(t, 20)][:12], ensure_ascii=False),
         )
         db.add(note)
         await db.flush()
@@ -2255,7 +2255,7 @@ async def execute_agent_write_draft(db: AsyncSession, user_id: int, intent: str,
         await lock_user_mutation(db, user_id)
         today = await user_today(db, user_id)
         locale = await user_locale(db, user_id)
-        raw_items = (draft.get("items") if isinstance(draft.get("items"), list) else [])[:12]
+        raw_items = (draft.get("items") if isinstance(draft.get("items"), list) else [])[:24]
         request_items = []
         for raw in raw_items:
             if not isinstance(raw, dict) or not isinstance(raw.get("title"), str):
@@ -2440,7 +2440,7 @@ async def execute_agent_write_draft(db: AsyncSession, user_id: int, intent: str,
     created_tasks: list[dict[str, Any]] = []
     skipped_tasks: list[dict[str, Any]] = []
     today = await user_today(db, user_id)
-    for item in (draft.get("tasks") if isinstance(draft.get("tasks"), list) else [])[:12]:
+    for item in (draft.get("tasks") if isinstance(draft.get("tasks"), list) else [])[:30]:
         if not isinstance(item, dict):
             continue
         title = _compact_text(item.get("title"), 120)

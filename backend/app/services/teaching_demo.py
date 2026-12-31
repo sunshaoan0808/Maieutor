@@ -24,8 +24,9 @@ _FIELDS = {
     'sort': 'method 为 "bubble"（从左到右冒泡）或 "insertion"（相邻交换插入）；values 是3至8个 1 到 99 的整数数组。升序，相等时不交换。',
 }
 PROMPTS = {'flow': DEMO_PROMPT, **{k: _SCENE_PROMPT.format(scene=k) + v for k, v in _FIELDS.items()}}
-_SKIP = re.compile(r'翻译|译成|润色|只(?:报|给|要|说)(?:数字|结果|答案)|(?:不要|不想|不用|别|无需|不需要|先不)(?:再|给我|直接|动态|交互){0,3}(?:画|看图|图|演示|展示|动画|卡片|教具)|只用文字|纯文字|纯文本|复测|交卷|translate|text only|no (?:diagram|animation|visual)', re.I)
-_DECLINED_SUBJECT = re.compile(r'(?:不想|不要|别|不用|不看|无需|换掉|\b(?:not|instead of)\b)[^，,。；;!?！？\n]{0,32}$', re.I)
+_BIE = r'(?<![识区辨鉴判甄分特个级类性告辞道离永久阔派国界组班科门差之])别(?!人|的|处|样)'
+_SKIP = re.compile(rf'翻译|译成|润色|只(?:报|给|要|说)(?:数字|结果|答案)|(?:不要|不想|不用|{_BIE}|无需|不需要|先不)(?:再|给我|直接|动态|交互){{0,3}}(?:画|看图|图|演示|展示|动画|卡片|教具)|只用文字|纯文字|纯文本|复测|交卷|translate|text only|no (?:diagram|animation|visual)', re.I)
+_DECLINED_SUBJECT = re.compile(rf'(?:不想|不要|{_BIE}|不用|不看|无需|换掉|\b(?:not|instead of)\b)[^，,。；;!?！？\n]{{0,32}}$', re.I)
 _REFERENCE = re.compile(r'刚才|上(?:面|一|次)|这(?:个|里|条|两|几)|那(?:个|条|两|几)|再(?:拖|动|放|看)|\b(?:those|that|previous|again)\b', re.I)
 _UNSUPPORTED_PATH = re.compile(r'(?<!非)负(?:权|边)|有向图|\bnegative (?:edge|weight)|\bdirected graph', re.I)
 _INTERACTION = re.compile(r'拖(?:动|拽)|滑块|交互|动画|动态演示|\b(?:drag|interactive|animate|animation)\b', re.I)

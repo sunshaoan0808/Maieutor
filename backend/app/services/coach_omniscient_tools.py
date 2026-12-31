@@ -1882,93 +1882,305 @@ async def execute_update_wrong_question(
     }
 
 
+async def _sync_daily_plans_for_task_updates(
+    db: AsyncSession,
+    user_id: int,
+    changes: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Keep DailyPlan Markdown documents in sync when tasks change planned_date or title."""
+    from app.i18n import user_locale
+    from app.models.daily_plan import DailyPlan, DailyPlanRevision
+    from app.services.plan_integrity_service import render_plan
+
+    removals: dict[str, set[int]] = {}
+    upserts: dict[str, list[tuple[int, str]]] = {}
+    same_day_renames: dict[str, dict[int, str]] = {}
+
+    for ch in changes:
+        task: Task = ch["task"]
+        old_date: date | None = ch["old_date"]
+        new_date: date | None = ch["new_date"]
+        title_changed: bool = bool(ch["title_changed"])
+        safe_title = (task.title or "").replace("\r", " ").replace("\n", " ").strip()
+        checkline = f"- [ ] {safe_title} <!-- task:{task.id}:v{task.sync_version} -->"
+
+        if old_date != new_date:
+            if old_date is not None:
+                removals.setdefault(old_date.isoformat(), set()).add(int(task.id))
+            if new_date is not None:
+                upserts.setdefault(new_date.isoformat(), []).append((int(task.id), checkline))
+        elif title_changed and new_date is not None:
+            same_day_renames.setdefault(new_date.isoformat(), {})[int(task.id)] = checkline
+
+    touched_days = sorted(set(removals) | set(upserts) | set(same_day_renames))
+    if not touched_days:
+        return []
+
+    locale = await user_locale(db, user_id)
+    header_label = "Study plan" if locale == "en-US" else "学习计划"
+    updated_plans: list[dict[str, Any]] = []
+
+    for day in touched_days:
+        row = await db.scalar(
+            select(DailyPlan).where(DailyPlan.user_id == user_id, DailyPlan.date == day)
+        )
+        original_content = await render_plan(db, row) if row is not None else ""
+        lines = original_content.splitlines() if original_content else []
+        changed = False
+
+        remove_ids = removals.get(day, set())
+        if remove_ids and lines:
+            kept: list[str] = []
+            for line in lines:
+                matched_remove = False
+                for tid in remove_ids:
+                    if re.search(rf"<!--\s*task:{tid}:v\d+\s*-->", line):
+                        matched_remove = True
+                        changed = True
+                        break
+                if not matched_remove:
+                    kept.append(line)
+            lines = kept
+
+        rename_map = same_day_renames.get(day, {})
+        if rename_map and lines:
+            for idx, line in enumerate(lines):
+                for tid, new_line in rename_map.items():
+                    if re.search(rf"<!--\s*task:{tid}:v\d+\s*-->", line):
+                        if line != new_line:
+                            lines[idx] = new_line
+                            changed = True
+                        break
+
+        for tid, checkline in upserts.get(day, ()):
+            pattern = re.compile(rf"<!--\s*task:{tid}:v\d+\s*-->")
+            replaced = False
+            for idx, line in enumerate(lines):
+                if pattern.search(line):
+                    if line != checkline:
+                        lines[idx] = checkline
+                        changed = True
+                    replaced = True
+                    break
+            if not replaced:
+                if not lines:
+                    lines.append(f"# {day} {header_label}")
+                lines.append(checkline)
+                changed = True
+
+        if not changed:
+            continue
+
+        new_content = "\n".join(lines).strip()
+        if new_content and not new_content.startswith("#"):
+            new_content = f"# {day} {header_label}\n" + new_content
+
+        if row is not None:
+            if row.content == new_content:
+                continue
+            old_rev = await db.scalar(
+                select(DailyPlanRevision.id).where(
+                    DailyPlanRevision.plan_id == row.id,
+                    DailyPlanRevision.version == row.version,
+                )
+            )
+            if old_rev is None:
+                db.add(
+                    DailyPlanRevision(
+                        plan_id=row.id,
+                        user_id=user_id,
+                        version=row.version,
+                        content=row.content or "",
+                    )
+                )
+            row.content = new_content
+        else:
+            if not new_content:
+                continue
+            row = DailyPlan(user_id=user_id, date=day, content=new_content)
+            db.add(row)
+
+        await db.flush()
+        db.add(
+            DailyPlanRevision(
+                plan_id=row.id,
+                user_id=user_id,
+                version=row.version,
+                content=row.content or "",
+            )
+        )
+        await db.flush()
+        updated_plans.append({"id": int(row.id), "date": day, "route": "/plans"})
+
+    if updated_plans:
+        from app.services.understanding_runtime import enqueue_understanding
+        await enqueue_understanding(db, user_id)
+
+    return updated_plans
+
+
 async def execute_update_task(
     db: AsyncSession,
     user_id: int,
     draft: dict[str, Any],
 ) -> dict[str, Any]:
-    """Update an uncompleted owned Task; strictly refuse modifying completed tasks."""
+    """Update one or multiple uncompleted owned Tasks and sync DailyPlan documents."""
     uid = int(user_id)
     await lock_user_mutation(db, uid)
-    task_id = int(draft["task_id"])
-    task = await db.scalar(
-        select(Task)
-        .join(Goal, Goal.id == Task.goal_id)
-        .where(Task.id == task_id, Goal.user_id == uid)
-    )
-    if task is None:
-        raise HTTPException(status_code=404, detail="任务不存在或无权操作")
 
-    # Hard Immutable Learning Fact guardrail
-    if task.status == "completed" or task.completed_at is not None:
-        raise ImmutableLearningFactError(
-            "该任务已完成，已完成任务属于客观学习历史记录，严禁修改或篡改"
+    is_batch = isinstance(draft.get("tasks"), list) and len(draft["tasks"]) > 0
+    raw_items: list[dict[str, Any]] = (
+        [item for item in draft["tasks"][:30] if isinstance(item, dict)]
+        if is_batch
+        else [draft]
+    )
+    if not raw_items:
+        raise HTTPException(status_code=400, detail="没有需要调整的任务项")
+
+    # Pre-load and validate every owned task before mutating so batch updates are atomic.
+    task_ids = [int(item["task_id"]) for item in raw_items]
+    owned_rows = (
+        await db.scalars(
+            select(Task)
+            .join(Goal, Goal.id == Task.goal_id)
+            .where(Task.id.in_(task_ids), Goal.user_id == uid)
         )
+    ).all()
+    owned_map = {int(t.id): t for t in owned_rows}
 
-    if draft.get("title") is not None:
-        cleaned_title = str(draft["title"]).strip()[:200]
-        if not cleaned_title:
-            raise HTTPException(status_code=400, detail="任务标题不能为空")
-        task.title = cleaned_title
+    for tid in task_ids:
+        task = owned_map.get(tid)
+        if task is None:
+            raise HTTPException(status_code=404, detail=f"任务 #{tid} 不存在或无权操作")
+        # Hard Immutable Learning Fact guardrail
+        if task.status == "completed" or task.completed_at is not None:
+            raise ImmutableLearningFactError(
+                "该任务已完成，已完成任务属于客观学习历史记录，严禁修改或篡改"
+            )
 
-    if draft.get("due_date") is not None:
-        try:
-            next_date = date.fromisoformat(str(draft["due_date"]).strip())
-        except ValueError as exc:
-            raise HTTPException(status_code=400, detail="截止日期格式无效，请使用 YYYY-MM-DD") from exc
-        if task.planner_origin == "roadmap" and next_date != task.planned_date:
-            task.date_locked = True
-        task.planned_date = next_date
+    applied_by_id: dict[int, dict[str, Any]] = {}
+    for item in raw_items:
+        tid = int(item["task_id"])
+        task = owned_map[tid]
+        entry = applied_by_id.get(tid)
+        if entry is None:
+            entry = {
+                "task": task,
+                "old_date": task.planned_date,
+                "old_title": task.title,
+                "priority": None,
+            }
+            applied_by_id[tid] = entry
 
-    if draft.get("estimated_minutes") is not None:
-        task.estimated_minutes = int(draft["estimated_minutes"])
-        task.estimate_source = "user"
+        if item.get("title") is not None:
+            cleaned_title = str(item["title"]).strip()[:200]
+            if not cleaned_title:
+                raise HTTPException(status_code=400, detail="任务标题不能为空")
+            task.title = cleaned_title
 
-    base_desc = (
-        str(draft["description"]).strip()
-        if draft.get("description") is not None
-        else (task.description or "")
-    )
-    priority = draft.get("priority")
-    if priority is not None:
-        label = _PRIORITY_LABEL_ZH.get(str(priority), str(priority))
-        cleaned_desc = _PRIORITY_TAG_RE.sub("\n", base_desc).strip()
-        task.description = f"[优先级: {label}]\n{cleaned_desc}".strip() if cleaned_desc else f"[优先级: {label}]"
-    elif draft.get("description") is not None:
-        task.description = base_desc or None
+        raw_target_date = item.get("planned_date") if item.get("planned_date") is not None else item.get("due_date")
+        if raw_target_date is not None:
+            try:
+                next_date = date.fromisoformat(str(raw_target_date).strip())
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail="计划日期格式无效，请使用 YYYY-MM-DD") from exc
+            if task.planner_origin == "roadmap" and next_date != task.planned_date:
+                task.date_locked = True
+            task.planned_date = next_date
 
-    task.updated_at = utc_now_db()
+        if item.get("estimated_minutes") is not None:
+            task.estimated_minutes = int(item["estimated_minutes"])
+            task.estimate_source = "user"
+
+        base_desc = (
+            str(item["description"]).strip()
+            if item.get("description") is not None
+            else (task.description or "")
+        )
+        priority = item.get("priority")
+        if priority is not None:
+            label = _PRIORITY_LABEL_ZH.get(str(priority), str(priority))
+            cleaned_desc = _PRIORITY_TAG_RE.sub("\n", base_desc).strip()
+            task.description = f"[优先级: {label}]\n{cleaned_desc}".strip() if cleaned_desc else f"[优先级: {label}]"
+            entry["priority"] = priority
+        elif item.get("description") is not None:
+            task.description = base_desc or None
+
+        task.updated_at = utc_now_db()
+
+    applied_changes: list[dict[str, Any]] = [
+        {
+            "task": entry["task"],
+            "old_date": entry["old_date"],
+            "new_date": entry["task"].planned_date,
+            "title_changed": entry["task"].title != entry["old_title"],
+            "priority": entry["priority"],
+        }
+        for entry in applied_by_id.values()
+    ]
+
     await flush_sync_mutation(db)
-    await db.refresh(task)
+    for ch in applied_changes:
+        await db.refresh(ch["task"])
 
-    await record_learning_event(
-        db,
-        uid,
-        "task.updated",
-        source="coach_draft",
-        payload={
+    updated_plans = await _sync_daily_plans_for_task_updates(db, uid, applied_changes)
+
+    updated_summaries: list[dict[str, Any]] = []
+    for ch in applied_changes:
+        task = ch["task"]
+        priority = ch["priority"]
+        await record_learning_event(
+            db,
+            uid,
+            "task.updated",
+            source="coach_draft",
+            payload={
+                "title": task.title,
+                "planned_date": task.planned_date.isoformat() if task.planned_date else None,
+                "previous_planned_date": ch["old_date"].isoformat() if ch["old_date"] else None,
+                "estimated_minutes": task.estimated_minutes,
+                **({"priority": priority} if priority else {}),
+            },
+            goal_id=int(task.goal_id),
+            task_id=int(task.id),
+            dedupe_key=f"task.updated:{task.id}:v{task.sync_version}",
+        )
+        updated_summaries.append({
+            "id": int(task.id),
             "title": task.title,
+            "from_date": ch["old_date"].isoformat() if ch["old_date"] else None,
             "planned_date": task.planned_date.isoformat() if task.planned_date else None,
             "estimated_minutes": task.estimated_minutes,
-            **({"priority": priority} if priority else {}),
-        },
-        goal_id=int(task.goal_id),
-        task_id=int(task.id),
-        dedupe_key=f"task.updated:{task.id}:v{task.sync_version}",
-    )
+            "priority": priority,
+        })
 
+    if is_batch:
+        return {
+            "status": "updated",
+            "intent": "update_task",
+            "created_type": "task",
+            "updated_count": len(updated_summaries),
+            "tasks": updated_summaries,
+            "updated_plans": updated_plans,
+            "route": "/plans" if updated_plans else "/today",
+            "label": "查看学习计划" if updated_plans else "查看今日任务",
+            "message": f"已批量调整 {len(updated_summaries)} 项学习任务的计划安排",
+        }
+
+    single = updated_summaries[0]
     return {
         "status": "updated",
         "intent": "update_task",
         "created_type": "task",
-        "id": int(task.id),
-        "title": task.title,
-        "planned_date": task.planned_date.isoformat() if task.planned_date else None,
-        "estimated_minutes": task.estimated_minutes,
-        "priority": priority,
+        "id": single["id"],
+        "title": single["title"],
+        "planned_date": single["planned_date"],
+        "estimated_minutes": single["estimated_minutes"],
+        "priority": single["priority"],
+        "updated_plans": updated_plans,
         "route": "/today",
         "label": "查看今日任务",
-        "message": f"已更新任务：{task.title}",
+        "message": f"已更新任务：{single['title']}",
     }
 
 

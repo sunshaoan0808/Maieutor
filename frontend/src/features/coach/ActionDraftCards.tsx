@@ -1450,20 +1450,95 @@ function DraftPreview({ draft, en }: { draft: ChatActionDraft; en: boolean }) {
   }
 
   if (draft.intent === 'update_task') {
+    const reason = asString(payload.reason)
+    const rawTasks = Array.isArray(payload.tasks)
+      ? payload.tasks.filter((t): t is Record<string, unknown> => Boolean(t && typeof t === 'object'))
+      : []
+
+    if (rawTasks.length > 0) {
+      const visible = rawTasks.slice(0, 10)
+      return (
+        <div className={s.preview}>
+          <p className={s.previewMeta}>
+            {en
+              ? `Reschedule / update ${rawTasks.length} tasks and sync daily plans`
+              : `批量调整 ${rawTasks.length} 项学习任务（确认后自动同步每日计划）`}
+          </p>
+          <ul className={s.itemList}>
+            {visible.map((item, idx) => {
+              const tid = item.task_id
+              const itemTitle =
+                asString(item.title) ||
+                asString(item.current_title) ||
+                (tid !== undefined && String(tid).trim()
+                  ? (en ? `Task #${tid}` : `任务 #${tid}`)
+                  : (en ? `Task ${idx + 1}` : `任务 ${idx + 1}`))
+              const fromDate = asString(item.from_date)
+              const targetDate = asString(item.planned_date) || asString(item.due_date)
+              const itemPriority = asString(item.priority)
+              const pMeta = itemPriority
+                ? (PRIORITY_META[itemPriority.toLowerCase()] ?? { zh: itemPriority, en: itemPriority, tone: 'neutral' as BadgeTone })
+                : null
+              const estMin = asNonNegativeInt(item.estimated_minutes)
+              return (
+                <li key={idx} className={s.itemRow}>
+                  <span className={s.itemTitle}>{itemTitle}</span>
+                  <span className={s.itemMeta}>
+                    {pMeta && (
+                      <Badge tone={pMeta.tone}>
+                        {en ? pMeta.en : pMeta.zh}
+                      </Badge>
+                    )}
+                    {targetDate && (
+                      <span className={s.metaPill}>
+                        <Calendar size={11} aria-hidden />
+                        {fromDate && fromDate !== targetDate ? `${fromDate} → ${targetDate}` : targetDate}
+                      </span>
+                    )}
+                    {estMin > 0 && (
+                      <span className={s.metaPill}>
+                        <Clock size={11} aria-hidden />
+                        {en ? `${estMin}m` : `${estMin}分`}
+                      </span>
+                    )}
+                  </span>
+                </li>
+              )
+            })}
+          </ul>
+          {rawTasks.length > visible.length && (
+            <p className={s.moreCount}>
+              {en ? `+${rawTasks.length - visible.length} more tasks` : `另有 ${rawTasks.length - visible.length} 项任务`}
+            </p>
+          )}
+          {reason && <p className={s.previewMeta}>{reason}</p>}
+        </div>
+      )
+    }
+
     const taskId = payload.task_id
     const taskTitle =
       asString(payload.title) ||
+      asString(payload.current_title) ||
       (taskId !== undefined && String(taskId).trim()
         ? (en ? `Task #${taskId}` : `任务 #${taskId}`)
         : (en ? 'Learning task' : '学习任务'))
+    const fromDate = asString(payload.from_date)
+    const plannedDate = asString(payload.planned_date)
     const dueDate = asString(payload.due_date)
+    const dateLabel = plannedDate
+      ? (fromDate && fromDate !== plannedDate
+        ? (en ? `Plan ${fromDate} → ${plannedDate}` : `计划日期 ${fromDate} → ${plannedDate}`)
+        : (en ? `Plan ${plannedDate}` : `计划日期 ${plannedDate}`))
+      : dueDate
+        ? (en ? `Due ${dueDate}` : `截止 ${dueDate}`)
+        : ''
     const rawPriority = asString(payload.priority)
     const priorityMeta = rawPriority
       ? (PRIORITY_META[rawPriority.toLowerCase()] ?? { zh: rawPriority, en: rawPriority, tone: 'neutral' as BadgeTone })
       : null
     const estimatedMinutes = asNonNegativeInt(payload.estimated_minutes)
     const description = asString(payload.description)
-    const reason = asString(payload.reason)
     return (
       <div className={s.preview}>
         <div className={s.previewTitleRow}>
@@ -1474,12 +1549,12 @@ function DraftPreview({ draft, en }: { draft: ChatActionDraft; en: boolean }) {
             </Badge>
           )}
         </div>
-        {(dueDate || estimatedMinutes > 0) && (
+        {(dateLabel || estimatedMinutes > 0) && (
           <div className={s.taskMetaRow}>
-            {dueDate && (
+            {dateLabel && (
               <span className={s.metaPill}>
                 <Calendar size={11} aria-hidden />
-                {en ? `Due ${dueDate}` : `截止 ${dueDate}`}
+                {dateLabel}
               </span>
             )}
             {estimatedMinutes > 0 && (
@@ -1958,21 +2033,32 @@ function DraftConfirmedResult({ draft, en }: { draft: ChatActionDraft; en: boole
   }
 
   if (draft.intent === 'update_task') {
+    const updatedCount = asNonNegativeInt(draft.result?.updated_count)
+    const batchTasks = Array.isArray(draft.payload?.tasks) ? draft.payload.tasks.length : 0
+    const isBatch = updatedCount > 1 || batchTasks > 1
+    const route = asString(draft.result?.route) || (isBatch ? '/plans' : '/today')
+    const targetRoute = route === '/plans' ? '/plans' : '/today'
     return (
       <div className={s.confirmedBanner}>
         <div className={s.confirmedMeta}>
           <span className={s.confirmedText}>
             <Check size={13} aria-hidden />
-            {en ? 'Learning task updated' : '学习任务已调整'}
+            {isBatch
+              ? (en
+                ? `${updatedCount || batchTasks} learning tasks rescheduled`
+                : `已调整 ${updatedCount || batchTasks} 项学习任务并同步计划`)
+              : (en ? 'Learning task updated' : '学习任务已调整')}
           </span>
         </div>
         <Button
           size="sm"
           variant="ghost"
           className={s.confirmedLinkBtn}
-          onClick={() => navigateApp('/today')}
+          onClick={() => navigateApp(targetRoute)}
         >
-          {en ? 'View Today' : '查看今日计划'}
+          {targetRoute === '/plans'
+            ? (en ? 'View Plans' : '查看学习计划')
+            : (en ? 'View Today' : '查看今日计划')}
           <ArrowUpRight size={13} aria-hidden />
         </Button>
       </div>

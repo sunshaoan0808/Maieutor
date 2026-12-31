@@ -342,26 +342,85 @@ async def execute_coach_read_tool(user_id: int, name: str, args: dict[str, Any],
                 'due': bool(row.scheduled_date and row.scheduled_date <= utc_now_db()),
             } for row in rows]}
 
+        if name == 'get_today_tasks':
+            from datetime import date as _date
+            from app.models.goal import Goal, Task
+            target_day = await user_today(db, user_id)
+            raw_date = args.get('date')
+            if isinstance(raw_date, str) and raw_date.strip():
+                try:
+                    target_day = _date.fromisoformat(raw_date.strip())
+                except ValueError:
+                    pass
+            limit = max(1, min(int(args.get('limit') or 30), 50))
+            rows = (await db.scalars(
+                select(Task)
+                .join(Goal, Goal.id == Task.goal_id)
+                .where(Goal.user_id == user_id, Task.planned_date == target_day)
+                .order_by(Task.status.asc(), Task.id.asc())
+                .limit(limit)
+            )).all()
+            return {
+                'tool': 'get_today_tasks',
+                'date': target_day.isoformat(),
+                'items': [
+                    {
+                        'id': int(task.id),
+                        'goal_id': int(task.goal_id),
+                        'title': task.title,
+                        'status': task.status,
+                        'task_type': task.task_type,
+                        'planned_date': task.planned_date.isoformat() if task.planned_date else None,
+                        'estimated_minutes': task.estimated_minutes,
+                        'route': '/today',
+                    }
+                    for task in rows
+                ],
+            }
+
         if name == 'get_goals_and_plans':
             from app.models.goal import Goal, Task
             from app.models.daily_plan import DailyPlan
+            today_date = await user_today(db, user_id)
             goals = (await db.scalars(select(Goal).where(
                 Goal.user_id == user_id, Goal.status == 'active')
-                .order_by(Goal.id.desc()).limit(args.get('limit', 5)))).all()
+                .order_by(Goal.id.desc()).limit(max(int(args.get('limit', 5)), 10)))).all()
             tasks = []
             if goals:
-                for task, goal in (await db.execute(
+                goal_ids = [g.id for g in goals]
+                # Prioritize today's & upcoming pending tasks first so newly created
+                # tasks are never pushed out by older overdue items.
+                upcoming_rows = (await db.execute(
                     select(Task, Goal).join(Goal, Goal.id == Task.goal_id).where(
-                        Goal.user_id == user_id, Goal.id.in_([g.id for g in goals]),
-                        Task.status != 'completed')
-                    .order_by(Task.planned_date).limit(12))).all():
-                    tasks.append({'id': task.id, 'title': task.title, 'goal_id': goal.id,
-                                  'planned_date': str(task.planned_date) if task.planned_date else ''})
+                        Goal.user_id == user_id, Goal.id.in_(goal_ids),
+                        Task.status != 'completed',
+                        Task.planned_date.is_not(None),
+                        Task.planned_date >= today_date,
+                    ).order_by(Task.planned_date.asc(), Task.id.asc()).limit(50)
+                )).all()
+                seen_ids = {int(t.id) for t, _ in upcoming_rows}
+                remaining = max(0, 50 - len(upcoming_rows))
+                other_rows = []
+                if remaining > 0:
+                    other_rows = (await db.execute(
+                        select(Task, Goal).join(Goal, Goal.id == Task.goal_id).where(
+                            Goal.user_id == user_id, Goal.id.in_(goal_ids),
+                            Task.status != 'completed',
+                            Task.id.not_in(seen_ids) if seen_ids else True,
+                        ).order_by(Task.planned_date.desc().nulls_last(), Task.id.desc()).limit(remaining)
+                    )).all()
+                for task, goal in (*upcoming_rows, *other_rows):
+                    tasks.append({
+                        'id': int(task.id), 'title': task.title, 'goal_id': int(goal.id),
+                        'status': task.status, 'task_type': task.task_type,
+                        'planned_date': str(task.planned_date) if task.planned_date else '',
+                    })
             today = await db.scalar(select(DailyPlan).where(
-                DailyPlan.user_id == user_id, DailyPlan.date == (await user_today(db, user_id)).isoformat()))
-            return {'goals': [{'id': g.id, 'title': g.title, 'deadline': str(g.deadline or ''),
+                DailyPlan.user_id == user_id, DailyPlan.date == today_date.isoformat()))
+            return {'today': today_date.isoformat(),
+                    'goals': [{'id': g.id, 'title': g.title, 'deadline': str(g.deadline or ''),
                                'status': g.status} for g in goals],
-                    'tasks': tasks, 'daily_plan': (today.content or '')[:1500] if today else ''}
+                    'tasks': tasks, 'daily_plan': (today.content or '')[:3000] if today else ''}
 
         if name == 'get_study_stats':
             from app.models.pomodoro import Pomodoro

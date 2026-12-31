@@ -1182,6 +1182,67 @@ describe('ActionDraftCards', () => {
     expect(navSpy).toHaveBeenCalledWith('/today')
   })
 
+  it('renders and confirms batch update_task draft with date arrows and /plans link', async () => {
+    const navSpy = vi.fn()
+    setAppNavigate(navSpy)
+    const invalidateSpy = vi.spyOn(qc, 'invalidateQueries')
+
+    const draft: ChatActionDraft = {
+      id: 109,
+      conversation_id: 9,
+      tool_call_id: 'tc-batch-update-task',
+      intent: 'update_task',
+      payload: {
+        tasks: [
+          {
+            task_id: 305,
+            current_title: '第3章清单⑤：RAG与文档分块',
+            from_date: '2026-12-31',
+            planned_date: '2027-01-01',
+          },
+          {
+            task_id: 308,
+            current_title: '第3章清单⑧：知识组织与目录导航',
+            from_date: '2026-12-31',
+            planned_date: '2027-01-02',
+          },
+        ],
+        reason: '将第3章清单拆分为三天推进',
+      },
+      status: 'pending',
+    }
+
+    mocks.apiFetch.mockResolvedValueOnce({
+      ...draft,
+      status: 'confirmed',
+      result: { status: 'updated', intent: 'update_task', updated_count: 2, route: '/plans' },
+    })
+
+    await renderCards([draft])
+    const text = host.textContent || ''
+    expect(text).toContain('批量调整 2 项学习任务')
+    expect(text).toContain('第3章清单⑤：RAG与文档分块')
+    expect(text).toContain('2026-12-31 → 2027-01-01')
+    expect(text).toContain('2026-12-31 → 2027-01-02')
+    expect(text).toContain('将第3章清单拆分为三天推进')
+
+    await act(async () => {
+      findButtons('确认调整任务')[0].click()
+    })
+    await flush()
+
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['plans'] })
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['today'] })
+    expect(host.textContent).toContain('已调整 2 项学习任务并同步计划')
+
+    const plansBtn = findButtons('查看学习计划')[0]
+    expect(plansBtn).toBeDefined()
+    act(() => {
+      plansBtn.click()
+    })
+    expect(navSpy).toHaveBeenCalledWith('/plans')
+  })
+
   it('renders and confirms update_material_distillation, report_question_dispute, and update_goal drafts', async () => {
     const navSpy = vi.fn()
     setAppNavigate(navSpy)

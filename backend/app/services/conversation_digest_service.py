@@ -81,16 +81,94 @@ class DigestPayload(BaseModel):
     memory_candidates: list[MemoryCandidate] = Field(default_factory=list)
 
 
-_SENSITIVE = ('健康', '疾病', '病史', '抑郁', '焦虑', '家庭', '家人', '父亲', '母亲',
-              '工资', '薪资', '收入', '财务', '银行卡', '住址', '身份', '身份证',
-              '宗教', '信仰', '政治', '身体', 'sex', 'health', 'family',
-              'medical', 'income', 'salary', 'political', '密码', '口令', '凭据',
-              '密钥', 'password', 'credential', 'api_key', 'api key', 'access_token')
+_SENSITIVE_TOKEN_RE = re.compile(
+    r'-----BEGIN [^\r\n]*PRIVATE KEY-----'
+    r'|(?<![a-z0-9])(?:api[\s_-]*key|access[\s_-]*token|secret[\s_-]*key|private[\s_-]*key|'
+    r'refresh[\s_-]*token|auth[\s_-]*token|client[\s_-]*secret)s?(?![a-z0-9])'
+    r'|\b(?!sk-learn\b)sk-(?:proj-|ant-)?[a-z0-9_-]{4,}\b'
+    r'|\b(?:gh[pousr]_[a-z0-9]{16,}|xox[baprs]-[a-z0-9-]{12,}|AIza[a-z0-9_-]{20,}|AKIA[0-9A-Z]{16})\b'
+    r'|\beyJ[a-zA-Z0-9_-]{8,}\.[a-zA-Z0-9_-]{8,}\.[a-zA-Z0-9_-]{8,}\b'
+    r'|(?:我的|个人|真实)?(?:公钥|私钥)\s*(?:是|为|[:：=])\s*[A-Za-z0-9+/=_-]{4,}',
+    re.I,
+)
+_SENSITIVE_NEUTRAL_STRIP_RE = re.compile(
+    # Academic CS / cryptography / authentication
+    r'密码(?:学|算法|体制|系统|协议|分析|技术)'
+    r'|(?:对称|非对称|公钥|私钥|分组|流|序列|古典|现代|凯撒|维吉尼亚|移位|置换|代换|哈希|散列|单向|量子|后量子|同态|多方|门限)密码'
+    r'|口令(?:认证|机制|加密|哈希|散列|强度|学)'
+    r'|(?:一次性|动态)口令'
+    r'|密钥(?:交换|协商|分发|分配|派生|生成|管理|长度|空间|托管|封装)'
+    r'|(?:会话|主|对称|非对称|加密|解密|签名|验签|共享|临时|公开)密钥'
+    r'|公钥|私钥'
+    r'|身份(?:认证|验证|鉴权|校验|核验|识别|联邦|提供方|提供商)'
+    r'|\bpassword\s+(?:hashing|hash|hashes|salting|salt|policy|policies|strength|complexity|entropy)\b'
+    r'|\bpasswordless\b'
+    # Academic accounting / economics / corporate finance
+    r'|(?<!个人)(?<!家庭)(?<!私人)(?<!我的)(?<!本人)财务(?:会计|管理|报表|分析|审计|指标|比率|制度|核算|预算|成本|模型|课程|教材|考试|复习|知识|理论|学)'
+    r'|(?:公司|企业|高级|初级|中级|注册会计师)财务'
+    r'|(?:国民|边际|营业|主营业务|其他业务|销售|财政|税收|政府|企业|公司)收入'
+    r'|(?<!个人)(?<!家庭)(?<!月)(?<!年)(?<!工资)收入(?:分配|效应|弹性|核算|函数|曲线|法|确认|准则|税)'
+    r'|(?:主权|国家|企业|公司)债务'
+    r'|债务(?:重组|融资|工具|违约)'
+    r'|\b(?:national|marginal|operating|gross\s+national)\s+income\b'
+    r'|\bincome\s+(?:statement|effect|elasticity|approach|method|tax\s+accounting)\b'
+    # Academic / technical health & neutral idioms
+    r'|心理健康(?:课(?:程)?|教材|考试|复习|学科|教育|讲座|选修)'
+    r'|(?:服务|系统|接口|节点|集群|实例|应用|容器|数据库|网络|http|api|redis|mysql)\s*健康(?:检查|状态|度|监测|监控|探针)?'
+    r'|健康检查(?:接口|端点|路径|机制|探针)?'
+    r'|身体力行'
+    r'|\bhealth\s+checks?\b'
+    r'|\b(?:service|system|api|http|node|cluster|app|database|db|server)\s+health\b'
+    r'|\bmental\s+health\s+(?:class|course|courses|exam|exams|textbook|textbooks|lecture|lectures|education|study)\b'
+    r'|\bgreat\s+depression\b',
+    re.I,
+)
+_SENSITIVE_TERM_RE = re.compile(
+    # Health / medical / mental health
+    r'健康|疾病|病史|抑郁|焦虑|生病|确诊|患病|住院|病症|心理问题|心理障碍|心理咨询'
+    r'|身体(?:不好|不适|不舒服|很差|太差|虚弱|状况|情况|状态|健康|检查|原因|隐私|疾病|疼痛|疼|痛|过敏|有病|患病)'
+    r'|(?:我|个人|本人)身体'
+    r'|(?<![a-z0-9])(?:health|medical|depression|anxiety|illness|disease|diagnosis|symptom|psychiatric|psychotherapy)(?![a-z0-9])'
+    # Credentials & secrets (bare Chinese terms after academic CS stripping)
+    r'|密码|口令|凭据|密钥'
+    r'|(?<![a-z0-9])(?:password|passwd|credentials?|passphrase)(?![a-z0-9])'
+    # Financial & PII (after academic accounting/economics stripping)
+    r'|工资|薪资|月薪|年薪|底薪|收入|财务|银行卡|信用卡|储蓄卡|借记卡|住址|家庭地址|居住地址|身份(?:证|信息|号码|证明)|真实身份|个人身份|护照号|社保号|债务|欠款|存款'
+    r'|(?<![a-z0-9])(?:salary|salaries|income|wages|debt|bank\s+account|credit\s+card|debit\s+card|id\s+card|home\s+address|street\s+address|ssn|social\s+security|passport)(?![a-z0-9])'
+    # Political stance / religion / family privacy / sexuality
+    r'|政治(?:立场|观点|倾向|信仰|态度|意见|见解|主张|党派|派别|面貌|背景|隐私|敏感)|(?:个人|我的|本人)政治|政见'
+    r'|宗教|宗教信仰|个人信仰|(?:我的|本人)信仰|信仰(?:佛教|基督|伊斯兰|天主|道教|犹太|印度教|上帝|真主)'
+    r'|家庭(?:矛盾|冲突|纠纷|情况|状况|背景|条件|关系|成员|住址|地址|财务|收入|经济|债务|困难|变故|隐私|问题|压力|暴力|家暴)'
+    r'|(?:父母|父亲|母亲|爸爸|妈妈|家人|家里人?)(?:离异|离婚|生病|住院|患病|去世|过世|出事|矛盾|吵架|失业|下岗|收入|工资|职业|工作|情况|状况|隐私|健康|病史|问题|关系)'
+    r'|(?:家人|父母|父亲|母亲|爸爸|妈妈)的(?:健康|身体|病|工作|收入|隐私|情况|矛盾)'
+    r'|性取向|性倾向|同性恋|双性恋|跨性别'
+    r'|(?<![a-z0-9])political\s+(?:view|views|stance|stances|belief|beliefs|opinion|opinions|position|leaning|leanings|affiliation|affiliations|party|ideology|privacy)(?![a-z0-9])'
+    r'|(?<![a-z0-9])religious\s+(?:belief|beliefs|faith|view|views|affiliation|practice)(?![a-z0-9])'
+    r'|(?<![a-z0-9])family\s+(?:privacy|issue|issues|conflict|conflicts|problem|problems|medical|health|history|income|finance|financial|address|background|situation|matter|trouble|secret)(?![a-z0-9])'
+    r'|(?<![a-z0-9])(?:parent|parents|father|mother|dad|mom)\s+(?:divorce|divorced|sick|ill|illness|hospital|medical|health|income|salary)(?![a-z0-9])'
+    r'|(?<![a-z0-9])sex(?:ual(?:ity)?)?(?![a-z0-9])',
+    re.I,
+)
 
 
-def _sensitive(value: str, key: str) -> bool:
-    text = (value + ' ' + key).casefold()
-    return any(term in text for term in _SENSITIVE)
+def _is_sensitive_segment(text: str) -> bool:
+    raw = (text or '').strip()
+    if not raw:
+        return False
+    if _SENSITIVE_TOKEN_RE.search(raw):
+        return True
+    eng_norm = re.sub(r'[_-]+', ' ', raw.casefold())
+    cleaned = _SENSITIVE_NEUTRAL_STRIP_RE.sub(' ', eng_norm)
+    return bool(_SENSITIVE_TERM_RE.search(cleaned))
+
+
+def is_sensitive_memory_text(value: str, key: str = '') -> bool:
+    """Detect genuine sensitive personal/medical/credential/PII memory content without false positives on study topics."""
+    return _is_sensitive_segment(value) or _is_sensitive_segment(key)
+
+
+def _sensitive(value: str, key: str = '') -> bool:
+    return is_sensitive_memory_text(value, key)
 
 
 _PROGRESS_KEYS = frozenset({
@@ -109,7 +187,7 @@ _LEARNING_NOW = re.compile(
 )
 _NOT_PROGRESS = re.compile(r'不想|不要|不学|还没|尚未|如果|假如|也许|可能|打算|计划|以后|明年|长期|职业|转行|考研|if\b|might\b|plan to', re.I)
 _NO_MEMORY = re.compile(
-    r'(?:别|勿|不要|不用|无需|禁止|不允许|不需要|不想让你)(?:再|给我|帮我)?(?:记住|记下|记入|记录|存入|保存|写入)|'
+    r'(?:(?<![识区辨鉴判甄分特个级类性告辞道离永久阔派国界组班科门差之])别(?!人|的|处|样)|勿|不要|不用|无需|禁止|不允许|不需要|不想让你)(?:再|给我|帮我)?(?:记住|记下|记入|记录|存入|保存|写入)|'
     r"\b(?:don['’]t|do not|never) (?:remember|save|store|record)\b", re.I,
 )
 _UNCERTAIN = re.compile(

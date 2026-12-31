@@ -118,9 +118,10 @@ _NOT_TIRED_OR_DEEP_RE = re.compile(
 )
 
 # No-quiz / direct-answer cues.
+_BIE = r"(?<![识区辨鉴判甄分特个级类性告辞道离永久阔派国界组班科门差之])别(?!人|的|处|样)"
 _NO_QUIZ_RE = re.compile(
-    r"(?:不要(?:提问|追问|考我|出题|测我|测验|测试)|别(?:再)?(?:问我?|考我?|提问|追问|出题)|"
-    r"先别(?:问我?|考我?|出题)|不用(?:问我?|考我?|出题|提问)|不追问|"
+    rf"(?:不要(?:提问|追问|考我|出题|测我|测验|测试)|{_BIE}(?:再)?(?:问我?|考我?|提问|追问|出题)|"
+    rf"先{_BIE}(?:问我?|考我?|出题)|不用(?:问我?|考我?|出题|提问)|不追问|"
     r"\b(?:no\s+quiz|no\s+questions|don'?t\s+quiz\s+me|skip\s+quiz)\b)",
     re.I,
 )
@@ -135,7 +136,7 @@ _DIRECT_EXPLAIN_RE = re.compile(
 )
 
 _NEGATION = re.compile(
-    r"(?:不要|不想|不必|不用|不需要|不希望|别|勿|无需|禁止|不是|不|\b(?:not|never|don't|without))"
+    rf"(?:不要|不想|不必|不用|不需要|不希望|{_BIE}|勿|无需|禁止|不是|不|\b(?:not|never|don't|without))"
     r"\s*(?:你|再|先|就|只|直接|just|directly|\s){0,4}$", re.I,
 )
 _HINT_REQUEST = re.compile(
@@ -144,7 +145,7 @@ _HINT_REQUEST = re.compile(
     r'|\b(?:just (?:a |one )?|give me (?:a |one )?)hint\b', re.I,
 )
 _WITHHOLD_SOLUTION = re.compile(
-    r"(?:不太想|不要|别|勿|无需|不用|不想|先不|不希望)(?:你|再|先|直接|提前|现在|就|把|告诉我|给我|塞给我|甩给我|丢给我|给到|要|看|给|给出|说出|公布|揭晓|透露|显示|最终|标准|参考|完整|现成|的){0,6}(?:答案|解法|结论|解答)"
+    rf"(?:不太想|不要|{_BIE}|勿|无需|不用|不想|先不|不希望)(?:你|再|先|直接|提前|现在|就|把|告诉我|给我|塞给我|甩给我|丢给我|给到|要|看|给|给出|说出|公布|揭晓|透露|显示|最终|标准|参考|完整|现成|的){{0,6}}(?:答案|解法|结论|解答)"
     r"|\b(?:don't|do not|without|never)\b.{0,34}\b(?:answers?|solutions?)\b", re.I,
 )
 _STEPWISE_DERIVATION_RE = re.compile(
