@@ -1,6 +1,6 @@
 {
   "name": "study-assistant-frontend",
-  "version": "2.5.5",
+  "version": "2.5.6",
   "license": "MIT",
   "type": "module",
   "scripts": {

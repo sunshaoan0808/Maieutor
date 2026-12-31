@@ -1,9 +1,9 @@
 {
-  "latest_version": "2.5.5",
-  "release_notes": "启问 Maieutor v2.5.5：蒸馏全面提速与体验加固——默认 5 并发（桌面/云端统一）并支持蒸馏中拖拽 1–10 并发调节条，超长整书/HTML 自动按章节 24k 分段并行与云端推理模型 240s 超时宽限，彻底根治进度条倒退、队列卡死与批量上传分母缩水（新增「蒸馏 X/Y」独立不缩水波次进度）；题源考点索引全面静默后台化并移除页面「一键轻扫」技术按钮，纯试卷蒸馏 0 额外 Token 直写通用考点索引底座消除双花钱；修复概念审核 Phase 2 超时 datetime 解包导致 StatementError 卡死 running 的底层 Bug；全面清除主教练硬编码正则拦截，支持 AI 语义直存长期记忆与全库 65 个工具嵌套 Schema 递归内联。",
-  "release_page": "https://github.com/wlohf/Maieutor/releases/tag/v2.5.5",
-  "published_at": "2026-12-30T16:38:00Z",
+  "latest_version": "2.5.6",
+  "release_notes": "启问 Maieutor v2.5.6：主教练支持单张确认卡一键批量调整多达 30 项未完成任务的计划日期（planned_date）并自动同步每日计划 Markdown 文档，修复凌晨跨零点 get_today_tasks 时区漏查与 get_goals_and_plans 12 条截断盲区，升级前端批量调整卡片展示；全量清理残余正则误杀与硬上限——精准化敏感记忆识别（学政治/思政、密码学、身份认证、财务会计、回家休息不再误拦），修复全库 6 处中文复合词「别」与倒置「只用」否定误杀，为 65 个工具补充无损标量/日期/枚举兼容并将目标任务放宽至 30 条、每日待办 24 条、新建笔记 20000 字。",
+  "release_page": "https://github.com/wlohf/Maieutor/releases/tag/v2.5.6",
+  "published_at": "2026-12-31T01:35:00Z",
   "downloads": {
-    "windows": "https://github.com/wlohf/Maieutor/releases/download/v2.5.5/Maieutor-Setup-2.5.5.exe"
+    "windows": "https://github.com/wlohf/Maieutor/releases/download/v2.5.6/Maieutor-Setup-2.5.6.exe"
   }
 }
