@@ -1,10 +1,9 @@
 {
-  "latest_version": "2.17.2",
-  "release_notes": "- 资料列表新增「查看解析质检」入口：可查看解析结论、文字准确率、页面/字体质量、自动修正与建议动作，支持加载、失败重试与空态。\n- 多资料检索为每本已选资料保留候选和最高分片段，5 本资料采样中目标书进入 top5 从 2/6 提升到 6/6。\n- 修复 SQL 原生检索健康检查 500 与向量化状态误报，保持 PostgreSQL SQL 检索路径。\n- 今日页顶部收敛为单一主行动 CTA，减少同级按钮干扰。\n- 后台静默 LLM 调用超时放宽至 45/30/60 秒，并仅对超时做一次有界重试。",
-  "release_page": "https://github.com/sunshaoan0808/Maieutor/releases/tag/v2.17.2",
-  "published_at": "2026-12-23T01:09:26+08:00",
+  "latest_version": "2.17.3",
+  "release_notes": "- 资料解析正文残字修复并按页图核字补映射，正文与检索投影同步重建。\\n- 6 个巨型路由/服务拆分（纯搬移零行为变更）。\\n- 修复 SQL 原生检索健康检查缺少 backend 字段。\\n- 双语对照阅读支持逐段中英混排显示。\\n- 合并上游主线 56 个提交。",
+  "release_page": "https://github.com/sunshaoan0808/Maieutor/releases/tag/v2.17.3",
+  "published_at": "2026-12-31T18:58:44+08:00",
   "downloads": {
-    "windows": "https://github.com/sunshaoan0808/Maieutor/releases/download/v2.17.2/Maieutor-Setup-2.17.2.exe",
-    "android": "https://github.com/sunshaoan0808/Maieutor/releases/download/v2.17.2/Maieutor-Thin-2.17.2.apk"
+    "windows": "https://github.com/sunshaoan0808/Maieutor/releases/download/v2.17.3/Maieutor-Setup-2.17.3.exe"
   }
 }
