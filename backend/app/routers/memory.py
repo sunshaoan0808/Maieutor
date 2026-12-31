@@ -19,16 +19,107 @@ from app.services.memory_declaration_service import (
     record_manual_memory_declaration,
     sync_memory_declaration_review_status,
 )
-from app.services.graphiti_temporal_service import (
-    GraphitiTemporalService,
-    GraphitiTemporalUnavailable,
-)
 from app.services.memory_service import list_memories, list_summaries, get_relevant_memories
 from app.models.memory import MemoryDeclaration, UserMemory
 from app.auth import get_current_user
 from app.models.user import User
 
 router = APIRouter()
+
+
+class CompactionScanRequest(BaseModel):
+    apply_safe_auto: bool | None = None
+
+
+class CompactionApplyRequest(BaseModel):
+    proposal_ids: list[str] = Field(default_factory=list, max_length=30)
+    proposal_id: str | None = Field(None, min_length=1, max_length=40)
+
+
+@router.get("/compaction/proposals")
+async def get_compaction_proposals(
+    db: AsyncSession = Depends(get_db), current_user: User = Depends(get_current_user),
+):
+    from app.services.memory_compaction_service import list_compaction_proposals
+    return await list_compaction_proposals(db, int(current_user.id))
+
+
+@router.post("/compaction/scan")
+async def scan_compaction(
+    body: CompactionScanRequest | None = None,
+    db: AsyncSession = Depends(get_db), current_user: User = Depends(get_current_user),
+):
+    from app.services.memory_compaction_service import scan_memory_compaction
+    result = await scan_memory_compaction(
+        db,
+        int(current_user.id),
+        apply_safe_auto=body.apply_safe_auto if body else None,
+        release_db_during_llm=True,
+    )
+    await db.commit()
+    return result
+
+
+@router.post("/compaction/apply")
+async def apply_compaction(
+    body: CompactionApplyRequest,
+    db: AsyncSession = Depends(get_db), current_user: User = Depends(get_current_user),
+):
+    from app.models.memory import MemoryCompactionProposal
+    from app.services.memory_compaction_service import apply_compaction_proposal
+    ids = list(dict.fromkeys(body.proposal_ids + ([body.proposal_id] if body.proposal_id else [])))
+    if not ids:
+        raise HTTPException(400, "参数无效")
+    owner = int(current_user.id)
+    from app.utils.mutation_lock import lock_user_mutation
+    await lock_user_mutation(db, owner)
+    rows = list((await db.scalars(select(MemoryCompactionProposal).where(
+        MemoryCompactionProposal.user_id == owner, MemoryCompactionProposal.id.in_(ids),
+    ))).all())
+    if len(rows) != len(ids):
+        raise HTTPException(404, "记忆不存在")
+    count, groups = 0, []
+    for proposal_id in ids:
+        was_pending = next(r for r in rows if r.id == proposal_id).status == "pending"
+        row = await apply_compaction_proposal(db, owner, proposal_id)
+        count += int(was_pending)
+        groups.append(row.merge_group_id)
+    await db.commit()
+    return {"ok": True, "applied_count": count, "merge_group_ids": groups}
+
+
+@router.post("/compaction/{proposal_id}/dismiss")
+async def dismiss_compaction_proposal(
+    proposal_id: str,
+    db: AsyncSession = Depends(get_db), current_user: User = Depends(get_current_user),
+):
+    from app.services.memory_compaction_service import dismiss_compaction
+    row = await dismiss_compaction(db, int(current_user.id), proposal_id)
+    result = {"ok": True, "proposal_id": row.id, "status": row.status}
+    await db.commit()
+    return result
+
+
+@router.post("/compaction/{merge_group_id}/undo")
+async def undo_compaction_group(
+    merge_group_id: str,
+    db: AsyncSession = Depends(get_db), current_user: User = Depends(get_current_user),
+):
+    from app.services.memory_compaction_service import undo_compaction
+    ids = await undo_compaction(db, int(current_user.id), merge_group_id)
+    await db.commit()
+    return {"ok": True, "merge_group_id": merge_group_id, "restored_ids": ids}
+
+
+@router.post("/compaction/{merge_group_id}/narrow")
+async def narrow_compaction_group(
+    merge_group_id: str,
+    db: AsyncSession = Depends(get_db), current_user: User = Depends(get_current_user),
+):
+    from app.services.memory_compaction_service import narrow_compaction_scope
+    result = await narrow_compaction_scope(db, int(current_user.id), merge_group_id)
+    await db.commit()
+    return result
 
 
 def _safe_json_loads(text: str | None, fallback):
@@ -65,11 +156,6 @@ class TemporalGraphQueryRequest(BaseModel):
     limit: int = Field(default=10, ge=1, le=25)
 
 
-def _require_graphiti_temporal() -> None:
-    if not settings.GRAPHITI_ENABLED:
-        raise HTTPException(status_code=409, detail="Graphiti Temporal Slice 尚未启用")
-
-
 def _memory_response(memory: UserMemory) -> dict:
     return {
         "id": memory.id,
@@ -89,42 +175,15 @@ async def get_temporal_graph_status(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    _require_graphiti_temporal()
-    service: GraphitiTemporalService | None = None
-    try:
-        service = GraphitiTemporalService(db)
-        status = await service.status(user_id=int(current_user.id))
-    except GraphitiTemporalUnavailable as exc:
-        raise HTTPException(
-            status_code=503,
-            detail="Graphiti Temporal Slice 当前不可用",
-        ) from exc
-    finally:
-        if service is not None:
-            await service.close()
-    if not bool(status.get("ok")):
-        raise HTTPException(status_code=503, detail="Graphiti Temporal Slice 当前不可用")
-    return status
-
-
-@router.post("/temporal-graph/rebuild")
-async def rebuild_temporal_graph(
-    db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user),
-):
-    _require_graphiti_temporal()
-    service: GraphitiTemporalService | None = None
-    try:
-        service = GraphitiTemporalService(db)
-        return await service.rebuild_user(user_id=int(current_user.id))
-    except GraphitiTemporalUnavailable as exc:
-        raise HTTPException(
-            status_code=503,
-            detail="Graphiti Temporal Slice 当前不可用",
-        ) from exc
-    finally:
-        if service is not None:
-            await service.close()
+    rows = await list_memory_declarations(db, user_id=int(current_user.id), limit=200)
+    return {
+        "ok": True,
+        "backend": "postgresql_temporal_sql",
+        "declarations_total": len(rows),
+        "confirmed_count": sum(1 for r in rows if r.review_status == "confirmed"),
+        "superseded_count": sum(1 for r in rows if r.review_status == "superseded"),
+        "expired_count": sum(1 for r in rows if r.review_status == "expired"),
+    }
 
 
 @router.post("/temporal-graph/query")
@@ -133,25 +192,55 @@ async def query_temporal_graph(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    _require_graphiti_temporal()
-    service: GraphitiTemporalService | None = None
-    try:
-        service = GraphitiTemporalService(db)
-        return await service.query(
-            user_id=int(current_user.id),
-            query=body.query,
-            fact_key=body.fact_key,
-            as_of=body.as_of,
-            limit=body.limit,
-        )
-    except GraphitiTemporalUnavailable as exc:
-        raise HTTPException(
-            status_code=503,
-            detail="Graphiti Temporal Slice 当前不可用",
-        ) from exc
-    finally:
-        if service is not None:
-            await service.close()
+    rows = await list_memory_declarations(db, user_id=int(current_user.id), limit=200)
+    q = body.query.strip().lower()
+    matched = []
+    for row in rows:
+        if body.fact_key and str(row.fact_key or "") != body.fact_key:
+            continue
+        if body.as_of is not None:
+            point = body.as_of.replace(tzinfo=None)
+            if row.valid_from and row.valid_from.replace(tzinfo=None) > point:
+                continue
+            if row.valid_to and row.valid_to.replace(tzinfo=None) <= point:
+                continue
+        haystack = f"{row.fact_key or ''} {row.value or ''} {row.predicate or ''}".lower()
+        if q in haystack or not q:
+            matched.append(
+                {
+                    "declaration_id": int(row.id),
+                    "fact_key": row.fact_key,
+                    "memory_value": row.value,
+                    "category": row.predicate,
+                    "review_status": row.review_status,
+                    "valid_from": to_utc_iso(row.valid_from) if row.valid_from else None,
+                    "valid_to": to_utc_iso(row.valid_to) if row.valid_to else None,
+                    "observed_at": to_utc_iso(row.observed_at) if row.observed_at else None,
+                    "supersedes_id": row.supersedes_id,
+                }
+            )
+    return {
+        "backend": "postgresql_temporal_sql",
+        "query": body.query,
+        "results": matched[: body.limit],
+    }
+
+
+@router.get("/evolution-timeline")
+async def get_evolution_timeline(
+    query: str = Query(default="", max_length=200),
+    limit: int = Query(default=10, ge=1, le=20),
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    from app.services.cognitive_evolution_service import build_cognitive_evolution_timeline
+
+    return await build_cognitive_evolution_timeline(
+        db,
+        user_id=int(current_user.id),
+        query=query,
+        limit=limit,
+    )
 
 
 @router.get("/memories")
@@ -319,6 +408,7 @@ async def create_memory(
     await db.flush()
     await record_manual_memory_declaration(db, memory=row, user_id=current_user.id, observed_at=now)
     await expire_memory_facts(db, user_id=current_user.id, observed_at=now)
+    await _maybe_queue_dna_refresh(db, int(current_user.id), row.category, reason="memory_created")
     await db.refresh(row)
     return _memory_response(row)
 
@@ -341,6 +431,9 @@ async def undo_auto_memory(memory_id: int, db: AsyncSession = Depends(get_db),
     await sync_memory_declaration_review_status(
         db, user_id=current_user.id, memory_id=memory_id, review_status='ignored',
         resolution_reason='user_undo_auto_memory')
+    from app.services.study_brief_prep_service import mark_study_brief_dirty
+    await mark_study_brief_dirty(db, current_user.id, reason="memory_revoked",
+                                invalidated_memory_ids={memory_id})
     await invalidate_derived_memory_profiles(db, user_id=current_user.id,
                                               memory_ids={memory_id})
     await db.commit()
@@ -432,7 +525,12 @@ async def update_memory(
             observed_at=now,
             correction_reason="user_restored_memory",
         )
+    if is_semantic_correction or row.status == "ignored":
+        from app.services.study_brief_prep_service import mark_study_brief_dirty
+        await mark_study_brief_dirty(db, current_user.id, reason="memory_revoked",
+                                    invalidated_memory_ids={memory_id})
     await expire_memory_facts(db, user_id=current_user.id, observed_at=now)
+    await _maybe_queue_dna_refresh(db, int(current_user.id), row.category, reason="memory_updated")
     await db.refresh(row)
     return _memory_response(row)
 
@@ -462,6 +560,35 @@ async def correct_memory(
     )
 
 
+class BatchDeleteMemoriesRequest(BaseModel):
+    ids: list[int] = Field(min_length=1, max_length=200)
+
+
+@router.post("/memories/batch-delete")
+async def batch_delete_memories(
+    body: BatchDeleteMemoriesRequest,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    unique_ids = list(dict.fromkeys(int(i) for i in body.ids if int(i) > 0))
+    if not unique_ids:
+        return {"ok": True, "deleted_ids": [], "deleted_count": 0}
+    rows = list((await db.scalars(select(UserMemory).where(
+        UserMemory.user_id == current_user.id,
+        UserMemory.id.in_(unique_ids),
+    ))).all())
+    deleted_ids = [int(row.id) for row in rows]
+    for row in rows:
+        await delete_memory_declarations(db, user_id=current_user.id, memory_id=int(row.id))
+        await db.delete(row)
+    if deleted_ids:
+        await invalidate_derived_memory_profiles(
+            db, user_id=current_user.id, memory_ids=set(deleted_ids),
+        )
+    await db.flush()
+    return {"ok": True, "deleted_ids": deleted_ids, "deleted_count": len(deleted_ids)}
+
+
 @router.delete("/memories/{memory_id}")
 async def delete_memory(
     memory_id: int,
@@ -474,8 +601,10 @@ async def delete_memory(
     row = result.scalar_one_or_none()
     if not row:
         raise HTTPException(status_code=404, detail="记忆不存在")
+    deleted_category = row.category
     await delete_memory_declarations(db, user_id=current_user.id, memory_id=memory_id)
     await db.delete(row)
+    await _maybe_queue_dna_refresh(db, int(current_user.id), deleted_category, reason="memory_deleted")
     return {"ok": True}
 
 
@@ -502,3 +631,152 @@ async def restore_sleep_memory(memory_id: int, db: AsyncSession = Depends(get_db
         review_status='confirmed', resolution_reason='user_restore_sleep_memory')
     await db.commit()
     return {'id': memory_id, 'status': 'active'}
+
+
+class LearnerDnaUpdateRequest(BaseModel):
+    absorption_style: str | None = Field(default=None, max_length=320)
+    voice_and_boundaries: dict | None = None
+    recurring_blind_spots: list[dict] | None = None
+    study_rhythm: str | None = Field(default=None, max_length=200)
+    calibration_shots: list[dict] | None = None
+    honest_limits: list[str] | None = None
+
+
+async def _maybe_queue_dna_refresh(
+    db: AsyncSession,
+    user_id: int,
+    category: str | None,
+    *,
+    reason: str,
+) -> None:
+    if str(category or "").lower() not in ("style", "preference", "habit", "weakness", "pattern"):
+        return
+    try:
+        import asyncio
+        from app.services.learner_dna_distillation_service import queue_learner_dna_distillation
+        from app.services.coach_idle_digest_worker import trigger_idle_digest_wakeup
+
+        if await queue_learner_dna_distillation(db, int(user_id), reason=reason):
+            try:
+                asyncio.get_running_loop().call_later(1.0, trigger_idle_digest_wakeup, f"learner_dna_{reason}")
+            except RuntimeError:
+                trigger_idle_digest_wakeup(f"learner_dna_{reason}")
+    except Exception:
+        pass
+
+
+@router.get("/learner-dna")
+async def get_my_learner_dna(
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Return the learner's silently distilled cognitive & communication DNA (if ready) plus live job status."""
+    from app.models.agent import AgentJob
+    from app.services.learner_dna_distillation_service import LEARNER_DNA_AGENT, get_learner_dna
+
+    uid = int(current_user.id)
+    item = await get_learner_dna(db, uid)
+    active_job = await db.scalar(
+        select(AgentJob)
+        .where(
+            AgentJob.user_id == uid,
+            AgentJob.agent == LEARNER_DNA_AGENT,
+            AgentJob.task == "distill",
+            AgentJob.status.in_(("pending", "running")),
+        )
+        .order_by(AgentJob.created_at.desc())
+        .limit(1)
+    )
+    job_status = str(active_job.status) if active_job is not None else ("ready" if item is not None else "idle")
+    return {"ready": item is not None, "job_status": job_status, "item": item}
+
+
+@router.post("/learner-dna/refresh")
+async def refresh_my_learner_dna(
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Trigger an immediate background Learner DNA distillation / refresh."""
+    from app.utils.demo_guard import ensure_not_locked_demo_account
+    ensure_not_locked_demo_account(current_user, "刷新学习 DNA")
+    from app.services.coach_idle_digest_worker import trigger_idle_digest_wakeup
+    from app.services.learner_dna_distillation_service import (
+        get_learner_dna,
+        queue_learner_dna_distillation,
+    )
+
+    uid = int(current_user.id)
+    queued = await queue_learner_dna_distillation(db, uid, reason="manual_refresh", force=True)
+    await db.commit()
+    if queued:
+        trigger_idle_digest_wakeup("learner_dna_manual_refresh")
+    item = await get_learner_dna(db, uid)
+    return {
+        "ready": item is not None,
+        "queued": bool(queued),
+        "job_status": "pending" if queued else ("ready" if item is not None else "pending"),
+        "item": item,
+    }
+
+
+@router.put("/learner-dna")
+async def put_my_learner_dna(
+    body: LearnerDnaUpdateRequest,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Allow the learner to edit their distilled DNA with lossless snapshot preservation."""
+    from app.utils.demo_guard import ensure_not_locked_demo_account
+    ensure_not_locked_demo_account(current_user, "修改学习 DNA")
+    from app.services.learner_dna_distillation_service import update_learner_dna
+    patch = {k: v for k, v in body.model_dump(exclude_none=True).items()}
+    item = await update_learner_dna(db, int(current_user.id), patch)
+    await db.commit()
+    return {"ready": True, "item": item}
+
+
+@router.post("/learner-dna/revert")
+async def revert_my_learner_dna(
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Restore previous Learner DNA snapshot."""
+    from app.utils.demo_guard import ensure_not_locked_demo_account
+    ensure_not_locked_demo_account(current_user, "回滚学习 DNA")
+    from app.services.learner_dna_distillation_service import revert_learner_dna
+    item = await revert_learner_dna(db, int(current_user.id))
+    if item is None:
+        raise HTTPException(status_code=404, detail="没有可回滚的历史版本")
+    await db.commit()
+    return {"ready": True, "item": item}
+
+
+@router.get("/learner-dna/export-skill")
+async def export_my_learner_dna_skill(
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Export the learner's distilled DNA as a portable Agent Skills SKILL.md document."""
+    from fastapi.responses import PlainTextResponse
+    from app.services.learner_dna_distillation_service import (
+        export_learner_dna_skill_md,
+        get_learner_dna,
+    )
+    item = await get_learner_dna(db, int(current_user.id))
+    if item is None:
+        try:
+            from app.services.learner_dna_distillation_service import queue_learner_dna_distillation
+            await queue_learner_dna_distillation(db, int(current_user.id), reason="export_click")
+            await db.commit()
+        except Exception:
+            await db.rollback()
+        raise HTTPException(
+            status_code=404,
+            detail="尚未生成学习 DNA（需至少 8 轮有效学习对话）；已加入后台检查队列，满足条件后将自动静默生成",
+        )
+    md = export_learner_dna_skill_md(item["dna"], label=f"{current_user.username}-learning-dna")
+    return PlainTextResponse(
+        content=md,
+        media_type="text/markdown; charset=utf-8",
+        headers={"Content-Disposition": 'attachment; filename="learning-dna-SKILL.md"'},
+    )

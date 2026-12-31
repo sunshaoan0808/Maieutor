@@ -216,10 +216,18 @@ describe('ActionDraftCards', () => {
     expect(mocks.apiFetch).toHaveBeenCalledTimes(1)
     expect(mocks.apiFetch).toHaveBeenCalledWith('/api/chat/action-drafts/31/confirm', expect.any(Object))
 
-    // Draft #2's confirm button must stay enabled while draft #1 is in flight
+    // Draft #1 soft-locks via aria-busy + aria-disabled (keeping focus), while draft #2 stays enabled
     const updatedConfirmBtns = findButtons('确认写入')
-    expect(updatedConfirmBtns[0].disabled).toBe(true)
+    expect(updatedConfirmBtns[0].getAttribute('aria-busy')).toBe('true')
+    expect(updatedConfirmBtns[0].getAttribute('aria-disabled')).toBe('true')
+    expect(updatedConfirmBtns[1].getAttribute('aria-busy')).not.toBe('true')
     expect(updatedConfirmBtns[1].disabled).toBe(false)
+
+    // Clicking soft-locked draft #1 again must still never fire a duplicate POST
+    await act(async () => {
+      updatedConfirmBtns[0].click()
+    })
+    expect(mocks.apiFetch).toHaveBeenCalledTimes(1)
 
     await act(async () => {
       updatedConfirmBtns[1].click()
@@ -245,8 +253,10 @@ describe('ActionDraftCards', () => {
     mocks.apiFetch.mockResolvedValueOnce({ ...cardsDraft, status: 'confirmed' })
 
     await renderCards([cardsDraft])
+    const editBtn = host.querySelector<HTMLButtonElement>('button[aria-label="编辑后写入"]')
+    expect(editBtn).not.toBeNull()
     await act(async () => {
-      findButtons('编辑')[0].click()
+      editBtn!.click()
     })
 
     const frontInput = document.getElementById('rc-front-0') as HTMLTextAreaElement | null
@@ -273,5 +283,42 @@ describe('ActionDraftCards', () => {
         },
       }),
     })
+  })
+
+  it('supports editorial dismiss and sticky GlassCapsule batch confirmation across multiple drafts', async () => {
+    const d1: ChatActionDraft = {
+      id: 51,
+      conversation_id: 9,
+      tool_call_id: 'tc-batch-1',
+      intent: 'create_note',
+      payload: { title: '草案 A', content: '内容 A' },
+      status: 'pending',
+    }
+    const d2: ChatActionDraft = {
+      id: 52,
+      conversation_id: 9,
+      tool_call_id: 'tc-batch-2',
+      intent: 'create_note',
+      payload: { title: '草案 B', content: '内容 B' },
+      status: 'pending',
+    }
+    mocks.apiFetch.mockResolvedValueOnce({ ...d1, status: 'dismissed' })
+
+    await renderCards([d1, d2])
+    const batchRegion = host.querySelector('[role="region"][aria-label="批量确认草案"]')
+    expect(batchRegion).not.toBeNull()
+    expect(batchRegion?.textContent).toContain('全部确认（2 项）')
+
+    const dismissBtns = findButtons('略过')
+    expect(dismissBtns).toHaveLength(2)
+    await act(async () => {
+      dismissBtns[0].click()
+    })
+    await flush()
+
+    expect(mocks.apiFetch).toHaveBeenCalledWith('/api/chat/action-drafts/51/dismiss', { method: 'POST' })
+    expect(host.textContent).toContain('已放弃')
+    // Batch bar disappears once fewer than 2 pending drafts remain
+    expect(host.querySelector('[role="region"][aria-label="批量确认草案"]')).toBeNull()
   })
 })

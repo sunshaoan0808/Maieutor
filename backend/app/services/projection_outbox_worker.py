@@ -388,12 +388,17 @@ class ProjectionOutboxWorker:
                 pass
 
     async def _run(self) -> None:
+        base_interval = self._poll_interval_seconds
+        max_idle_interval = min(30.0, base_interval * 15.0)
+        current_interval = base_interval
         try:
             while not self._stop_event.is_set():
                 poll_failed = False
+                had_work = False
                 try:
                     result = await self.run_once()
                     if result["claimed"]:
+                        had_work = True
                         logger.info(
                             "projection outbox batch worker_id=%s claimed=%s processed=%s failed=%s",
                             self.worker_id,
@@ -417,10 +422,15 @@ class ProjectionOutboxWorker:
                 if poll_failed and await self._persist_heartbeat(force=True):
                     self._schedule_alert_transition()
 
+                if had_work:
+                    current_interval = base_interval
+                else:
+                    current_interval = min(max_idle_interval, current_interval * 2.0)
+
                 try:
                     await asyncio.wait_for(
                         self._stop_event.wait(),
-                        timeout=self._poll_interval_seconds,
+                        timeout=current_interval,
                     )
                 except asyncio.TimeoutError:
                     pass

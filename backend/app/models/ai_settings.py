@@ -1,5 +1,5 @@
 """AI 提供商设置模型"""
-from sqlalchemy import Column, Integer, String, Boolean, DateTime, ForeignKey, Text, Float
+from sqlalchemy import Column, Integer, String, Boolean, DateTime, ForeignKey, Text, Float, Index
 from sqlalchemy.sql import func
 from app.database import Base
 
@@ -7,6 +7,9 @@ from app.database import Base
 class AIProviderSetting(Base):
     """AI 提供商设置表"""
     __tablename__ = "ai_provider_settings"
+    __table_args__ = (
+        Index("ix_ai_provider_settings_user_active", "user_id", "is_active"),
+    )
 
     id = Column(Integer, primary_key=True, autoincrement=True)
     user_id = Column(Integer, ForeignKey("users.id"), nullable=False, comment="所属用户")

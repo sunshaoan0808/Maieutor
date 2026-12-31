@@ -1,12 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useNavigate } from 'react-router-dom'
-import { BookOpenCheck, Clock3 } from 'lucide-react'
-import { Button, Notice, toast } from '../../ui'
+import { Pause } from 'lucide-react'
+import { Button, GlassCapsule, Notice, toast } from '../../ui'
 import { qk } from '../../app/queryClient'
 import type { OfflineGoalTaskItem } from '../../hooks/useOfflineGoalTasks'
 import { adoptServerTask } from '../../sync/adoptServerTask'
-import { syncEngine } from '../../sync/SyncEngine'
+import { requestSyncAll } from '../../sync/syncBridge'
 import { getLocale } from '../../i18n'
 import {
   completeStudySession, getCurrentStudySession,
@@ -65,12 +65,7 @@ export function StudyBar({ taskId, materialId, chapterId }: {
       const started = await startStudySession(taskId, 'new_learning', 'materials')
       if (!started) throw new Error(en ? 'Could not start this learning session' : '无法开始这个学习时段')
       if (started.task) {
-        if (!await adoptServerTask(started.task)) void syncEngine.syncAll()
-      }
-      if (started.ended_session) {
-        toast.info(en
-          ? `Ended "${started.ended_session.task_title}". Now studying this task.`
-          : `已结束「${started.ended_session.task_title}」，开始学习本任务`)
+        if (!await adoptServerTask(started.task)) requestSyncAll()
       }
       setPaused(false)
       await qc.invalidateQueries({ queryKey: qk.currentStudySession })
@@ -131,10 +126,6 @@ export function StudyBar({ taskId, materialId, chapterId }: {
       if (!ended) throw new Error(en ? 'Could not pause' : '暂停学习失败')
       setPaused(true)
       await qc.invalidateQueries({ queryKey: qk.currentStudySession })
-      const recap = ended.recap
-      toast.info(en
-        ? `Paused. Studied ${recap?.minutes ?? 0} min; ${recap?.chat_turns ?? 0} coach turns.`
-        : `已暂停。这次学了 ${recap?.minutes ?? 0} 分钟，和教练聊了 ${recap?.chat_turns ?? 0} 轮。`)
     } catch (err) {
       toast.error(err instanceof Error ? err.message : (en ? 'Pause failed' : '暂停失败'))
     } finally {
@@ -152,7 +143,7 @@ export function StudyBar({ taskId, materialId, chapterId }: {
       ask: msg, material_id: String(materialId),
       ...(chapterId ? { context: `chapter ${chapterId}` } : {}),
     })
-    navigate('/?' + params.toString())
+    navigate('/coach?' + params.toString())
   }
 
   const explain = () => {
@@ -165,35 +156,76 @@ export function StudyBar({ taskId, materialId, chapterId }: {
   return (
     <>
       <section className={s.studyBar} aria-label={en ? 'Learning session' : '学习时段'}>
-        <div className={s.studyBarInfo}>
-          <BookOpenCheck size={17} aria-hidden />
-          <span>{en ? 'Studying' : '正在学'}：{task?.title ?? `#${taskId}`}</span>
-          <strong aria-label={en ? 'Elapsed time' : '已学习时间'}><Clock3 size={14} aria-hidden />{mm}:{ss}</strong>
-        </div>
-        <div className={s.studyBarActions}>
-          {!canAct && paused ? (
-            <Button size="sm" variant="secondary" onClick={() => void start()} loading={busy}>
-              {en ? 'Resume' : '继续学习'}
-            </Button>
-          ) : (
-            <>
-              <Button size="sm" variant="primary" disabled={!canAct} loading={busy} onClick={explain}>
-                {en ? 'Done — let me explain' : '学完了，讲给我听'}
+        <GlassCapsule className={s.studyCapsule}>
+          <div className={s.studyBarInfo}>
+            <span
+              className={s.studyLiveDot}
+              data-paused={paused || !canAct || undefined}
+              aria-hidden
+            />
+            <span className={s.studyTaskTitle} title={task?.title ?? `#${taskId}`}>
+              {task?.title ?? `#${taskId}`}
+            </span>
+            <strong className={s.studyTimer} aria-label={en ? 'Elapsed time' : '已学习时间'}>
+              {mm}:{ss}
+            </strong>
+          </div>
+          <span className={s.studyDivider} aria-hidden />
+          <div className={s.studyBarActions}>
+            {!canAct && paused ? (
+              <Button
+                size="sm"
+                variant="primary"
+                className={s.studyPrimaryPill}
+                onClick={() => void start()}
+                loading={busy}
+              >
+                {en ? 'Resume' : '继续学习'}
               </Button>
-              <Button size="sm" variant="secondary" onClick={quiz} disabled={!canAct}>
-                {en ? 'Quiz me (3 questions)' : '出 3 道题考我'}
-              </Button>
-              <Button size="sm" variant="ghost" disabled={!canAct} onClick={() => void pause()}>
-                {en ? 'Pause for now' : '先放一放'}
-              </Button>
-            </>
-          )}
-        </div>
+            ) : (
+              <>
+                <Button
+                  size="sm"
+                  variant="primary"
+                  className={s.studyPrimaryPill}
+                  disabled={!canAct}
+                  loading={busy}
+                  onClick={explain}
+                >
+                  {en ? 'Done — let me explain' : '学完了，讲给我听'}
+                </Button>
+                <button
+                  type="button"
+                  className={s.studyCapsuleAction}
+                  data-capsule-item=""
+                  onClick={quiz}
+                  disabled={!canAct}
+                >
+                  {en ? 'Quiz me (3 questions)' : '出 3 道题考我'}
+                </button>
+                <button
+                  type="button"
+                  className={s.studyCapsuleAction}
+                  data-capsule-item=""
+                  disabled={!canAct}
+                  onClick={() => void pause()}
+                >
+                  <Pause size={13} aria-hidden />
+                  <span>{en ? 'Pause for now' : '先放一放'}</span>
+                </button>
+              </>
+            )}
+          </div>
+        </GlassCapsule>
       </section>
-      {error && <Notice tone="danger" title={en ? 'Session unavailable' : '学习时段不可用'}>
-        {error}
-        <Button size="sm" onClick={() => void start()}>{en ? 'Retry' : '重试'}</Button>
-      </Notice>}
+      {error && (
+        <div className={s.studyBarNotice}>
+          <Notice tone="danger" title={en ? 'Session unavailable' : '学习时段不可用'}>
+            {error}
+            <Button size="sm" onClick={() => void start()}>{en ? 'Retry' : '重试'}</Button>
+          </Notice>
+        </div>
+      )}
       {(session?.chapter_id || chapterId) && <ChapterQuizDialog open={quizOpen} onOpenChange={setQuizOpen} chapterId={(session?.chapter_id || chapterId)!} studySessionId={session?.id} />}
       <EvalDialog open={evaluating} onOpenChange={setEvaluating}
         task={evalTask} studySessionId={evalSessionId}
@@ -205,7 +237,7 @@ export function StudyBar({ taskId, materialId, chapterId }: {
           if (!evalSessionId) return
           const result = await completeStudySession(evalSessionId, { reason: 'completed' })
           if (!result) throw new Error(en ? 'Completion failed' : '完成任务失败')
-          if (result.task && !await adoptServerTask(result.task)) void syncEngine.syncAll()
+          if (result.task && !await adoptServerTask(result.task)) requestSyncAll()
           await qc.invalidateQueries({ queryKey: qk.currentStudySession })
           void qc.invalidateQueries({ queryKey: qk.dashboard })
         }}

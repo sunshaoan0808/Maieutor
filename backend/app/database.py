@@ -28,12 +28,23 @@ def _configure_sqlite_connection(dbapi_connection, _connection_record) -> None:
     finally:
         cursor.close()
 
+def _database_engine_kwargs() -> dict:
+    kwargs: dict = {
+        "echo": settings.DEBUG,
+        "future": True,
+        "connect_args": _database_connect_args(),
+    }
+    if not _is_sqlite_url(settings.DATABASE_URL):
+        # Prevent stale/idle-closed PostgreSQL connections in long-running deployments.
+        kwargs["pool_pre_ping"] = True
+        kwargs["pool_recycle"] = 1800
+    return kwargs
+
+
 # 创建异步引擎
 engine = create_async_engine(
     settings.DATABASE_URL,
-    echo=settings.DEBUG,
-    future=True,
-    connect_args=_database_connect_args(),
+    **_database_engine_kwargs(),
 )
 
 if _is_sqlite_url(settings.DATABASE_URL):
@@ -48,6 +59,16 @@ async_session_maker = async_sessionmaker(
 
 # 声明基类
 Base = declarative_base()
+
+
+def schema_object_applies_to_dialect(obj, dialect: str) -> bool:
+    """Keep schema comparison aligned with explicitly dialect-only DDL.
+
+    SQLAlchemy's ddl_if controls CREATE, not Alembic's metadata comparison.
+    Only tagged metadata objects are filtered; all other drift stays visible.
+    """
+    dialects = getattr(obj, "info", {}).get("ddl_dialects")
+    return not dialects or dialect in dialects
 
 
 async def get_db() -> AsyncSession:
@@ -312,10 +333,6 @@ async def _run_lightweight_migrations(conn):
         ("coach_preferences", "proactive_next_evaluate_at", "DATETIME"),
         ("coach_preferences", "proactive_failure_count", "INTEGER NOT NULL DEFAULT 0"),
         ("coach_preferences", "time_zone", "VARCHAR(64) NOT NULL DEFAULT 'UTC'"),
-        ("coach_preferences", "orb_name", "VARCHAR(40)"),
-        ("coach_preferences", "orb_avatar_url", "VARCHAR(500)"),
-        ("coach_preferences", "orb_style", "VARCHAR(24) NOT NULL DEFAULT 'classic'"),
-        ("chat_turns", "timeline", "TEXT"),
         ("ai_provider_settings", "available_models", "TEXT DEFAULT '[]'"),
         ("ai_provider_settings", "max_context_tokens", "INTEGER"),
         ("ai_provider_settings", "max_output_tokens", "INTEGER"),

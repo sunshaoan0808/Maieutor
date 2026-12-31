@@ -26,7 +26,7 @@ from starlette.routing import Route
 import app.models  # noqa: F401
 from app.ai.factory import AIProviderFactory
 from app.ai.model_profile import resolve_profile
-from app.ai.turn_runtime import run_turn, _estimate, _tool_tokens
+from app.ai.turn_runtime import run_turn, _tool_tokens
 from app.database import Base
 from app.models.chat import ChatConversation, ChatMessage, ChatActionDraft
 from app.models.coach import CoachPreference
@@ -103,9 +103,8 @@ APP = Starlette(routes=[Route("/v1/chat/completions", model_request, methods=["P
 
 
 def free_port():
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        return sock.getsockname()[1]
+    from port_alloc import allocate_port
+    return allocate_port()
 
 
 @pytest.fixture(scope="module")
@@ -190,7 +189,8 @@ async def send_via_real_sdk(sessions, owner, cid, provider, history, current,
     assert delivered and "".join(response), (delivered, events, response)
     for body in delivered:
         tool_tokens = _tool_tokens(body.get("tools", []))
-        tokens = _estimate(body["messages"], "") + tool_tokens
+        assert body["messages"][0]["role"] == "system"
+        tokens = estimate_wire_messages(body["messages"]) + tool_tokens
         # The preparation estimator and the runtime estimator share the same
         # token accounting; every actual socket request must remain <= 80%.
         assert tokens <= plan.compress_at, (tokens, plan.compress_at, status)
@@ -223,6 +223,7 @@ async def test_24k_repeat_compaction_real_sdk_no_stuck_and_summary_reused(db_fix
                 assert "[较早对话的 AI 累计摘要]" in sent[-1]["messages"][0]["content"]
                 assert sent[-1]["messages"][0]["content"].count("[较早对话的 AI 累计摘要]") == 1
                 assert "当前时间：" in sent[-1]["messages"][0]["content"]
+                assert sent[-1]["messages"][-3:-1] == [row.wire() for row in history[-2:]]
             history += [
                 HistoryMessage(id=10 + n * 2, role="user", content=content),
                 HistoryMessage(id=11 + n * 2, role="assistant", content=answer),
@@ -232,8 +233,10 @@ async def test_24k_repeat_compaction_real_sdk_no_stuck_and_summary_reused(db_fix
             row = await db.scalar(select(ConversationSummary).where(
                 ConversationSummary.user_id == owner, ConversationSummary.conversation_id == cid))
             assert row is not None and row.covers_until_message_id
-            assert "蓝色海豚" in row.summary
+            assert "蓝色海豚" in row.compaction_summary
+            assert row.summary is None
         assert any(x.get("phase") == "digest" for x in summaries)
+        assert not summaries[-1]  # Reuse the durable prefix on the short follow-up.
     finally:
         await provider.client.close()
 
@@ -324,9 +327,15 @@ async def test_wrong_question_requires_user_evidence_and_confirmation(db_fixture
     sessions, owner, cid = db_fixture
     monkeypatch.setattr(settings, "KNOWLEDGE_V2_ENABLED", False)
     monkeypatch.setattr(database, "async_session_maker", sessions)
-    provider = provider_for(relay_port)
+    providers = []
+
+    async def create_provider(**kwargs):
+        provider = provider_for(relay_port)
+        providers.append(provider)
+        return provider
+
     from unittest.mock import AsyncMock
-    monkeypatch.setattr(chat_router.AIProviderFactory, "create_provider", AsyncMock(return_value=provider))
+    monkeypatch.setattr(chat_router.AIProviderFactory, "create_provider", AsyncMock(side_effect=create_provider))
 
     turn = str(uuid4())
     async with sessions() as db:
@@ -394,4 +403,5 @@ async def test_wrong_question_requires_user_evidence_and_confirmation(db_fixture
             assert await db.scalar(select(func.count(WrongQuestion.id))) == 1
     finally:
         STATE["wrong_payload"] = []
-        await provider.client.close()
+        for provider in providers:
+            await provider.client.close()

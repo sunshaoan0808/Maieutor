@@ -16,6 +16,11 @@ const node = {
   status_label: '待诊断', assessment_criteria: '独立写测试', required: true,
   evidence: [], evidence_counts: { direct: 0 }, review_due: false,
 }
+const suggestion = {
+  draft_id: 12, revision: 1, node_key: 'node-1', applied: false, status: 'suggested',
+  reason: '改进测试标准',
+  suggested: { title: 'Tool Calling', why: '真实工程验证', assessment_criteria: '覆盖超时与权限错误' },
+}
 const draft = {
   id: 12, goal_id: 4, version: 2, revision: 1, status: 'draft',
   preview_hash: 'a'.repeat(64),
@@ -44,6 +49,19 @@ async function render(props: { initialImport?: string; initialDraftId?: number }
   await act(async () => root.render(<RoadmapCanvas roadmap={roadmap} onClose={onClose}
     onDraft={onDraft} onConfirmed={confirmed} {...props}/>))
 }
+async function enter(control: HTMLInputElement | HTMLTextAreaElement, value: string) {
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(Object.getPrototypeOf(control), 'value')!.set!.call(control, value)
+    control.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+}
+async function openNode() {
+  await render({ initialDraftId: 12 })
+  await act(async () => { host.querySelector<HTMLButtonElement>('button[aria-label="编辑节点：Tool Calling"]')!.click() })
+  await enter(host.querySelector<HTMLInputElement>('input[placeholder*="验收标准"]')!, '改成实战测试')
+  const [why, criteria] = host.querySelectorAll('textarea')
+  return { title: host.querySelector<HTMLInputElement>('input[maxlength="200"]')!, why, criteria }
+}
 beforeEach(() => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
   vi.clearAllMocks()
@@ -52,11 +70,7 @@ beforeEach(() => {
   api.getRoadmapDraft.mockResolvedValue(draft)
   api.getPendingRoadmapDraft.mockResolvedValue(null)
   api.editRoadmapCanvas.mockResolvedValue({ ...draft, revision: 2, preview_hash: 'b'.repeat(64) })
-  api.suggestRoadmapNodeEdit.mockResolvedValue({
-    draft_id: 12, revision: 1, node_key: 'node-1', applied: false,
-    reason: '改进测试标准',
-    suggested: { title: 'Tool Calling', why: '真实工程验证', assessment_criteria: '覆盖超时与权限错误' },
-  })
+  api.suggestRoadmapNodeEdit.mockResolvedValue(suggestion)
   api.confirmRoadmapDraft.mockResolvedValue({ ...draft, status: 'active' })
   host = document.createElement('div')
   document.body.appendChild(host)
@@ -102,6 +116,61 @@ it('restores an in-progress draft and previews node AI suggestion locally withou
   expect(api.getRoadmapDraft).toHaveBeenCalledWith(12)
   await act(async () => { host.querySelector<HTMLButtonElement>('button[aria-label="编辑节点：Tool Calling"]')!.click() })
   expect(host.textContent).toContain('让 AI 只修改这张卡片')
+  expect(api.editRoadmapCanvas).not.toHaveBeenCalled()
+})
+
+it.each([
+  { response: { status: 'not_generated', suggested: null }, message: '未生成' },
+  { response: { status: 'unchanged', suggested: null }, message: '无变化' },
+  { response: { suggested: node }, message: '无变化' },
+  { response: { draft_id: 99 }, message: '未生成' },
+  { response: { revision: 2 }, message: '未生成' },
+  { response: { node_key: 'wrong-node' }, message: '未生成' },
+])('retains manual edits and the last usable preview for $response', async ({ response, message }) => {
+  const { title, criteria } = await openNode()
+  await act(async () => { findButton('生成局部建议').click() })
+  expect(criteria.value).toBe(suggestion.suggested.assessment_criteria)
+  await enter(title, '手写标题')
+  api.suggestRoadmapNodeEdit.mockResolvedValueOnce({ ...suggestion, ...response })
+  await act(async () => { findButton('生成局部建议').click() })
+  expect(host.querySelector('[role="status"]')?.textContent).toContain(message)
+  expect(host.textContent).not.toContain(suggestion.reason)
+  expect(title.value).toBe('手写标题')
+  expect(criteria.value).toBe(suggestion.suggested.assessment_criteria)
+  expect(api.editRoadmapCanvas).not.toHaveBeenCalled()
+})
+
+it('protects manual fields before and during generation and saves only on request', async () => {
+  const { title, why, criteria } = await openNode()
+  await enter(title, '手写标题')
+  let resolve!: (response: typeof suggestion) => void
+  api.suggestRoadmapNodeEdit.mockReturnValueOnce(new Promise(done => { resolve = done }))
+  await act(async () => { findButton('生成局部建议').click() })
+  await enter(why, '等待时输入的说明')
+  await act(async () => { resolve({ ...suggestion, suggested: { ...suggestion.suggested, title: '模型标题' } }) })
+  expect(title.value).toBe('手写标题')
+  expect(why.value).toBe('等待时输入的说明')
+  expect(criteria.value).toBe(suggestion.suggested.assessment_criteria)
+  expect(host.textContent).toContain('已保留手动修改')
+  expect(host.textContent).toContain('尚未保存')
+  expect(api.editRoadmapCanvas).not.toHaveBeenCalled()
+  await act(async () => { findButton('保存该卡片').click() })
+  expect(api.editRoadmapCanvas).toHaveBeenCalledWith(12, 1, {
+    action: 'node_edit', node_key: node.key, title: '手写标题', why: '等待时输入的说明',
+    assessment_criteria: suggestion.suggested.assessment_criteria, required: true,
+  })
+  expect(api.confirmRoadmapDraft).not.toHaveBeenCalled()
+})
+
+it('reports no change if every suggested change would overwrite a manual edit', async () => {
+  const { why, criteria } = await openNode()
+  await enter(why, '自己写的说明')
+  await enter(criteria, '')
+  await act(async () => { findButton('生成局部建议').click() })
+  expect(why.value).toBe('自己写的说明')
+  expect(criteria.value).toBe('')
+  expect(host.querySelector('[role="status"]')?.textContent).toContain('无变化')
+  expect(host.textContent).not.toContain(suggestion.reason)
   expect(api.editRoadmapCanvas).not.toHaveBeenCalled()
 })
 

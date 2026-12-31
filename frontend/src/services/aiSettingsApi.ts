@@ -37,6 +37,12 @@ export interface ModelLimitSummary {
   max_output_tokens?: number | null
 }
 
+export interface ModelStatusSummary {
+  status: 'available' | 'unavailable'
+  reason?: string | null
+  checked_at?: string | null
+}
+
 export interface AIProvider {
   provider_name: string
   display_name: string
@@ -47,6 +53,7 @@ export interface AIProvider {
   model: string
   available_models: string[]
   model_limits?: Record<string, ModelLimitSummary>
+  model_statuses?: Record<string, ModelStatusSummary>
   max_context_tokens?: number | null
   max_output_tokens?: number | null
   input_price_per_million?: number | null
@@ -63,6 +70,7 @@ export interface ModelSearchResult {
 
 export interface ProviderUpdate {
   make_active?: boolean
+  display_name?: string
   api_protocol?: AIProtocol
   api_key?: string
   base_url?: string
@@ -525,8 +533,11 @@ export async function quickConnectAI(data: {
   base_url?: string
   provider_hint?: string
   model?: string
-}): Promise<QuickConnectResult> {
+  client_session_id?: string
+  attempt?: number
+}, signal?: AbortSignal): Promise<QuickConnectResult> {
   return await apiFetch<QuickConnectResult>(`${API_BASE}/quick-connect`, {
+    signal,
     quiet: true,
     providerErrors: true,
     method: 'POST',

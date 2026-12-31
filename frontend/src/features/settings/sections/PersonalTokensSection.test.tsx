@@ -53,7 +53,7 @@ it('creates a 90-day token with both permissions and only shows the secret until
   expect(button('创建连接令牌')).toBeTruthy()
   await act(async () => button('创建连接令牌')!.click())
   await settle()
-  expect(api.createPersonalToken).toHaveBeenCalledWith('DSH', ['mnemox.read', 'mnemox.sync'], 90, expect.anything())
+  expect(api.createPersonalToken).toHaveBeenCalledWith('MCP Client', ['mnemox.read', 'mnemox.sync'], 90, expect.anything())
   expect(document.body.textContent).toContain(secret)
   expect(button('创建连接令牌')!.disabled).toBe(true)
   await act(async () => button('已保存')!.click())

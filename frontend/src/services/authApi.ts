@@ -65,7 +65,7 @@ export async function register(
   const res = await fetch('/api/auth/register', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ username, email, password, invite_code: inviteCode || undefined }),
+    body: JSON.stringify({ username, email, password, invite_code: inviteCode || undefined, sign_in: true }),
     credentials: 'same-origin',
   })
 

@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import json
 
-from sqlalchemy import or_, select
+from sqlalchemy import case, func, or_, select
 from sqlalchemy.orm import selectinload
 
 from app.agents.base import AgentRunContext, AgentResult, BaseAgent
@@ -72,12 +72,17 @@ class ChatAgent(BaseAgent):
         source_type: str,
         route: str,
     ) -> dict:
-        hits = await RetrievalRouter(ctx.db).search(
+        response = await RetrievalRouter(ctx.db).search_with_diagnostics(
             query,
             user_id=ctx.user_id,
             source_types=(source_type,),
             top_k=limit,
+            project_id=ctx.payload.get('project_id') if source_type in ('material', 'note') else None,
+            material_ids=ctx.payload.get('material_ids') if source_type in ('material', 'note') else None,
         )
+        hits = response.hits
+        if not hits and source_type in response.diagnostics.degraded_sources:
+            return {"tool": tool, "query": query, "items": [], "status": "failed", "error": "retrieval_unavailable"}
         items = []
         for hit in hits:
             item = hit.to_dict()
@@ -104,7 +109,11 @@ class ChatAgent(BaseAgent):
                     }
                 )
             items.append(item)
-        return {"tool": tool, "query": query, "items": items}
+        result = {"tool": tool, "query": query, "items": items}
+        if source_type in response.diagnostics.degraded_sources:
+            result["degraded"] = True
+            result["retrieval_mode"] = response.diagnostics.fallback_sources.get(source_type)
+        return result
 
     async def _search_notes(self, ctx: AgentRunContext, query: str, limit: int) -> dict:
         return await self._router_search(
@@ -117,15 +126,38 @@ class ChatAgent(BaseAgent):
         )
 
     async def _search_wrong_questions(self, ctx: AgentRunContext, query: str, limit: int) -> dict:
-        stmt = select(WrongQuestion).options(selectinload(WrongQuestion.question).selectinload(Question.chapter)).where(WrongQuestion.user_id == ctx.user_id)
-        if query:
-            like = f"%{query}%"
-            stmt = stmt.join(Question, WrongQuestion.question_id == Question.id).where(or_(WrongQuestion.knowledge_point.ilike(like), Question.content.ilike(like)))
-        result = await ctx.db.execute(stmt.order_by(WrongQuestion.last_wrong_at.desc(), WrongQuestion.id.desc()).limit(limit))
-        items = []
-        for item in result.scalars().all():
-            question = item.__dict__.get("question")
-            items.append({"id": item.id, "knowledge_point": item.knowledge_point, "content_preview": ((question.content if question else "") or "")[:240], "mastery_status": item.mastery_status, "route": "/wrong-questions"})
+        from app.services.wrong_question_detail import build_wrong_question_details
+
+        stmt = select(WrongQuestion, Question).join(
+            Question, Question.id == WrongQuestion.question_id
+        ).where(
+            WrongQuestion.user_id == ctx.user_id, Question.user_id == ctx.user_id
+        )
+        tokens = [token for token in (query or "").lower().split() if token][:12]
+        if tokens:
+            searchable = func.lower(
+                func.coalesce(Question.content, "") + " " +
+                func.coalesce(WrongQuestion.knowledge_point, "") + " " +
+                func.coalesce(Question.explanation, "")
+            )
+            conditions = [searchable.contains(token, autoescape=True) for token in tokens]
+            score = case((conditions[0], 1), else_=0)
+            for condition in conditions[1:]:
+                score = score + case((condition, 1), else_=0)
+            stmt = stmt.where(or_(*conditions)).order_by(
+                score.desc(), WrongQuestion.id.desc()
+            )
+        else:
+            stmt = stmt.order_by(WrongQuestion.last_wrong_at.desc(), WrongQuestion.id.desc())
+        records = (await ctx.db.execute(stmt.limit(limit))).all()
+        items = await build_wrong_question_details(ctx.db, ctx.user_id, records)
+        for item in items:
+            item.update(
+                {
+                    "content_preview": item["question"][:240],
+                    "route": "/wrong-questions",
+                }
+            )
         return {"tool": "search_wrong_questions", "query": query, "items": items}
 
     async def _search_memories(self, ctx: AgentRunContext, query: str, limit: int) -> dict:
@@ -135,7 +167,7 @@ class ChatAgent(BaseAgent):
 
     async def _search_concepts(self, ctx: AgentRunContext, query: str, limit: int) -> dict:
         return await self._router_search(
-            ctx, query, limit, tool="search_concepts", source_type="concept", route="/knowledge-graph"
+            ctx, query, limit, tool="search_concepts", source_type="concept", route="/graph"
         )
 
     async def _search_learner_state(self, ctx: AgentRunContext, query: str, limit: int) -> dict:

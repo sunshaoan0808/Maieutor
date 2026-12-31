@@ -22,7 +22,9 @@ import {
   removeProjectMaterial,
   type ChatProject,
 } from '../../services/conversationApi'
-import { listMaterials, uploadMaterial } from '../../services/materialApi'
+import { listMaterials } from '../../services/materialApi'
+import { extractDroppedFilesWithMeta, MAX_DROPPED_FILES, type CollectedUploadFile } from '../materials/folderDrop'
+import { uploadCollectedToLibrary } from '../materials/projectUploadHelper'
 import { qk } from '../../app/queryClient'
 import { formatMonthDay } from '../../lib/dates'
 import s from './projectWorkspace.module.css'
@@ -98,27 +100,44 @@ export function ProjectWorkspace({
     ])
   }
 
-  const handleUploadFiles = async (files: FileList | File[]) => {
-    const list = Array.from(files).filter(f => f && f.size > 0)
+  const handleUploadFiles = async (
+    files: FileList | Array<File | CollectedUploadFile>,
+    truncatedCount = 0,
+  ) => {
+    const list = Array.from(files)
     if (!list.length || uploading) return
     setUploading(true)
-    const uploadedIds: number[] = []
-    for (const file of list) {
-      try {
-        const res = await uploadMaterial(file)
-        await addProjectMaterial(project.id, res.id)
-        uploadedIds.push(res.id)
-      } catch (error) {
-        toast.error(`上传「${file.name}」失败：${errorMessage(error)}`)
+    try {
+      const { uploaded, failed, skipped } = await uploadCollectedToLibrary(list, errorMessage)
+      const uploadedIds: number[] = []
+      for (const item of uploaded) {
+        try {
+          await addProjectMaterial(project.id, item.id)
+          uploadedIds.push(item.id)
+        } catch (error) {
+          toast.error(`关联「${item.title}」失败：${errorMessage(error)}`)
+        }
       }
+      for (const item of failed.slice(0, 3)) {
+        toast.error(`上传「${item.name}」失败：${item.error}`)
+      }
+      if (failed.length > 3) {
+        toast.warning(`另有 ${failed.length - 3} 个文件上传失败`)
+      }
+      if (truncatedCount > 0) {
+        toast.warning(`单次最多拖入 ${MAX_DROPPED_FILES} 个文件，另有 ${truncatedCount} 个未导入`)
+      } else if (skipped > 0 && uploadedIds.length === 0 && failed.length === 0) {
+        toast.warning('所选文件格式不受支持或为空文件')
+      }
+      if (uploadedIds.length > 0) {
+        await invalidateProjectSources()
+        toast.success(
+          uploadedIds.length === 1 ? '已上传资料并关联到本项目' : `已上传并关联 ${uploadedIds.length} 份资料`,
+        )
+      }
+    } finally {
+      setUploading(false)
     }
-    if (uploadedIds.length > 0) {
-      await invalidateProjectSources()
-      toast.success(
-        uploadedIds.length === 1 ? '已上传资料并关联到本项目' : `已上传并关联 ${uploadedIds.length} 份资料`,
-      )
-    }
-    setUploading(false)
   }
 
   const attachFromLibrary = async (materialId: number) => {
@@ -151,9 +170,9 @@ export function ProjectWorkspace({
     event.preventDefault()
     event.stopPropagation()
     setDraggingFile(false)
-    if (event.dataTransfer.files?.length) {
-      void handleUploadFiles(event.dataTransfer.files)
-    }
+    void extractDroppedFilesWithMeta(event.dataTransfer).then(({ files, truncatedCount }) => {
+      if (files.length > 0) void handleUploadFiles(files, truncatedCount)
+    })
   }
 
   const rows = convs.data ?? []
@@ -275,7 +294,7 @@ export function ProjectWorkspace({
               type="file"
               multiple
               className={s.hiddenInput}
-              accept=".pdf,.md,.markdown,.txt,.docx,.doc,.html,.htm,.csv,.json"
+              accept=".pdf,.md,.markdown,.txt,.docx,.pptx,.epub,.html,.htm,.csv,.json,.png,.jpg,.jpeg,.gif,.webp,.svg"
               onChange={e => {
                 if (e.target.files?.length) void handleUploadFiles(e.target.files)
                 e.target.value = ''

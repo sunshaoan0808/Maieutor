@@ -11,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.models.coach import CoachPreference
 from app.services.coach_policy_engine import SUPPORTED_CHANNELS, default_coach_preferences
 from app.services.coach_time_service import normalize_coach_time_zone, parse_quiet_hour
+from app.utils.dialect import conflict_insert
 from app.utils.utc import to_utc_iso, utc_now_db
 
 SUPPORTED_ORB_STYLES = (
@@ -84,6 +85,10 @@ def coach_preferences_to_dict(row: CoachPreference | None) -> dict[str, Any]:
         "persona_id": row.persona_id or DEFAULT_PERSONA_ID,
         "enabled": bool(row.enabled),
         "proactive_enabled": bool(row.proactive_enabled),
+        "silent_reflection_enabled": bool(row.silent_reflection_enabled),
+        "memory_compaction_mode": row.memory_compaction_mode or "semi_auto",
+        "cross_domain_transfer_enabled": bool(row.cross_domain_transfer_enabled),
+        "last_awakened_at": _utc_iso(row.last_awakened_at),
         "proactivity_level": (row.proactivity_level if row.proactivity_level in {"medium", "active"} else "medium") if row.proactive_enabled else "quiet",
         "ai_judgement_enabled": bool(row.ai_judgement_enabled),
         "sleep_consolidation_enabled": bool(row.sleep_consolidation_enabled),
@@ -109,13 +114,22 @@ def coach_preferences_to_dict(row: CoachPreference | None) -> dict[str, Any]:
     }
 
 
+async def create_missing_preferences(db: AsyncSession, user_id: int, **defaults: Any) -> CoachPreference:
+    # Preferences and insights load concurrently on first login. Only the
+    # winning request may supply defaults; never overwrite a saved choice.
+    await db.execute(conflict_insert(db, CoachPreference).values(
+        user_id=user_id, **defaults,
+    ).on_conflict_do_nothing(index_elements=["user_id"]))
+    return (await db.scalars(select(CoachPreference).where(CoachPreference.user_id == user_id))).one()
+
+
 async def get_or_create_coach_preferences(db: AsyncSession, user_id: int) -> dict[str, Any]:
     result = await db.execute(select(CoachPreference).where(CoachPreference.user_id == user_id))
     row = result.scalar_one_or_none()
     if not row:
         defaults = default_coach_preferences()
-        row = CoachPreference(
-            user_id=user_id,
+        row = await create_missing_preferences(
+            db, user_id,
             enabled=defaults["enabled"],
             proactive_enabled=defaults["proactive_enabled"],
             desktop_notifications_enabled=defaults["desktop_notifications_enabled"],
@@ -128,9 +142,6 @@ async def get_or_create_coach_preferences(db: AsyncSession, user_id: int) -> dic
             allowed_channels=defaults["allowed_channels"],
             disabled_skill_ids=defaults["disabled_skill_ids"],
         )
-        db.add(row)
-        await db.flush()
-        await db.refresh(row)
     return coach_preferences_to_dict(row)
 
 
@@ -159,6 +170,15 @@ async def update_coach_preferences(db: AsyncSession, user_id: int, patch: dict[s
         row.proactive_enabled = bool(patch["proactive_enabled"])
         row.proactivity_level = "medium" if row.proactive_enabled else "quiet"
         row.proactivity_onboarded = True
+    for field in ("silent_reflection_enabled", "cross_domain_transfer_enabled"):
+        if field in patch:
+            if patch[field] is None:
+                raise ValueError(f"{field} must be a boolean")
+            setattr(row, field, bool(patch[field]))
+    if "memory_compaction_mode" in patch:
+        if patch["memory_compaction_mode"] not in {"semi_auto", "manual", "off"}:
+            raise ValueError("Invalid memory compaction mode")
+        row.memory_compaction_mode = patch["memory_compaction_mode"]
     if "sleep_consolidation_enabled" in patch:
         if patch["sleep_consolidation_enabled"] is None:
             raise ValueError("Sleep consolidation must be a boolean")

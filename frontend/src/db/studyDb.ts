@@ -23,8 +23,10 @@ export interface LocalNote extends SyncMeta {
   title: string
   content: string
   note_type: string | null
+  folder_path?: string | null
   material_id: number | null
   chapter_id: number | null
+  source_ref?: string | null   // JSON-encoded object
   tags: string   // JSON-encoded string[]
   links: string  // JSON-encoded NoteLink[]
   created_at: string | null
@@ -38,6 +40,8 @@ export interface LocalGoal extends SyncMeta {
   status: string           // active | completed | paused
   material_id: number | null
   material_title: string | null
+  folder_path?: string | null
+  folder_material_count?: number | null
   created_at: string | null
 }
 
@@ -47,6 +51,7 @@ export interface LocalGoalTask extends SyncMeta {
   parent_task_id: number | null
   chapter_id: number | null
   chapter_title: string | null
+  source_ref?: string | null   // JSON-encoded object
   title: string
   description: string | null
   task_type: string | null
@@ -60,8 +65,17 @@ export interface LocalAnkiCard extends SyncMeta {
   front: string
   back: string
   source: string
+  category?: string | null
   tags: string | null
+  tags_source?: string | null
+  ai_classified_at?: string | null
   note: string | null
+  chapter_id?: number | null
+  concept_id?: number | null
+  source_conversation_id?: number | null
+  evidence_message_ids?: number[]
+  distill_tier?: string | null
+  retracted_at?: string | null
   due_at: string | null
   interval_days: number
   ease_factor: number
@@ -82,6 +96,13 @@ export interface LocalWrongQuestion extends SyncMeta {
   mastery_status: string
   review_count: number
   knowledge_point: string | null
+  error_type?: string | null
+  tags?: string | null
+  tags_source?: string | null
+  ai_classified_at?: string | null
+  source_conversation_id?: number | null
+  evidence_message_ids?: number[]
+  retracted_at?: string | null
   next_review_at: string | null
   last_wrong_at: string | null
   created_at: string | null

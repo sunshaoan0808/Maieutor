@@ -6,6 +6,7 @@ import {
   CalendarClock,
   ChevronDown,
   CircleX,
+  CornerUpLeft,
   Eye,
   Layers,
   MessageSquareText,
@@ -13,6 +14,8 @@ import {
   Plus,
   RotateCcw,
   Search,
+  Sparkles,
+  Tag,
   Trash2,
   X,
 } from 'lucide-react'
@@ -34,19 +37,23 @@ import {
   toast,
 } from '../../ui'
 import {
+  autoTagWrongQuestion,
   beginWrongQuestionReview,
   createWrongQuestion,
   deleteWrongQuestion,
   listWrongQuestions,
+  retractWrongQuestion,
   reviewWrongQuestion,
   updateWrongQuestion,
   type WrongQuestionItem,
 } from '../../services/wrongQuestionApi'
+import { getConversationPath } from '../../services/conversationRoute'
 import { createAnkiCard } from '../../services/ankiApi'
 import { usePageChrome } from '../../app/shell/shellStore'
 import { qk } from '../../app/queryClient'
 import { dueLabel } from '../../lib/dates'
 import { AnswerReveal, RecallGrades, gradeForKey, recallDifficulty, RECALL_GRADES } from '../review/Recall'
+import { honestMetaOf } from '../review/ConceptLineageBar'
 import {
   QUESTION_TYPES,
   SORTS,
@@ -54,6 +61,7 @@ import {
   STATUS_ORDER,
   cardBack,
   countByStatus,
+  ERROR_TYPES,
   excerpt,
   filterItems,
   isDue,
@@ -88,6 +96,7 @@ export function WrongQuestionsPage() {
   const [openId, setOpenId] = useState<number | null>(null)
   const [creating, setCreating] = useState(false)
   const [removing, setRemoving] = useState<WrongQuestionItem | null>(null)
+  const [editingTaxo, setEditingTaxo] = useState<WrongQuestionItem | null>(null)
   const searchRef = useRef<HTMLInputElement | null>(null)
 
   // A search handed over in the URL (e.g. a weak point in the report) fills
@@ -232,7 +241,7 @@ export function WrongQuestionsPage() {
                 <Button variant="primary" icon={<Plus />} onClick={() => setCreating(true)}>
                   记一道错题
                 </Button>
-                <Button variant="ghost" icon={<MessageSquareText />} onClick={() => navigate('/?ask=根据我的资料出 5 道题考考我')}>
+                <Button variant="ghost" icon={<MessageSquareText />} onClick={() => navigate('/coach?ask=根据我的资料出 5 道题考考我')}>
                   让教练出题
                 </Button>
               </>
@@ -266,6 +275,7 @@ export function WrongQuestionsPage() {
               open={openId === it.id}
               onToggle={() => setOpenId(v => (v === it.id ? null : it.id))}
               onUpdated={patchCache}
+              onEditClassification={() => setEditingTaxo(it)}
               onRemove={() => setRemoving(it)}
               onAfterGrade={() => void refresh()}
             />
@@ -288,6 +298,15 @@ export function WrongQuestionsPage() {
           setQuery('')
           setOpenId(created.id)
           await refresh()
+        }}
+      />
+
+      <EditClassificationDialog
+        item={editingTaxo}
+        onOpenChange={v => !v && setEditingTaxo(null)}
+        onSaved={updated => {
+          patchCache(updated)
+          setEditingTaxo(null)
         }}
       />
 
@@ -369,6 +388,7 @@ function WrongItem({
   open,
   onToggle,
   onUpdated,
+  onEditClassification,
   onRemove,
   onAfterGrade,
 }: {
@@ -377,6 +397,7 @@ function WrongItem({
   open: boolean
   onToggle: () => void
   onUpdated: (next: WrongQuestionItem) => void
+  onEditClassification: () => void
   onRemove: () => void
   onAfterGrade: () => void
 }) {
@@ -412,6 +433,55 @@ function WrongItem({
         })
         if (card) toast.success('已做成记忆卡', { actions: [{ label: '去看看', onClick: () => navigate('/anki') }] })
         else toast.error('没能创建记忆卡')
+      },
+    },
+    ...(item.source_conversation_id
+      ? [
+          {
+            key: 'source',
+            label: '溯源原对话',
+            icon: <CornerUpLeft />,
+            onSelect: () => {
+              const firstMsg = item.evidence_message_ids?.[0]
+              navigate(
+                `${getConversationPath(item.source_conversation_id!)}${firstMsg ? `?highlight_msg=${firstMsg}` : ''}`,
+              )
+            },
+          },
+        ]
+      : []),
+    {
+      key: 'edit-taxo',
+      label: '编辑分类与标签',
+      icon: <Tag />,
+      onSelect: onEditClassification,
+    },
+    {
+      key: 'retag-ai',
+      label: 'AI 重新归类',
+      icon: <Sparkles />,
+      onSelect: async () => {
+        const updated = await autoTagWrongQuestion(item.id)
+        if (updated) {
+          onUpdated(updated)
+          toast.success('已重新完成 AI 知识点与错因归类')
+        } else {
+          toast.error('AI 归类失败，请稍后重试')
+        }
+      },
+    },
+    {
+      key: 'retract',
+      label: '标为误判并移出',
+      icon: <X />,
+      onSelect: async () => {
+        try {
+          await retractWrongQuestion(item.id, '错题本手动标为误判')
+          toast.success('已标记为误判并移出错题队列，后续不再重复沉淀')
+          onAfterGrade()
+        } catch {
+          toast.error('移出失败，请稍后重试')
+        }
       },
     },
     { key: 'sep', type: 'separator' as const },
@@ -512,7 +582,11 @@ function Practice({
     setSaving(true)
     let recorded = false
     try {
-      const next = await reviewWrongQuestion(item.id, quality, recallDifficulty(quality))
+      const next = await reviewWrongQuestion(item.id, quality, recallDifficulty(quality), {
+        user_answer: attempt,
+        used_hint: false,
+        answer_revealed_before_attempt: revealed && !attempt.trim(),
+      })
       if (!next) throw new Error('复习记录没有保存成功')
       if (!mounted.current) return
       recorded = true
@@ -602,7 +676,7 @@ function Practice({
                 {gradeInfo?.label ?? '已记录'}
               </span>
               <p className={s.gradedText}>
-                已记录。现在是<strong>{STATUS_META[statusOf(graded.next)].label}</strong>
+                <strong>{honestMetaOf(graded.next.honest_status).label}</strong>
                 {nextDue ? `，下次复习：${nextDue.text}` : ''}。
               </p>
               <span className={s.spacer} />
@@ -769,6 +843,85 @@ function CreateDialog({
         </Field>
         <Field label="知识点" htmlFor="wq-kp" optional hint="填了之后会关联到掌握度里的同名概念。">
           <Input id="wq-kp" value={kp} placeholder="例如：费曼复盘" onChange={e => setKp(e.target.value)} />
+        </Field>
+      </div>
+    </Dialog>
+  )
+}
+
+function EditClassificationDialog({
+  item,
+  onOpenChange,
+  onSaved,
+}: {
+  item: WrongQuestionItem | null
+  onOpenChange: (open: boolean) => void
+  onSaved: (next: WrongQuestionItem) => void
+}) {
+  const [kp, setKp] = useState('')
+  const [errorType, setErrorType] = useState('')
+  const [tags, setTags] = useState('')
+  const [busy, setBusy] = useState(false)
+
+  useEffect(() => {
+    if (!item) return
+    setKp(item.knowledge_point ?? '')
+    setErrorType(item.error_type ?? '')
+    setTags(item.tags ?? '')
+  }, [item])
+
+  const submit = async () => {
+    if (!item || busy) return
+    setBusy(true)
+    try {
+      const updated = await updateWrongQuestion(item.id, {
+        knowledge_point: kp.trim(),
+        error_type: errorType.trim(),
+        tags: tags.trim(),
+      })
+      if (!updated) throw new Error('保存分类失败')
+      toast.success('分类已更新并锁定为手动设置')
+      onSaved(updated)
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : '保存失败')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <Dialog
+      open={Boolean(item)}
+      onOpenChange={onOpenChange}
+      title="编辑错题分类与标签"
+      description="手动修改后会锁定当前分类，后台 AI 不会覆盖你的设置。"
+      width={32}
+      footer={
+        <>
+          <Button variant="ghost" onClick={() => onOpenChange(false)}>
+            取消
+          </Button>
+          <Button variant="primary" loading={busy} onClick={() => void submit()}>
+            保存分类
+          </Button>
+        </>
+      }
+    >
+      <div className={s.form}>
+        <Field label="核心知识点" htmlFor="edit-wq-kp" optional>
+          <Input id="edit-wq-kp" value={kp} placeholder="例如：KV Cache 复用" onChange={e => setKp(e.target.value)} />
+        </Field>
+        <Field label="错因类型" htmlFor="edit-wq-err" optional>
+          <Select
+            id="edit-wq-err"
+            ariaLabel="错因类型"
+            value={errorType}
+            onValueChange={setErrorType}
+            options={[{ value: '', label: '未指定' }, ...ERROR_TYPES.map(t => ({ value: t, label: t }))]}
+          />
+        </Field>
+        <Field label="标签" htmlFor="edit-wq-tags" optional hint="多个标签用逗号分隔">
+          <Input id="edit-wq-tags" value={tags} placeholder="例如：上下文工程,前缀缓存" onChange={e => setTags(e.target.value)} />
         </Field>
       </div>
     </Dialog>

@@ -120,7 +120,7 @@ async def knowledge_learning_path(
     except KnowledgePathUnavailable as exc:
         raise HTTPException(
             status_code=503,
-            detail="Knowledge Path 需要已就绪的 Neo4j 图后端；当前高级路径能力不可用",
+            detail="知识路径查询当前不可用，请稍后重试",
         ) from exc
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=redact_sensitive_text(exc)) from exc
@@ -135,6 +135,7 @@ async def associate_knowledge(
     _require_association_v2()
     if (body.source_type is None) != (body.source_id is None):
         raise HTTPException(status_code=400, detail="source_type 与 source_id 必须同时提供")
+    semantic_reranker = None
     try:
         semantic_reranker = await create_association_reranker(
             db=db,
@@ -151,6 +152,10 @@ async def associate_knowledge(
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=redact_sensitive_text(exc)) from exc
+    finally:
+        from app.ai.base import close_provider_safely
+
+        await close_provider_safely(getattr(semantic_reranker, "provider", None))
 
 
 @router.get("/materials/{material_id}/extraction")

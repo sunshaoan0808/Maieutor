@@ -35,7 +35,9 @@ def _revision(path: Path) -> set[str]:
 
 def _schema_diffs(path: Path) -> list:
     def include(_obj, name, type_, _reflected, _compare_to):
-        return not (type_ == "table" and name == "mnemox_lightweight_migrations")
+        return database.schema_object_applies_to_dialect(_obj, "sqlite") and not (
+            type_ == "table" and name == "mnemox_lightweight_migrations"
+        )
 
     engine = create_engine(f"sqlite:///{path.as_posix()}")
     try:
@@ -76,6 +78,17 @@ def test_fresh_sqlite_is_built_by_alembic_without_drift(tmp_path: Path):
 
     assert _revision(path) == {_head()}
     assert _schema_diffs(path) == []
+
+
+def test_sqlite_comparison_still_detects_missing_ordinary_indexes(tmp_path: Path):
+    path = tmp_path / "missing-index.db"
+    _init_db_against(path)
+    with sqlite3.connect(path) as connection:
+        connection.execute("DROP INDEX ix_retrieval_projection_chunks_user_source")
+    diffs = _schema_diffs(path)
+    assert len(diffs) == 1
+    assert diffs[0][0] == "add_index"
+    assert diffs[0][1].name == "ix_retrieval_projection_chunks_user_source"
 
 
 def test_owner_fk_repair_preserves_rows_and_enforces_delete_actions(tmp_path: Path):

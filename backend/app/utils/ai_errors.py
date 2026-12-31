@@ -6,6 +6,7 @@ from socket import gaierror
 from typing import Any
 
 import httpx
+from sqlalchemy.exc import SQLAlchemyError
 
 from app.utils.error_safety import normalize_error_code
 
@@ -45,6 +46,31 @@ class AIFailure:
             "code": self.code, "action": self.action, "retryable": self.retryable,
             "upstream_status": self.upstream_status, "upstream_code": self.upstream_code,
         }
+
+
+class DigestFormatError(Exception):
+    """Raised when a model returns malformed or unusable structured digest output."""
+
+    def __init__(self, message: str = "digest output format invalid", *, truncated: bool = False):
+        super().__init__(message)
+        self.truncated = truncated
+
+
+class DigestTaskTransientError(Exception):
+    """Raised when a long digest call fails while a short diagnostic probe succeeds."""
+
+    def __init__(
+        self,
+        message: str = "digest task failed on healthy model",
+        *,
+        upstream_status: int | None = None,
+        upstream_code: str | None = None,
+        truncated: bool = False,
+    ):
+        super().__init__(message)
+        self.upstream_status = upstream_status
+        self.upstream_code = upstream_code
+        self.truncated = truncated
 
 
 def _provider_fields(exc: Exception) -> tuple[int | None, set[str], str | None, str]:
@@ -97,6 +123,32 @@ def _provider_fields(exc: Exception) -> tuple[int | None, set[str], str | None, 
 
 
 def _classify(exc: Exception) -> AIFailure:
+    if isinstance(exc, SQLAlchemyError):
+        return AIFailure(
+            "internal_storage_error",
+            "保存结果时发生内部数据错误，与 AI 供应商连接无关。",
+            "无需更换模型或 API Key，请查看服务端日志后重试。",
+            retryable=False,
+            configuration=False,
+        )
+    if isinstance(exc, DigestFormatError):
+        return AIFailure(
+            "digest_output_invalid",
+            "模型本次生成的摘要格式不完整，系统将自动重试。",
+            "请等待系统自动重试。若多次失败，可在 AI 设置中切换更稳定的模型。",
+            retryable=True,
+            configuration=False,
+        )
+    if isinstance(exc, DigestTaskTransientError):
+        return AIFailure(
+            "digest_task_failed",
+            "模型连接正常，但本次长对话摘要生成失败，系统将自动重试。",
+            "请等待系统自动重试。若多次失败，可在 AI 设置中切换更稳定的模型。",
+            retryable=True,
+            configuration=False,
+            upstream_status=exc.upstream_status,
+            upstream_code=exc.upstream_code,
+        )
     status, codes, upstream, lower = _provider_fields(exc)
 
     def failure(code, message, action=_SETTINGS, *, retryable=False, configuration=False):
@@ -123,10 +175,24 @@ def _classify(exc: Exception) -> AIFailure:
                        "请在 AI 设置中更新 API Key，并测试当前连接。", configuration=True)
     if codes & _MODEL or status == 404 or any(marker in lower for marker in (
         "model_not_found", "model not found", "model does not exist",
+        "model_not_available", "model_not_supported", "model not available",
+        "model not supported", "model is not supported", "unsupported model",
+        "model is not available", "model is unavailable", "model is disabled",
+        "model is deprecated", "model has been deprecated",
+        "no available channel for model", "无可用渠道",
         "is not found for api version", "请先在 ai 设置中选择模型",
     )):
         return failure("model_not_found", "模型不存在或当前账号不能使用。请检查模型名称。",
                        "请在 AI 设置中重新选择供应商当前可用的模型。", configuration=True)
+    if any(marker in lower for marker in (
+        "没有返回回复内容", "模型没有返回内容", "返回空响应",
+    )):
+        return failure(
+            "empty_response",
+            "模型没有返回回复内容，当前可能不可用。",
+            "请等待系统自动重试，或在 AI 设置中选择其他可用模型并测试连接。",
+            retryable=True,
+        )
     if codes & _FORBIDDEN or status == 403:
         return failure("provider_forbidden", "AI 供应商拒绝了当前账号的请求。",
                        "请检查 API Key 的权限、模型访问权限和供应商的账号限制。", configuration=True)

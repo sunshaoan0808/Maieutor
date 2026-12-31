@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
-import { useNavigate, useSearchParams } from 'react-router-dom'
+import { taskSourceRef, taskSourceText } from './taskSourceLink'
+import { Link, useNavigate, useSearchParams } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   BookOpen,
@@ -9,6 +10,7 @@ import {
   CheckCheck,
   ChevronDown,
   CircleCheck,
+  ClipboardCheck,
   CloudOff,
   Flag,
   ListTree,
@@ -42,6 +44,7 @@ import { usePageChrome } from '../../app/shell/shellStore'
 import { qk } from '../../app/queryClient'
 import { GoalDialog, PlanDialog, TaskDialog } from './GoalDialogs'
 import { EvalDialog } from '../learning/EvalDialog'
+import { isPilotGateError } from '../learning/taskEvaluation'
 import { PlanProposalSheet } from '../learning/PlanProposalSheet'
 import {
   buildTaskTree,
@@ -162,7 +165,12 @@ export function GoalsPage() {
         })
       }
     } catch (error) {
-      toast.error(getApiErrorMessage(error, '更新任务失败'))
+      if (isPilotGateError(error)) {
+        setEvalTask(t)
+        toast.info('先完成试点验收，80 分以上才记为完成')
+      } else {
+        toast.error(getApiErrorMessage(error, '更新任务失败'))
+      }
     } finally {
       setBusy(t, false)
     }
@@ -233,20 +241,23 @@ export function GoalsPage() {
   }
 
   const loading = allGoals.length === 0 && sync.status === 'syncing'
+  const trulyEmpty = !loading && allGoals.length === 0
 
   return (
-    <div className={s.page}>
-      <GoalRail
-        goals={goals}
-        total={allGoals.length}
-        filter={filter}
-        onFilter={setFilter}
-        selected={selected}
-        onSelect={select}
-        tasksByGoal={tasksByGoal}
-        loading={loading}
-        onCreate={() => setGoalDialog({ goal: null })}
-      />
+    <div className={s.page} data-empty={trulyEmpty || undefined}>
+      {!trulyEmpty && (
+        <GoalRail
+          goals={goals}
+          total={allGoals.length}
+          filter={filter}
+          onFilter={setFilter}
+          selected={selected}
+          onSelect={select}
+          tasksByGoal={tasksByGoal}
+          loading={loading}
+          onCreate={() => setGoalDialog({ goal: null })}
+        />
+      )}
 
       {!selected ? (
         <div className={s.blank}>
@@ -260,11 +271,11 @@ export function GoalsPage() {
             }
             actions={
               <>
-                <Button variant="primary" icon={<Plus />} onClick={() => setGoalDialog({ goal: null })}>
+                <Button variant={trulyEmpty ? 'hero' : 'primary'} icon={<Plus />} onClick={() => setGoalDialog({ goal: null })}>
                   新建目标
                 </Button>
                 {allGoals.length === 0 && (
-                  <Button variant="ghost" icon={<MessageSquareText />} onClick={() => navigate('/?ask=帮我把一个学习目标拆成里程碑和每周任务')}>
+                  <Button variant="editorial" icon={<MessageSquareText />} onClick={() => navigate('/coach?ask=帮我把一个学习目标拆成里程碑和每周任务')}>
                     让教练帮我拆解
                   </Button>
                 )}
@@ -296,6 +307,7 @@ export function GoalsPage() {
           onStartTask={t => void setStatus(t, 'in_progress')}
           onStartSession={t => void startSession(t)}
           onEndSession={t => void endSession(t)}
+          onViewEvaluation={t => setEvalTask(t)}
           onPlan={() => setPlanOpen(true)}
           onNextWeek={() => void nextWeek()}
         />
@@ -567,6 +579,7 @@ interface DocHandlers {
   onStartTask: (t: OfflineGoalTaskItem) => void
   onStartSession: (t: OfflineGoalTaskItem) => void
   onEndSession: (t: OfflineGoalTaskItem) => void
+  onViewEvaluation: (t: OfflineGoalTaskItem) => void
   onPlan: () => void
   onNextWeek: () => void
 }
@@ -793,7 +806,7 @@ function GoalDocument({
 
 type RowProps = Pick<
   DocHandlers,
-  'onAddTask' | 'onEditTask' | 'onDeleteTask' | 'onToggleDone' | 'onStartTask' | 'onStartSession' | 'onEndSession'
+  'onAddTask' | 'onEditTask' | 'onDeleteTask' | 'onToggleDone' | 'onStartTask' | 'onStartSession' | 'onEndSession' | 'onViewEvaluation'
 > & {
   sessionByTask: Map<number, StudySessionItem>
   busyTask: Record<string, boolean>
@@ -908,6 +921,8 @@ function TaskItem({ node, sessionByTask, busyTask, ...h }: RowProps & { node: Ta
   const navigate = useNavigate()
 
   const menu: MenuEntry[] = [
+    ...(done && t._serverId != null && !isMilestone ? [{ key: 'review', label: '查看评估记录', icon: <ClipboardCheck />,
+      onSelect: () => h.onViewEvaluation(t) } as MenuEntry] : []),
     ...(t._serverId && !isMilestone ? [{ key: 'exercise', label: '练习与复测', icon: <BookOpen />,
       onSelect: () => navigate('/practice/' + t._serverId) } as MenuEntry] : []),
     ...(!done && t.status !== 'in_progress' ? [{ key: 'start', label: '标记为进行中', icon: <Play />, onSelect: () => h.onStartTask(t) } as MenuEntry] : []),
@@ -939,6 +954,15 @@ function TaskItem({ node, sessionByTask, busyTask, ...h }: RowProps & { node: Ta
             {due && <span data-tone={due.tone}>{due.text}</span>}
             {t.status === 'in_progress' && !session && <span data-tone="today">进行中</span>}
             {t.chapter_title && <span className={s.chapter}>{t.chapter_title}</span>}
+            {(() => {
+              const source = taskSourceRef(t)
+              if (!source) return null
+              return (
+                <Link className={s.taskSourceLink} to={source.to} title={taskSourceText(t)}>
+                  {taskSourceText(t)} ↗
+                </Link>
+              )
+            })()}
             {t._syncStatus !== 'synced' && (
               <span className={s.unsynced}>
                 <CloudOff aria-hidden />

@@ -3,8 +3,19 @@ from __future__ import annotations
 
 import pytest
 
+from app.i18n import t
 from app.i18n.coach_copy import localize_coach_draft, localize_coach_result
 from app.services.coach_skills.base import CoachSkillResult
+
+
+def test_chat_receipts_localize_system_labels_but_keep_note_titles_verbatim():
+    title = "递归 {id}"
+    for locale, label, receipt in [
+        ("zh-CN", "正在准备题卡…", "已保存笔记 #31：递归 {id}"),
+        ("en-US", "Preparing your quiz card…", "Saved note #31: 递归 {id}"),
+    ]:
+        assert t("正在准备{label}…", locale, label=t("题卡", locale)) == label
+        assert t("已保存笔记 #{id}：{title}", locale, id=31, title=title) == receipt
 
 
 @pytest.mark.parametrize("skill_id,original_body,route,expected", [

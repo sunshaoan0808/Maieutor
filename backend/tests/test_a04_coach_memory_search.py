@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app.database import Base
 from app.main import app
+from app.models.chapter_quiz import ChapterQuizAttempt
 from app.models.memory import MemoryDeclaration, UserMemory
 from app.models.material import Material, Chapter
 from app.models.question import Question, WrongQuestion
@@ -117,3 +118,71 @@ class CoachMemorySearchTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(by_key["current"]["unconfirmed"])
         self.assertTrue(by_key["candidate"]["unconfirmed"])
         self.assertEqual(by_key["candidate"]["status"], "staged")
+
+    async def test_challenge_wrong_question_exposes_options_and_selected_answer(self):
+        async with self.sessions() as db:
+            material = Material(user_id=1, title="SMT", content="")
+            db.add(material)
+            await db.flush()
+            chapter = Chapter(material_id=material.id, title="再流焊", order_index=1)
+            db.add(chapter)
+            await db.flush()
+            question = Question(
+                user_id=1, chapter_id=chapter.id,
+                content="将再流焊炉温设置的操作步骤按正确顺序排列。",
+                explanation="先固定测温点并调整炉子，待温度稳定后再随板测温。",
+            )
+            db.add(question)
+            await db.flush()
+            wrong = WrongQuestion(
+                user_id=1, question_id=question.id, knowledge_point="第3章 核心工艺",
+                mastery_status="not_mastered",
+            )
+            db.add(wrong)
+            await db.flush()
+            items = [
+                "调整炉内温度和带速，进行第一次调整",
+                "等候一定时间，使炉内温度稳定",
+                "分析获得的温度曲线",
+                "将热电偶测头焊接或胶粘到测试板或实际的板上，并注意测点位置",
+                "将测试板与测温仪放到传送带上进行温度测试",
+            ]
+            db.add(ChapterQuizAttempt(
+                user_id=1, chapter_id=chapter.id, attempt_id="att-detail-1",
+                status="completed",
+                questions_json=[{
+                    "index": 2, "type": "ordering",
+                    "prompt": question.content,
+                    "payload": {"items": items},
+                    "correct_order": [3, 0, 1, 4, 2],
+                    "reference_answer": " → ".join(items[i] for i in [3, 0, 1, 4, 2]),
+                    "explanation": "炉温设置遵循设定—测温—调整的循环。",
+                }],
+                answers_json={"2": {
+                    "index": 2, "score": 0, "correct": False, "attempts": 2,
+                    "completed": True, "confidence": "certain",
+                    "user_answer": "不会", "final_answer": "__unknown__",
+                    "first_answer": "[0,1,3,4,2]", "wrong_question_id": wrong.id,
+                    "self_reported_unknown": True,
+                }},
+                wrong_question_ids_json={"2": wrong.id},
+            ))
+            await db.commit()
+            wrong_id = wrong.id
+        result = await self.tool(
+            "search_wrong_questions", query="炉温 再流焊 预热 设置 步骤", limit=5
+        )
+        row = next(r for r in result["results"] if r["id"] == wrong_id)
+        self.assertEqual(row["question_type"], "ordering")
+        self.assertEqual(row["items"], items)
+        self.assertEqual(row["correct_order"], [3, 0, 1, 4, 2])
+        self.assertEqual(row["first_answer"], "[0,1,3,4,2]")
+        self.assertEqual(
+            row["first_answer_text"],
+            " → ".join(items[i] for i in [0, 1, 3, 4, 2]),
+        )
+        self.assertEqual(row["user_answer"], "不会")
+        self.assertEqual(
+            row["reference_answer"], " → ".join(items[i] for i in [3, 0, 1, 4, 2])
+        )
+        self.assertEqual(row["source_attempt_id"], "att-detail-1")

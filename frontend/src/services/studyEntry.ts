@@ -17,6 +17,10 @@ export function studyTaskRoute(task: StudyTaskLink): string {
     return task.goal_id ? `/goals?goal=${task.goal_id}` : '/goals'
   }
   if (task.task_type === 'review') return '/review'
+  // 章节任务统一进课时页：精读器只负责读原文，不再承担第二套「完成本课」流程。
+  if (task.chapter_id && task.goal_id) {
+    return `/lesson/${task.goal_id}/${task.chapter_id}`
+  }
   if (task.chapter_id && task.material_id) {
     return `/materials?id=${task.material_id}&chapter=${task.chapter_id}&task=${task.id}`
   }

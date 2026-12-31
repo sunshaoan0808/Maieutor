@@ -7,7 +7,13 @@ from app.models.memory import MemoryDeclaration, UserMemory
 from app.services.context_policy import ContextRequest, query_terms, relevance
 from app.utils.utc import to_db_utc, to_utc_iso
 
-_INTERNAL_KEYS = ("agent_core_profile", "agent_learning_profile", "agent_memory_learning_checkpoint", "demo_mnemox_seeded")
+_INTERNAL_KEYS = (
+    "agent_core_profile",
+    "agent_learning_profile",
+    "agent_memory_learning_checkpoint",
+    "agent_learner_dna",
+    "demo_mnemox_seeded",
+)
 
 
 def eligible_memory_statement(user_id, request, *, candidate=False):

@@ -7,7 +7,7 @@
   border: 1px solid var(--mx-hairline);
   border-radius: var(--mx-r-lg);
   background: var(--mx-surface);
-  box-shadow: inset 0 1px 0 var(--mx-sheen), var(--mx-shadow-xs);
+  box-shadow: inset 0 1px 0 var(--mx-bezel-top), var(--mx-shadow-sm);
 }
 
 .toolbar {
@@ -52,6 +52,7 @@
   border: 1px solid var(--mx-hairline);
   border-radius: var(--mx-r-sm);
   background: var(--mx-surface);
+  box-shadow: inset 0 1px 0 var(--mx-bezel-top);
   padding: 0.34rem 0.6rem;
   color: var(--mx-text-2);
   cursor: pointer;
@@ -62,15 +63,25 @@
   gap: 0.3rem;
   font-size: var(--mx-type-caption);
   font-weight: 550;
-  transition: background var(--mx-t-fast) var(--mx-ease),
+  transition:
+    background var(--mx-t-fast) var(--mx-ease),
     border-color var(--mx-t-fast) var(--mx-ease),
-    color var(--mx-t-fast) var(--mx-ease);
+    color var(--mx-t-fast) var(--mx-ease),
+    box-shadow var(--mx-t-fast) var(--mx-ease),
+    transform var(--mx-t-spring-snap) var(--mx-spring-snap);
 }
 
 .controls button:hover:not(:disabled) {
   background: var(--mx-hover);
   border-color: var(--mx-border-strong);
   color: var(--mx-text);
+  box-shadow: inset 0 1px 0 var(--mx-bezel-top), var(--mx-shadow-xs);
+}
+
+.controls button:active:not(:disabled) {
+  background: var(--mx-press);
+  transform: scale(var(--mx-press-scale));
+  transition-duration: var(--mx-t-instant);
 }
 
 .controls button:disabled {
@@ -126,14 +137,26 @@
   border: 1px solid var(--mx-hairline);
   border-radius: var(--mx-r-sm);
   background: var(--mx-surface);
+  box-shadow: inset 0 1px 0 var(--mx-bezel-top);
   color: var(--mx-text-2);
   cursor: pointer;
-  transition: background var(--mx-t-fast) var(--mx-ease), color var(--mx-t-fast) var(--mx-ease);
+  transition:
+    background var(--mx-t-fast) var(--mx-ease),
+    border-color var(--mx-t-fast) var(--mx-ease),
+    color var(--mx-t-fast) var(--mx-ease),
+    transform var(--mx-t-spring-snap) var(--mx-spring-snap);
 }
 
 .locateIconBtn:hover {
   background: var(--mx-hover);
+  border-color: var(--mx-border-strong);
   color: var(--mx-text);
+}
+
+.locateIconBtn:active:not(:disabled) {
+  background: var(--mx-press);
+  transform: scale(var(--mx-press-scale-sm));
+  transition-duration: var(--mx-t-instant);
 }
 
 .locateIconBtn:focus-visible {
@@ -234,11 +257,14 @@
 }
 
 .journeyFill {
+  position: relative;
   display: block;
   height: 100%;
+  overflow: hidden;
   border-radius: inherit;
   background: linear-gradient(90deg, var(--mx-m4), var(--mx-m5));
-  transition: width 500ms var(--mx-ease-expo);
+  box-shadow: inset 0 1px 0 color-mix(in srgb, var(--mx-sheen) 45%, transparent);
+  transition: width 640ms var(--mx-ease-expo);
 }
 
 .journeyDots {
@@ -256,11 +282,19 @@
   border-radius: 50%;
   background: var(--mx-border-strong);
   cursor: pointer;
-  transition: transform var(--mx-t-fast) var(--mx-ease), box-shadow var(--mx-t-fast) var(--mx-ease);
+  transition:
+    transform var(--mx-t-spring-snap) var(--mx-spring-snap),
+    box-shadow var(--mx-t-fast) var(--mx-ease);
 }
 
 .minimapDot:hover {
-  transform: scale(1.35);
+  transform: scale(1.38);
+  box-shadow: 0 0 0 3px var(--mx-hover);
+}
+
+.minimapDot:active {
+  transform: scale(var(--mx-press-scale-sm));
+  transition-duration: var(--mx-t-instant);
 }
 
 .minimapDot[data-status='mastered'] {
@@ -278,6 +312,8 @@
 
 .minimapDot[data-current='true'] {
   background: var(--mx-live);
+  box-shadow: 0 0 0 3px var(--mx-live-soft);
+  animation: dotBeacon 2.2s var(--mx-ease-in-out) infinite;
 }
 
 .minimapDot[data-selected='true'] {
@@ -310,16 +346,29 @@
   border: 1px solid var(--mx-hairline);
   border-radius: var(--mx-r-full);
   background: var(--mx-surface);
+  box-shadow: inset 0 1px 0 var(--mx-bezel-top);
   color: var(--mx-text-2);
   font: inherit;
   font-size: var(--mx-type-xs);
   cursor: pointer;
-  transition: border-color var(--mx-t-fast) var(--mx-ease), background var(--mx-t-fast) var(--mx-ease), color var(--mx-t-fast) var(--mx-ease);
+  transition:
+    border-color var(--mx-t-fast) var(--mx-ease),
+    background var(--mx-t-fast) var(--mx-ease),
+    color var(--mx-t-fast) var(--mx-ease),
+    box-shadow var(--mx-t-fast) var(--mx-ease),
+    transform var(--mx-t-spring-snap) var(--mx-spring-snap);
 }
 
 .stageJumpPill:hover {
   border-color: var(--mx-border-strong);
   color: var(--mx-text);
+  box-shadow: inset 0 1px 0 var(--mx-bezel-top), var(--mx-shadow-xs);
+  transform: translateY(-0.5px);
+}
+
+.stageJumpPill:active {
+  transform: scale(var(--mx-press-scale));
+  transition-duration: var(--mx-t-instant);
 }
 
 .stageJumpPill[data-active='true'] {
@@ -548,11 +597,13 @@
 }
 
 .stageMiniFill {
+  position: relative;
   display: block;
   height: 100%;
+  overflow: hidden;
   border-radius: inherit;
   background: var(--mx-m4);
-  transition: width 400ms var(--mx-ease-expo);
+  transition: width 560ms var(--mx-ease-expo);
 }
 
 .stageMiniFill[data-territory='active'] {
@@ -633,7 +684,7 @@
   }
 }
 
-/* Fixed-size crisp waypoint card */
+/* Fixed-size crisp waypoint card (Tier 0 solid paper — zero backdrop-filter per node) */
 .node {
   position: absolute;
   z-index: 3;
@@ -647,14 +698,15 @@
   padding: 10px 14px 10px 10px;
   border: 1px solid var(--mx-border);
   border-radius: var(--mx-r-lg);
-  background: var(--mx-glass-strong);
+  background: var(--mx-raised);
   color: var(--mx-text);
   cursor: pointer;
-  box-shadow: var(--mx-shadow-xs);
-  transition: transform var(--mx-t-fast) var(--mx-ease),
+  box-shadow: inset 0 1px 0 var(--mx-bezel-top), var(--mx-shadow-xs);
+  transition:
+    transform var(--mx-t-spring-snap) var(--mx-spring-snap),
     border-color var(--mx-t-fast) var(--mx-ease),
-    box-shadow var(--mx-t-fast) var(--mx-ease),
-    background var(--mx-t-fast) var(--mx-ease),
+    box-shadow var(--mx-t-base) var(--mx-ease),
+    background-color var(--mx-t-fast) var(--mx-ease),
     opacity var(--mx-t-base) var(--mx-ease);
 }
 
@@ -663,11 +715,22 @@
 }
 
 .node:hover {
+  z-index: 5;
   transform: translateX(-50%) translateY(-2px);
   border-color: var(--mx-border-strong);
   background: var(--mx-raised);
-  box-shadow: var(--mx-shadow-sm);
+  box-shadow: inset 0 1px 0 var(--mx-bezel-top), var(--mx-shadow-card-hover);
   opacity: 1;
+}
+
+.node:active {
+  transform: translateX(-50%) translateY(0.5px) scale(var(--mx-press-scale-paper));
+  transition-duration: var(--mx-t-press);
+  transition-timing-function: var(--mx-ease-press);
+}
+
+.node:hover .orb {
+  transform: scale(1.06);
 }
 
 .node:focus-visible {
@@ -675,18 +738,7 @@
   outline-offset: 3px;
 }
 
-.node[data-selected] {
-  border-color: var(--mx-ink);
-  background: var(--mx-raised);
-  box-shadow: 0 0 0 3px var(--mx-ink-soft), var(--mx-shadow-sm);
-  opacity: 1;
-}
-
-.node[data-current]:not([data-selected]) {
-  border-color: color-mix(in srgb, var(--mx-live) 65%, var(--mx-border));
-  box-shadow: 0 0 0 3px var(--mx-live-soft), var(--mx-shadow-sm);
-}
-
+/* Status fills sit beneath system focus and user selection (highest cascade priority). */
 .node[data-status='mastered'] {
   background: color-mix(in srgb, var(--mx-m1) 52%, var(--mx-surface));
   border-color: color-mix(in srgb, var(--mx-m4) 55%, var(--mx-border));
@@ -699,6 +751,20 @@
 .node[data-due] {
   border-style: dashed;
   border-color: var(--mx-warning);
+}
+
+.node[data-current]:not([data-selected]) {
+  border-color: color-mix(in srgb, var(--mx-live) 65%, var(--mx-border));
+  box-shadow: inset 0 1px 0 var(--mx-bezel-top), 0 0 0 3px var(--mx-live-soft), var(--mx-shadow-sm);
+}
+
+.node[data-selected] {
+  z-index: 4;
+  border-style: solid;
+  border-color: var(--mx-ink);
+  background: var(--mx-raised);
+  box-shadow: inset 0 1px 0 var(--mx-bezel-top), 0 0 0 3px var(--mx-ink-soft), var(--mx-shadow-sm);
+  opacity: 1;
 }
 
 .starBadge {
@@ -751,6 +817,21 @@
   stroke-linecap: round;
 }
 
+.dimArcProven[data-fresh-proven='true'] {
+  stroke-dasharray: 1;
+  stroke-dashoffset: 1;
+  animation: dimArcDraw 520ms var(--mx-ease-apple) forwards;
+}
+
+@keyframes dimArcDraw {
+  from {
+    stroke-dashoffset: 1;
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+
 .dimArcEmpty {
   fill: none;
   stroke: var(--mx-border);
@@ -770,6 +851,7 @@
   background: var(--mx-sunken);
   color: var(--mx-text-3);
   border: 1px solid var(--mx-hairline);
+  transition: transform var(--mx-t-spring-snap) var(--mx-spring-snap);
 }
 
 .node[data-status='learning'] .orb {
@@ -1021,6 +1103,16 @@
   }
 }
 
+@keyframes dotBeacon {
+  0%,
+  100% {
+    box-shadow: 0 0 0 2px var(--mx-live-soft);
+  }
+  50% {
+    box-shadow: 0 0 0 5px color-mix(in srgb, var(--mx-live) 22%, transparent);
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .viewport {
     scroll-behavior: auto;
@@ -1031,16 +1123,33 @@
   .prerequisite,
   .minimapDot,
   .journeyFill,
-  .stageMiniFill {
+  .stageMiniFill,
+  .controls button,
+  .locateIconBtn,
+  .stageJumpPill {
     transition: none;
   }
   .beaconPulse,
+  .dimArcProven[data-fresh-proven='true'],
+  .minimapDot[data-current='true'],
   .sequence[data-trail='active'],
   .prerequisite[data-highlighted] {
     animation: none;
   }
+  .dimArcProven[data-fresh-proven='true'] {
+    stroke-dashoffset: 0;
+  }
   .node:hover,
-  .minimapDot:hover {
+  .node:active {
     transform: translateX(-50%);
+  }
+  .minimapDot:hover,
+  .minimapDot:active,
+  .node:hover .orb,
+  .controls button:active:not(:disabled),
+  .locateIconBtn:active:not(:disabled),
+  .stageJumpPill:hover,
+  .stageJumpPill:active {
+    transform: none;
   }
 }

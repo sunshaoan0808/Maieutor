@@ -1,5 +1,6 @@
 """Phase 1: one read-only decision, lifecycle stop loss and tenant boundaries."""
 import json
+from uuid import uuid4
 from datetime import timedelta
 
 import pytest
@@ -10,6 +11,9 @@ from test_learning_handoffs import CARD
 from test_proactive_coach_v2 import policy
 
 from app.models.coach import CoachNudge
+from app.models.chat import ChatConversation, ChatMessage
+from app.models.anki import AnkiCard
+from app.models.material import Chapter, ChapterLearningState, Material
 from app.models.concept import Concept, ConceptEdge
 from app.models.goal import Goal, Task
 from app.models.learning_event import LearningEvent
@@ -20,14 +24,266 @@ from app.models.session import StudySession
 from app.schemas.learning_handoff import HandoffSave
 from app.services.learning_focus_service import resolve_learning_focus, LearningScopeNotFound
 from app.services.learning_handoff_service import save_handoff
+from app.services.handoff_refinement import apply_chat_instruction, prepare_handoff
 from app.services.learning_session_context import build_learning_session_context
 from app.services.mcp_today_brief_service import get_today_brief, MAX_CARD_CHARS
+from app.services.today_primary_action_service import resolve_today_primary_action
 from app.services.coach_proactive_judgement import additional_rule_candidates
 from app.services.coach_proactivity_service import proactive_policy_context
 from app.services.outcome_service import retest_readiness
+from app.services.rolling_study_service import rolling_study_brief
 from app.utils.utc import utc_now_db
 
 pytestmark = pytest.mark.asyncio
+
+
+async def test_empty_goal_never_borrows_another_goals_due_items_or_opening(site, bank):
+    """C01: an empty material scope and an unrestricted account are different."""
+    now = utc_now_db()
+    async with site.sessions.begin() as db:
+        folder = Goal(user_id=1, title="French", folder_path="French")
+        empty = Goal(user_id=1, title="No materials")
+        db.add_all([folder, empty, Material(user_id=2, title="French/Book")])
+        card = AnkiCard(user_id=1, chapter_id=bank.chapter_id, front="Python only", back="B",
+                        due_at=now - timedelta(hours=1))
+        db.add_all([card, ReviewSchedule(user_id=1, item_type="chapter", item_id=bank.chapter_id,
+                                         scheduled_date=now),
+                    OutputEvaluation(user_id=1, task_id=bank.task_id, score=20, passed=False,
+                                     gaps=json.dumps(["Python only"]), created_at=now,
+                                     concept_results=[{"concept_id": bank.concept_id}])])
+    async with site.sessions() as db:
+        for goal in (folder, empty):
+            focus = await resolve_learning_focus(db, 1, goal_id=goal.id, now=now)
+            action = focus["primary_focus"]
+            assert action["kind"] == "choose_practice"
+            assert action["route"] == f"/roadmap?view=goal:{goal.id}"
+            assert focus["counts"]["total_due"] == 0
+            assert focus["starter_hooks"] == []
+            assert focus["rolling_brief"]["budget"]["review_minutes"] == 0
+            fresh = await rolling_study_brief(db, 1, primary=action, now=now)
+            assert fresh["budget"]["review_minutes"] == 0
+            for topic in ("接着学", "法语发音"):
+                context = await build_learning_session_context(db, 1, goal_id=goal.id, topic=topic, now=now)
+                assert context["due_reviews"] == {"count": 0, "scope": "goal"}
+                assert context["recommended_next_step"]["kind"] == "choose_practice"
+        with pytest.raises(LearningScopeNotFound):
+            await resolve_learning_focus(db, 2, goal_id=folder.id, now=now)
+        own = await resolve_learning_focus(db, 1, goal_id=bank.goal_id, now=now)
+        assert own["counts"]["total_due"] == 2
+        assert own["rolling_brief"]["budget"]["review_minutes"] == 4
+        assert own["starter_hooks"][0]["concept_id"] == bank.concept_id
+
+    async with site.sessions.begin() as db:
+        for gid in (folder.id, empty.id, bank.goal_id):
+            (await db.get(Goal, gid)).status = "paused"
+    async with site.sessions() as db:
+        account = await resolve_today_primary_action(db, 1, now=now)
+        assert account["counts"]["total_due"] == 2
+        assert account["primary_action"]["route"] == f"/anki?start=1&card_id={card.id}"
+
+
+async def test_folder_scope_counts_only_its_own_matching_materials(site, bank):
+    now = utc_now_db()
+    async with site.sessions.begin() as db:
+        goal = Goal(user_id=1, title="French", folder_path="French")
+        material = Material(user_id=1, title="French/sub/Book")
+        db.add_all([goal, material, Material(user_id=2, title=material.title)])
+        await db.flush()
+        chapter = Chapter(material_id=material.id, title="Python conversion")
+        db.add(chapter)
+        await db.flush()
+        card = AnkiCard(user_id=1, chapter_id=chapter.id, front="French only", back="answer", due_at=now)
+        db.add_all([card, AnkiCard(user_id=1, chapter_id=bank.chapter_id, front="Python only",
+                                  back="answer", due_at=now - timedelta(days=1)),
+                    AnkiCard(user_id=1, front="Unbound", back="answer", due_at=now - timedelta(days=2))])
+    async with site.sessions() as db:
+        focus = await resolve_learning_focus(db, 1, goal_id=goal.id, now=now)
+        assert focus["counts"]["total_due"] == 1
+        assert focus["primary_focus"]["card_id"] == card.id
+
+
+async def test_unbound_handoff_beats_unrelated_first_chapter_everywhere(site):
+    now = utc_now_db()
+    async with site.sessions.begin() as db:
+        book = Material(user_id=1, title="Other material")
+        db.add(book)
+        await db.flush()
+        db.add(Chapter(material_id=book.id, title="Unrelated first chapter"))
+        db.add(ChatConversation(id=77, user_id=1, title="My actual question", updated_at=now))
+    card = (await site.request("GET", "/api/learning/handoffs/auto")).json()
+    async with site.sessions() as db:
+        today = (await resolve_today_primary_action(db, 1))["primary_action"]
+        coach = (await resolve_learning_focus(db, 1))["primary_focus"]
+        mcp = (await get_today_brief(db, 1))["primary_focus"]
+        context = await build_learning_session_context(db, 1)
+        assert today["route"] == card["continue_route"] == coach["route"] == mcp["route"] == "/conversations/77"
+        assert context["action_id"] == coach["action_id"] == today["meta"]["action_id"] == card["action_id"]
+        assert context["recommended_next_step"]["kind"] == "resume_handoff"
+        assert context["teaching_resume"]["next_step"] == card["handoff"]["next_step"]
+    body = {"action_id": card["action_id"], "request_id": str(uuid4())}
+    for _ in range(2):
+        started = await site.request("POST", "/api/today/primary-action/start", json=body)
+        assert started.json() == {"recorded": True}
+    assert (await site.request("POST", "/api/today/primary-action/start", json=body, user_id=2)).json() == {"recorded": False}
+    async with site.sessions() as db:
+        launches = (await db.scalars(select(LearningEvent).where(LearningEvent.event_type == "learning.action_started"))).all()
+        assert len(launches) == 1
+    assert launches[0].event_data == {"action_id": card["action_id"], "target_type": "conversation", "target_id": 77}
+
+
+async def test_long_return_keeps_position_without_replaying_expired_instructions(site, clock):
+    now = clock.now()
+    async with site.sessions.begin() as db:
+        book = Material(user_id=1, title="Other material")
+        db.add(book)
+        await db.flush()
+        chapter = Chapter(material_id=book.id, title="Unrelated first chapter")
+        db.add_all([chapter, ChatConversation(id=77, user_id=1, title="Dot product", updated_at=now)])
+        await db.flush()
+        db.add(ChatMessage(conversation_id=77, role="user", content="Explain dot product", created_at=now))
+        await db.flush()
+        handoff = await prepare_handoff(db, 1, conversation_id=77, now=now)
+        await apply_chat_instruction(db, 1, handoff, "明天先做旧项目", now=now)
+    async with site.sessions() as db:
+        for days in (1, 3, 4, 7, 30):
+            later = now + timedelta(days=days)
+            ctx = await build_learning_session_context(db, 1, topic="接着学", now=later)
+            assert ctx["action_route"] == "/conversations/77"
+            if days > 3:
+                assert "旧项目" not in json.dumps(ctx, ensure_ascii=False)
+                assert "teaching_resume" not in ctx
+                assert "Dot product" in ctx["lesson_plan"]["focus"]
+    async with site.sessions.begin() as db:
+        db.add(ChapterLearningState(user_id=1, chapter_id=chapter.id, current_stop_point="New stop",
+                                    updated_at=now + timedelta(days=5)))
+    async with site.sessions.begin() as db:
+        later = now + timedelta(days=7)
+        action = (await resolve_today_primary_action(db, 1, now=later))["primary_action"]
+        assert action["meta"]["chapter_id"] == chapter.id
+        explicit = await build_learning_session_context(db, 1, conversation_id=77, topic="接着学", now=later)
+        assert explicit["action_route"] == "/conversations/77"
+        (await db.get(ChatConversation, 77)).is_archived = True
+    async with site.sessions() as db:
+        with pytest.raises(LearningScopeNotFound):
+            await build_learning_session_context(db, 1, conversation_id=77, topic="接着学", now=later)
+        assert (await resolve_today_primary_action(db, 1, now=later))["primary_action"]["meta"]["chapter_id"] == chapter.id
+
+
+async def test_incidental_chat_cannot_displace_blocking_work_but_can_resume_in_place(site, bank, clock):
+    first = await verified_failure(site, bank)
+    plan = await site.remediate(first["evaluation_id"])
+    rid = plan["retest"]["id"]
+    now = clock.now()
+    async with site.sessions.begin() as db:
+        db.add(ChatConversation(id=99, user_id=1, title="Weekend", updated_at=now))
+        await db.flush()
+        db.add_all([ChatMessage(conversation_id=99, role="user", content="周末去哪玩？", created_at=now),
+                    ChatMessage(conversation_id=99, role="assistant", content="去公园吧。", created_at=now)])
+        await db.flush()
+        await prepare_handoff(db, 1, conversation_id=99, now=now)
+    async with site.sessions() as db:
+        today = await resolve_today_primary_action(db, 1, now=now)
+        assert today["primary_action"]["meta"]["reason_code"] == "complete_remediation"
+    await finish_remediation(site, plan)
+    clock.advance(3)
+    async with site.sessions.begin() as db:
+        db.add(ChatMessage(conversation_id=99, role="user", content="周末还可以去哪玩？", created_at=clock.now()))
+        await db.flush()
+        await prepare_handoff(db, 1, conversation_id=99, now=clock.now())
+    async with site.sessions() as db:
+        now = clock.now()
+        today = await resolve_today_primary_action(db, 1, now=now)
+        scoped = await resolve_learning_focus(db, 1, goal_id=bank.goal_id, now=now)
+        assert today["primary_action"]["meta"]["retest_id"] == rid
+        assert scoped["primary_focus"]["action_id"] == today["primary_action"]["meta"]["action_id"]
+        for message in ("接着学", "周末还可以去哪玩？"):
+            local = await build_learning_session_context(db, 1, conversation_id=99, topic=message, now=now)
+            assert local["goal_summary"] is None and local["retest"] is None
+            if message == "接着学":
+                assert local["action_route"] == "/conversations/99"
+            else:
+                assert local["recommended_next_step"] == {"kind": "answer_question"}
+            assert "Python conversion" not in json.dumps(local)
+        with pytest.raises(LearningScopeNotFound):
+            await build_learning_session_context(db, 2, conversation_id=99, topic="接着学", now=now)
+    async with site.sessions.begin() as db:
+        (await db.get(OutcomeRetest, rid)).status = "failed"
+    async with site.sessions() as db:
+        assert (await resolve_learning_focus(db, 1, now=now))["primary_focus"]["kind"] == "review_failed_retest"
+
+
+async def test_unbound_study_is_a_candidate_but_single_lookup_is_not_a_goal_switch(site, bank):
+    now = utc_now_db()
+    async with site.sessions.begin() as db:
+        db.add(ChatConversation(id=99, user_id=1, title="Language", updated_at=now))
+        await db.flush()
+        db.add(ChatMessage(conversation_id=99, role="user", content="查一个词", created_at=now))
+        await db.flush()
+        await prepare_handoff(db, 1, conversation_id=99, now=now)
+    async with site.sessions() as db:
+        assert (await resolve_learning_focus(db, 1, now=now))["primary_focus"]["task_id"] == bank.task_id
+    later = now + timedelta(minutes=1)
+    async with site.sessions.begin() as db:
+        db.add_all([ChatMessage(conversation_id=99, role="assistant", content="试着造句。", created_at=now),
+                    ChatMessage(conversation_id=99, role="user", content="我再试一个句子。", created_at=later)])
+        await db.flush()
+        await prepare_handoff(db, 1, conversation_id=99, now=later)
+    async with site.sessions() as db:
+        focus = await resolve_learning_focus(db, 1, now=later)
+        assert focus["primary_focus"]["route"] == "/conversations/99"
+        assert focus["primary_focus"]["goal_id"] is None
+        assert (await resolve_learning_focus(db, 1, goal_id=bank.goal_id, now=later))["primary_focus"]["task_id"] == bank.task_id
+
+
+async def test_invalid_prefix_does_not_mask_live_review_and_card(site):
+    now = utc_now_db()
+    async with site.sessions.begin() as db:
+        book = Material(user_id=1, title="Book")
+        db.add(book)
+        await db.flush()
+        chapter = Chapter(material_id=book.id, title="Target")
+        db.add(chapter)
+        await db.flush()
+        db.add_all([ReviewSchedule(user_id=1, item_type="question", item_id=i,
+                                   scheduled_date=now - timedelta(days=1)) for i in range(1, 55)])
+        valid = ReviewSchedule(user_id=1, item_type="chapter", item_id=chapter.id, scheduled_date=now)
+        db.add_all([valid, AnkiCard(id=89, user_id=1, front="new card", back="answer", due_at=now),
+                    AnkiCard(id=90, user_id=1, front="removed", back="answer", due_at=now, retracted_at=now)])
+    async with site.sessions.begin() as db:
+        today = await resolve_today_primary_action(db, 1, now=now)
+        assert today["counts"] == {"due_reviews": 1, "due_anki": 1, "total_due": 2, "due_retests": 0}
+        assert today["primary_action"]["route"] == f"/review?start=1&task_id={valid.id}"
+        (await db.get(ReviewSchedule, valid.id)).status = "skipped"
+    async with site.sessions() as db:
+        today = await resolve_today_primary_action(db, 1, now=now)
+        assert today["primary_action"]["route"] == "/anki?start=1&card_id=89"
+        assert today["counts"]["total_due"] == 1
+
+
+async def test_cross_day_handoff_and_retest_use_the_same_next_action(site, bank, clock):
+    original = await verified_failure(site, bank)
+    plan = await site.remediate(original["evaluation_id"])
+    await finish_remediation(site, plan)
+    clock.advance(3)
+    async with site.sessions.begin() as db:
+        await save_handoff(db, 1, HandoffSave(goal_id=bank.goal_id, card=CARD), now=clock.now() - timedelta(days=1))
+    async with site.sessions() as db:
+        focus = (await resolve_learning_focus(db, 1, now=clock.now()))["primary_focus"]
+        action = (await resolve_today_primary_action(db, 1, now=clock.now()))["primary_action"]
+        context = await build_learning_session_context(db, 1, now=clock.now())
+        assert focus["kind"] == "take_retest"
+        assert focus["retest_id"] == plan["retest"]["id"]
+        assert context["action_id"] == action["meta"]["action_id"] == focus["action_id"]
+        assert context["action_route"] == action["route"] == focus["route"]
+        assert "question_text" not in context["retest"]
+    rid = plan["retest"]["id"]
+    answer = await site.request("POST", f"/api/learning/outcomes/retests/{rid}/answer",
+                                json={"answer_text": "TypeError", "without_hints": True})
+    assert answer.json()["status"] == "passed"
+    async with site.sessions() as db:
+        resumed = (await resolve_learning_focus(db, 1, now=clock.now()))["primary_focus"]
+        assert resumed["kind"] == "resume_handoff" and resumed["reason"] == CARD["next_step"]
+        assert resumed["action_id"] != focus["action_id"]
 
 
 async def test_priority_realtime_and_handoff_cannot_override(site, bank):
@@ -49,7 +305,7 @@ async def test_priority_realtime_and_handoff_cannot_override(site, bank):
     async with site.sessions() as db:
         ready = await resolve_learning_focus(db, 1, now=now + timedelta(days=3))
         assert ready["primary_focus"]["kind"] in {"take_retest", "select_retest_question"}
-        assert ready["primary_focus"]["route"] == f"/practice/{bank.task_id}?evaluation={first['evaluation_id']}"
+        assert ready["primary_focus"]["route"] == f"/practice/{bank.task_id}?evaluation={first['evaluation_id']}&retest_id={rid}"
         candidates = await additional_rule_candidates(db, 1, now + timedelta(days=3), "UTC")
         candidate = next(c for c in candidates if c["kind"] == "retest_ready")
         assert candidate["payload"]["commitment_id"] == f"retest:{rid}"
@@ -174,7 +430,7 @@ async def test_p3_and_multi_goal_recent_focus_then_deadline(site, bank):
     async with site.sessions() as db:
         focus = await resolve_learning_focus(db, 1, goal_id=bank.goal_id, now=now)
         assert focus["primary_focus"]["kind"] == "review_due"
-        assert focus["primary_focus"]["route"] == "/review"
+        assert focus["primary_focus"]["route"] == f"/review?start=1&task_id={focus['primary_focus']['review_id']}"
 
 
 async def test_silent_friction_two_distinct_days_and_progress_resets(site, bank):

@@ -43,7 +43,8 @@ case "$mode" in
         done
         docker exec "$pg_id" psql -X -Atq -h /test-socket -U mnemox_task01a -d mnemox_task01a \
             -v ON_ERROR_STOP=1 -c "select current_setting('server_version'), length(current_setting('listen_addresses'))"
-        isolated+=("MNEMOX_TASK01A_POSTGRES_URL=postgresql+asyncpg://mnemox_task01a@/mnemox_task01a?host=$fixture/socket")
+        pg_url="postgresql+asyncpg://mnemox_task01a@/mnemox_task01a?host=$fixture/socket"
+        isolated+=("MNEMOX_TASK01A_POSTGRES_URL=$pg_url" "CHAPTER_PREP_TEST_PG_URL=$pg_url")
         selection=(-k postgresql)
         ;;
     sqlite) selection=(-k 'not postgresql') ;;

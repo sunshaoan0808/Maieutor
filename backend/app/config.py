@@ -13,7 +13,10 @@ _PROJECT_ROOT = Path(__file__).resolve().parents[2]
 _DEFAULT_DB_PATH = resolve_runtime_path("study.db")
 _DEFAULT_SQLITE_URL = f"sqlite+aiosqlite:///{_DEFAULT_DB_PATH}"
 _DEFAULT_PG_URL = "postgresql+asyncpg://postgres:password@localhost:5432/study_assistant"
-_DEFAULT_UPDATE_MANIFEST_URL = "https://raw.githubusercontent.com/wlohf/Maieutor/main/release-manifest/latest.json"
+# Our fork publishes the manifest on `main`; upstream wlohf/Maieutor announces
+# releases we have not merged (v2.3.0), which used to raise a bogus
+# "new version available" notification inside our own deployment.
+_DEFAULT_UPDATE_MANIFEST_URL = "https://raw.githubusercontent.com/sunshaoan0808/Maieutor/main/release-manifest/latest.json"
 
 # Use PostgreSQL when DB_PASSWORD env is set (production), otherwise SQLite (local dev)
 _DEFAULT_DB_URL = _DEFAULT_PG_URL if os.environ.get("DB_PASSWORD") else _DEFAULT_SQLITE_URL
@@ -31,8 +34,15 @@ class Settings(BaseSettings):
     # 数据库配置（默认使用项目根目录/data/study.db 的绝对路径）
     DATABASE_URL: str = _DEFAULT_DB_URL
 
+    # 扫描版 PDF 单页 OCR 的渲染与清洗（渲染 DPI 越高越准，代价是 token 与耗时）
+    PDF_OCR_DPI: int = Field(default=300, ge=72, le=600)
+    PDF_OCR_MAX_EDGE: int = Field(default=2400, ge=800, le=4000)
+    PDF_OCR_ENHANCE: bool = True
+
     # MCP is an optional adapter in this API, not a separate server.
     COACH_IDLE_DIGEST_ENABLED: bool = True
+    COACH_POST_LESSON_ENABLED: bool = True
+    COACH_IDLE_DIGEST_MINUTES: int = Field(default=30, ge=1, le=240)
     COACH_IDLE_DIGEST_POLL_SECONDS: int = Field(default=60, ge=30, le=3600)
     COACH_IDLE_DIGEST_MAX_ATTEMPTS: int = 3
     MCP_ENABLED: bool = False
@@ -41,6 +51,7 @@ class Settings(BaseSettings):
     MCP_ALLOWED_HOSTS: List[str] = ["localhost", "localhost:*", "127.0.0.1", "127.0.0.1:*"]
     MCP_ALLOWED_ORIGINS: List[str] = ["http://localhost:*", "http://127.0.0.1:*"]
     MCP_MAX_REQUEST_BYTES: int = Field(default=2097152, ge=1024, le=4194304)
+    MCP_RATE_LIMIT_PER_MINUTE: int = Field(default=120, ge=1, le=10000)
     # OAuth for MCP clients is on when MCP is enabled and this names the public origin (https).
     PUBLIC_BASE_URL: str = ""
     # Client ID Metadata Document URLs allowed to connect; '*' matches one path segment.
@@ -64,11 +75,15 @@ class Settings(BaseSettings):
 
     # AI 提供商配置
     DEFAULT_AI_PROVIDER: str = "openai"
+    # 热备：主提供商请求失败时按顺序自动切到的 provider_name（逗号分隔）。
+    # 留空则关闭自动切换，多租户部署不应全局开启。
+    AI_FALLBACK_PROVIDERS: str = ""
 
     # OpenAI
     OPENAI_API_KEY: str = ""
-    OPENAI_MODEL: str = "gpt-4"
+    OPENAI_MODEL: str = "gpt-6.2-sol"
     OPENAI_BASE_URL: str = "https://api.openai.com/v1"
+    DEFAULT_VISION_FALLBACK_MODEL: str = "gpt-6.2-sol"
 
     # OpenAI-compatible custom endpoint (optional; disabled unless explicitly configured)
     OPENCODE_API_KEY_GGBOOM: str = ""
@@ -82,11 +97,11 @@ class Settings(BaseSettings):
 
     # Gemini
     GEMINI_API_KEY: str = ""
-    GEMINI_MODEL: str = "gemini-1.5-flash"
+    GEMINI_MODEL: str = "gemini-3.8-flash"
 
     # DeepSeek
     DEEPSEEK_API_KEY: str = ""
-    DEEPSEEK_MODEL: str = "deepseek-chat"
+    DEEPSEEK_MODEL: str = "deepseek-v4.1-flash"
     DEEPSEEK_BASE_URL: str = "https://api.deepseek.com/v1"
 
     # Qwen
@@ -100,6 +115,10 @@ class Settings(BaseSettings):
     # A production operator must list each allowed user id explicitly.
     RAG_EMBEDDING_ALLOWED_USER_IDS: str = ""
     RAG_EMBEDDING_MODEL: str = "text-embedding-3-small"
+    # 非对称 embedding 服务(如 NVIDIA nemotron-embed)要求显式 input_type；
+    # 留空则不发送该字段，保持对 OpenAI 等对称模型的兼容。
+    RAG_EMBEDDING_INPUT_TYPE_DOCUMENT: str = ""
+    RAG_EMBEDDING_INPUT_TYPE_QUERY: str = ""
     # EMRank is an opt-in backup only. A dimension must be explicit so a 1024D
     # provider can never be attached to an existing index by inference.
     RAG_EMRANK_ENABLED: bool = False
@@ -116,8 +135,10 @@ class Settings(BaseSettings):
     RAG_CHUNK_OVERLAP: int = 64
     RAG_TOP_K: int = 5
     RAG_SIMILARITY_THRESHOLD: float = 0.3
+    # One rule-based supplemental retrieval when the primary evidence is thin.
+    RAG_SUPPLEMENT_ENABLED: bool = True
     RAG_COLLECTION_NAME: str = "study_materials"
-    SMALL_MATERIAL_THRESHOLD: int = 4000
+    SMALL_MATERIAL_THRESHOLD: int = 30000
     MATERIAL_UPLOAD_MAX_MB: int = 200
     IMAGE_UPLOAD_MAX_MB: int = 50
     MAX_REQUEST_BODY_MB: int = 20
@@ -151,29 +172,15 @@ class Settings(BaseSettings):
     PUBLIC_DEMO_LOGIN_PASSWORD: str = ""
     PUBLIC_DEMO_ACCESS_KEY: str = ""
     AGENT_LLM_PLANNER_TIMEOUT_SECONDS: float = 12.0
-    # Mnemox V2 feature flags remain opt-in. Stage 6 ended 2026-09-04 with
-    # Neo4j/Graphiti default-runtime NO-GO. Stage 7 adds an explicit graph
-    # backend selector while keeping SQL as the default and canonical source.
+    # Canonical graph & temporal memory run natively on PostgreSQL / SQLite.
     KNOWLEDGE_V2_ENABLED: bool = False
     KNOWLEDGE_LLM_EXTRACTION_ENABLED: bool = False
     ASSOCIATION_V2_ENABLED: bool = False
     ASSOCIATION_V2_SHADOW: bool = False
     ASSOCIATION_MULTIHOP_EXPLANATION_ENABLED: bool = False
-    KNOWLEDGE_PATH_ENABLED: bool = False
+    KNOWLEDGE_PATH_ENABLED: bool = True
     KNOWLEDGE_SEMANTIC_AUTO_RESOLVE_ENABLED: bool = False
-    GRAPH_BACKEND: Literal["sql", "neo4j"] = "sql"
-    # Stage 7 rollout gate. When Neo4j is selected, reads still require the
-    # current user to be admitted by this stable cohort policy and to have a
-    # caught-up projection. Explicit user IDs are useful for canary accounts.
-    NEO4J_GRAPH_ROLLOUT_PERCENT: int = Field(default=100, ge=0, le=100)
-    NEO4J_GRAPH_ROLLOUT_USER_IDS: str = Field(default="", max_length=2_000)
-    NEO4J_GRAPH_ENABLED: bool = False
-    NEO4J_GRAPH_SHADOW: bool = False
-    NEO4J_URI: str = Field(default="bolt://localhost:7687", max_length=500)
-    NEO4J_USER: str = Field(default="neo4j", max_length=120)
-    NEO4J_PASSWORD: str = Field(default="", max_length=500)
-    NEO4J_DATABASE: str = Field(default="neo4j", min_length=1, max_length=120)
-    NEO4J_GRAPH_SHADOW_TIMEOUT_SECONDS: float = Field(default=2.0, ge=0.1, le=30.0)
+    GRAPH_BACKEND: Literal["sql"] = "sql"
     # Separate opt-ins: SQL understanding is available without Neo4j.
     # Memory projections are disposable. Existing SQL records remain authoritative.
     MEMORY_MULTIGRAIN_ENABLED: bool = True
@@ -184,9 +191,9 @@ class Settings(BaseSettings):
     MEMORY_CONTINUATION_ENABLED: bool = True
     MEMORY_HOT_DAYS: int = Field(default=7, ge=1, le=365)
     MEMORY_COLD_DAYS: int = Field(default=90, ge=1, le=3650)
-    # M7 paid model calls require an explicit deployment-level authorization.
-    # The user-facing preference alone cannot enable billable requests.
-    SLEEP_MODEL_ENABLED: bool = False
+    # Nightly sleep consolidation uses the learner's configured primary model by default,
+    # falling back gracefully to template journals when no AI provider is configured.
+    SLEEP_MODEL_ENABLED: bool = True
     MEMORY_CONSOLIDATION_ENABLED: bool = True
     MEMORY_CONSOLIDATION_IDLE_SECONDS: int = Field(default=1800, ge=60, le=86400)
     MEMORY_CONSOLIDATION_INTERVAL_SECONDS: int = Field(default=43200, ge=300, le=604800)
@@ -214,14 +221,9 @@ class Settings(BaseSettings):
     TYPESAFE_MODEL: str = "jev-latest"
 
     UNDERSTANDING_ENABLED: bool = True
-    GRAPHITI_EPISODES_ENABLED: bool = False
     UNDERSTANDING_DAILY_MODEL_CALLS: int = Field(default=40, ge=1, le=500)
     UNDERSTANDING_DAILY_TOKENS: int = Field(default=160000, ge=1024, le=2000000)
     UNDERSTANDING_MODEL_TIMEOUT: float = Field(default=35, ge=1, le=120)
-
-    GRAPHITI_ENABLED: bool = False
-    GRAPHITI_SHADOW: bool = False
-    GRAPHITI_SHADOW_TIMEOUT_SECONDS: float = Field(default=5.0, ge=0.1, le=60.0)
     # Initial extraction safety and budget defaults. Stage 0 records and
     # validates them but does not start an extraction worker or model call.
     KNOWLEDGE_EXTRACTION_MAX_UNIT_CHARS: int = Field(default=8_000, ge=512, le=50_000)
@@ -348,9 +350,32 @@ class Settings(BaseSettings):
     )
     # Obsidian vault 同步根目录白名单；生产环境必须配置后才允许 vault 同步（决策 D6）
     OBSIDIAN_VAULT_ROOT: str = ""
-    CHAT_QUESTION_SETS_ENABLED: bool = False
+    CHAT_QUESTION_SETS_ENABLED: bool = True
     OBSIDIAN_SCHEDULE_ENABLED: bool = False
     OBSIDIAN_SCHEDULE_ROOT: str = ""
+
+    # App-wide AI budget. The limit is a per-user monthly token allowance,
+    # configurable from Settings > 预算. Calls over the limit require an
+    # explicit user consent for that month.
+    AI_BUDGET_ENABLED: bool = True
+    AI_MONTHLY_TOKEN_BUDGET_DEFAULT: int = Field(default=2_000_000, ge=10_000, le=1_000_000_000)
+    # Nightly knowledge-card pre-generation for the chapter draw mode.
+    DRAW_PREGEN_ENABLED: bool = True
+    DRAW_PREGEN_HOUR: int = Field(default=2, ge=0, le=23)
+    DRAW_PREGEN_CARDS: int = Field(default=15, ge=5, le=60)
+    DRAW_PREGEN_POLL_SECONDS: int = Field(default=300, ge=30, le=86400)
+
+    # Interactive H5P courseware: per-call output caps + daily background pregen.
+    H5P_GENERATION_MAX_TOKENS: int = Field(default=8000, ge=256, le=8192)
+    H5P_EVAL_MAX_TOKENS: int = Field(default=600, ge=128, le=4096)
+    H5P_PREGEN_ENABLED: bool = True
+    H5P_PREGEN_HOUR: int = Field(default=4, ge=0, le=23)
+    H5P_PREGEN_MAX_CHAPTERS: int = Field(default=2, ge=1, le=50)
+    # Checked before each chapter starts, so with MAX_CHAPTERS=2 the cap must cover
+    # two chapters (~34k tokens each measured 2026-12-25) to be a real upper bound.
+    H5P_PREGEN_DAILY_MAX_TOKENS: int = Field(default=80000, ge=1000, le=10_000_000)
+    H5P_PREGEN_POLL_SECONDS: int = Field(default=300, ge=30, le=86400)
+    H5P_PREGEN_FAILURE_COOLDOWN_HOURS: int = Field(default=24, ge=0, le=720)
 
     # CORS
     CORS_ORIGINS: List[str] = ["http://localhost:5173", "http://localhost:3000"]
@@ -381,11 +406,20 @@ class Settings(BaseSettings):
     MAX_IMAGE_PIXELS: int = Field(default=40_000_000, ge=1_000_000, le=250_000_000)
     MAX_OBSIDIAN_ATTACHMENTS: int = Field(default=20, ge=1, le=200)
     MATERIAL_EXTRACT_MAX_CHARS: int = Field(default=2_000_000, ge=10_000, le=20_000_000)
+    # Embedded PDF figures kept per document. The old hard cap of 40 silently
+    # dropped图片 beyond the first few dozen pages (SMT 主教材: 1,517 XObjects → 40).
+    MATERIAL_MAX_EMBEDDED_IMAGES: int = Field(default=1_200, ge=0, le=5_000)
     MATERIAL_EXTRACT_TIMEOUT_SECONDS: float = Field(default=20.0, ge=2.0, le=300.0)
     MATERIAL_ARCHIVE_MAX_UNCOMPRESSED_MB: int = Field(default=50, ge=5, le=500)
+    PDF_LAZY_PAGE_THRESHOLD: int = Field(default=40, ge=5, le=2000)
+    PDF_LAZY_SIZE_MB: int = Field(default=5, ge=1, le=200)
+    CHAPTER_PREP_WORKER_ENABLED: bool = True
+    CHAPTER_PREP_POLL_SECONDS: float = Field(default=2.0, ge=0.1, le=60.0)
+    CHAPTER_PREP_IDLE_SECONDS: float = Field(default=5.0, ge=0.1, le=60.0)
+    CHAPTER_SUBSPLIT_CHARS: int = Field(default=25_000, ge=4_000, le=200_000)
 
     # App Update
-    APP_VERSION: str = "2.2.0"
+    APP_VERSION: str = "2.17.2"
     SOURCE_CODE_URL: str = "https://github.com/wlohf/Maieutor"
     AI_SETUP_GUIDE_URL: str = ""
     AI_SETUP_GUIDE_NAME: str = ""
@@ -410,7 +444,7 @@ class Settings(BaseSettings):
             self.OPENAI_BASE_URL = self.OPENCODE_BASE_URL_GGBOOM
 
         if (
-            (not self.OPENAI_MODEL or self.OPENAI_MODEL == "gpt-4")
+            (not self.OPENAI_MODEL or self.OPENAI_MODEL == "gpt-6.2-sol")
             and self.OPENCODE_MODEL_GGBOOM
         ):
             self.OPENAI_MODEL = self.OPENCODE_MODEL_GGBOOM
@@ -440,10 +474,12 @@ class Settings(BaseSettings):
 settings = Settings()
 
 # 启动时校验 SECRET_KEY：开发环境警告，生产环境拒绝启动。
-_INSECURE_SECRET_KEY = "change-me-in-production"
+_INSECURE_SECRET_KEYS = {"change-me-in-production", "replace_with_random_secret_at_least_32_chars"}
 _secret_key = settings.SECRET_KEY.strip()
 _is_production = settings.ENVIRONMENT.lower() in {"prod", "production"} or bool(os.environ.get("DB_PASSWORD"))
-if settings.SECRET_KEY == _INSECURE_SECRET_KEY or len(_secret_key) < 32:
+if _is_production and os.getenv('DB_PASSWORD', '').strip() == 'replace_with_strong_database_password':
+    raise RuntimeError('DB_PASSWORD must be changed from the example value before starting.')
+if _secret_key in _INSECURE_SECRET_KEYS or len(_secret_key) < 32:
     _secret_message = (
         "\n⚠️  CRITICAL: SECRET_KEY 未安全配置！"
         "\n   请在 .env 文件中设置一个至少 32 字符的随机密钥。"

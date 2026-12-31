@@ -84,6 +84,7 @@ function SearchBox({
   }
 
   const onKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
+    if (e.nativeEvent.isComposing || e.keyCode === 229) return
     if (e.key === 'ArrowDown') setCursor(c => Math.min(results.length - 1, c + 1))
     else if (e.key === 'ArrowUp') setCursor(c => Math.max(0, c - 1))
     else if (e.key === 'Enter' && results[cursor]) pick(results[cursor])

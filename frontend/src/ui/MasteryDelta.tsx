@@ -1,6 +1,7 @@
 import { parseServerTime } from '../lib/dates'
 import type { ReactNode } from 'react'
 import { getLocale } from '../i18n'
+import s from './masteryDelta.module.css'
 
 export interface MasteryDeltaProps {
   label: string
@@ -26,15 +27,18 @@ export function MasteryDelta({ label, before, after, modelVersion, reason, scope
   const validChapter = scope !== 'chapter' || (typeof coverage === 'number' && coverage > 0
     && typeof confidence === 'number' && confidence > 0)
   if (!validNumber(before) || !validNumber(after) || !modelVersion || reason || !validChapter) {
-    return fallback ? <p data-mastery-reason={reason ?? 'estimate_unavailable'}>{fallback}</p> : null
+    return fallback ? <p className={s.fallback} data-mastery-reason={reason ?? 'estimate_unavailable'}>{fallback}</p> : null
   }
   const en = getLocale() === 'en-US'
-  const direction = after > before ? (en ? 'increased' : '上升') : after < before ? (en ? 'decreased' : '下降') : (en ? 'unchanged' : '持平')
+  const dirKey = after > before ? 'up' : after < before ? 'down' : 'flat'
+  const direction = dirKey === 'up' ? (en ? 'increased' : '上升') : dirKey === 'down' ? (en ? 'decreased' : '下降') : (en ? 'unchanged' : '持平')
   const date = parseServerTime(observedAt)
-  return <div role="status" aria-label={`${label} ${Math.round(before)}% → ${Math.round(after)}% · ${direction}`}>
-    <strong>{label} {Math.round(before)}% → {Math.round(after)}%</strong>
-    <span> · {direction}</span>
-    <div style={{ fontSize: 12, opacity: 0.75 }}>
+  return <div className={s.strip} role="status" aria-label={`${label} ${Math.round(before)}% → ${Math.round(after)}% · ${direction}`}>
+    <div className={s.headline}>
+      <strong>{label} {Math.round(before)}% → {Math.round(after)}%</strong>
+      <span className={s.dir} data-dir={dirKey}> · {direction}</span>
+    </div>
+    <div className={s.meta}>
       {scope === 'chapter' && observedConcepts != null && totalConcepts != null && <span>{en ? `${observedConcepts}/${totalConcepts} concepts checked` : `已验证 ${observedConcepts}/${totalConcepts} 个知识点`} · </span>}
       {confidence != null && <span>{en ? 'Confidence' : '可信度'} {Math.round(confidence * 100)}% · </span>}
       {source && <span>{source}</span>}

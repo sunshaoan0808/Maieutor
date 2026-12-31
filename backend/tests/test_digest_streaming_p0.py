@@ -1,4 +1,4 @@
-"""Shared-summary fencing and crash-left streaming regression contracts."""
+"""Independent summary fencing and crash-left streaming regression contracts."""
 import json
 from datetime import timedelta
 from types import SimpleNamespace
@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 import app.models  # noqa: F401
 from app.database import Base
+from app.models.ai_settings import AIProviderSetting
 from app.models.chat import ChatConversation, ChatMessage, ChatTurn
 from app.models.memory import ConversationSummary
 from app.models.user import User
@@ -19,6 +20,7 @@ from app.services.conversation_digest_service import run_conversation_digest
 from app.services.agent_job_recovery_service import STALE_STREAM_SECONDS, recover_stale_streaming_turns
 from app.services.coach_idle_digest_worker import idle_digest_candidates, run_digest_job
 from app.services.memory_consolidation_service import is_idle
+from app.utils.secret_crypto import encrypt_secret
 from app.utils.utc import utc_now_db
 
 
@@ -34,6 +36,12 @@ async def store(tmp_path):
         user = User(username='p0', email='p0@test.local', hashed_password='x', is_active=True)
         db.add(user)
         await db.flush()
+        db.add(AIProviderSetting(
+            user_id=user.id, provider_name='openai', display_name='OpenAI',
+            api_protocol='chat_completions', api_key=encrypt_secret('sk-p0-test'),
+            credential_source='user', base_url='https://api.openai.com/v1',
+            model='gpt-4o', enabled=True, is_active=True,
+        ))
         conv = ChatConversation(user_id=user.id, title='test', updated_at=now-timedelta(days=1))
         db.add(conv)
         await db.flush()
@@ -64,7 +72,8 @@ def install_digest(monkeypatch, callback):
 
         async def chat(self, **kwargs):
             await callback()
-            return json.dumps({'summary': 'extraction winner'})
+            return json.dumps({'summary': 'extraction winner', 'checkpoint': '积分换元',
+                               'memories': [], 'cards': [], 'wrong_questions': []})
 
         def configure_extraction(self, limit):
             pass
@@ -79,7 +88,7 @@ def install_digest(monkeypatch, callback):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('winner', ['compaction', 'extraction'])
-async def test_cross_pipeline_stale_results_cannot_overwrite(store, monkeypatch, winner):
+async def test_cross_pipeline_writes_preserve_both_summaries(store, monkeypatch, winner):
     factory, uid, cid, history, _ = store
     won = False
     async with factory() as slow:
@@ -106,25 +115,26 @@ async def test_cross_pipeline_stale_results_cannot_overwrite(store, monkeypatch,
         monkeypatch.setattr('app.services.conversation_digest.digest_history_slice', compact)
         if winner == 'compaction':
             out = await run_conversation_digest(slow, uid, cid, force=True)
-            assert out['status'] == 'concurrent_digest'
+            if out['status'] == 'concurrent_digest':
+                # A writer may fence the initial row creation and retry.
+                out = await run_conversation_digest(slow, uid, cid, force=True)
+            assert out['status'] == 'digested'
         else:
             _, _, count = await prepare_context_window(slow, uid, cid, history,
                 {'role': 'user', 'content': 'next'}, '', provider())
-            assert count == 0
+            assert count > 0
         await slow.commit()
     async with factory() as db:
         summary = await db.scalar(select(ConversationSummary))
-        assert summary.summary == winner + ' winner'
-        if winner == 'extraction':
-            assert summary.digest_until_message_id == history[-1].id
-            assert await load_coach_history(db, uid, cid) == []
-            messages, prompt, count = await prepare_context_window(db, uid, cid, history,
-                {'role': 'user', 'content': 'next'}, '', provider())
-            assert count == 0 and len(messages) == 1
-            assert 'extraction winner' in prompt
-            assert summary.summary == 'extraction winner'
-        else:
-            assert summary.covers_until_message_id > 0
+        assert summary.summary == 'extraction winner'
+        assert summary.compaction_summary == 'compaction winner'
+        assert summary.digest_until_message_id == history[-1].id
+        assert summary.covers_until_message_id > 0
+        assert await load_coach_history(db, uid, cid) == history
+        messages, prompt, count = await prepare_context_window(db, uid, cid, history,
+            {'role': 'user', 'content': 'next'}, '', provider())
+        assert count == 0 and len(messages) == 1  # each original pair exceeds this model's window
+        assert 'compaction winner' in prompt and 'extraction winner' not in prompt
 
 
 @pytest.mark.asyncio
@@ -132,7 +142,7 @@ async def test_lagging_extraction_preserves_higher_compaction_coverage(store, mo
     factory, uid, cid, history, _ = store
     async with factory() as db:
         db.add(ConversationSummary(user_id=uid, conversation_id=cid,
-            summary='newer coverage', covers_until_message_id=history[-1].id + 100))
+            compaction_summary='newer coverage', covers_until_message_id=history[-1].id + 100))
         await db.commit()
     async with factory() as db:
         async def chat():
@@ -141,19 +151,80 @@ async def test_lagging_extraction_preserves_higher_compaction_coverage(store, mo
         assert (await run_conversation_digest(db, uid, cid, force=True))['status'] == 'digested'
         await db.commit()
         summary = await db.scalar(select(ConversationSummary))
-        assert summary.summary == 'newer coverage'
+        assert summary.compaction_summary == 'newer coverage'
         assert summary.covers_until_message_id == history[-1].id + 100
 
 
 @pytest.mark.asyncio
 async def test_worker_model_has_no_transaction_or_reserved_pool_connection(store, monkeypatch):
-    factory, uid, cid, _, _ = store
+    factory, uid, cid, history, _ = store
+    # A successful compression must not mark an idle lesson active, or let
+    # its cursor suppress the worker's raw evidence.
+    async def compact(**kwargs):
+        return 'compaction winner'
+
+    monkeypatch.setattr('app.services.conversation_digest.digest_history_slice', compact)
+    async with factory() as db:
+        activity = await db.scalar(select(ChatConversation.updated_at))
+        _, _, count = await prepare_context_window(db, uid, cid, history, {'role': 'user', 'content': 'next'}, '', provider())
+        assert count == len(history)
+        await db.commit()
+
     async def chat():
         # Only one pooled connection: this would time out under a read transaction.
         async with factory() as other:
             assert await other.scalar(select(User.id)) == uid
     install_digest(monkeypatch, chat)
     assert await run_digest_job(factory, uid, cid, force=True) == 'digested'
+    async with factory() as db:
+        assert await db.scalar(select(ChatConversation.updated_at)) == activity
+        summary = await db.scalar(select(ConversationSummary))
+        assert summary.compaction_summary == 'compaction winner' and summary.summary == 'extraction winner'
+        assert summary.covers_until_message_id == summary.digest_until_message_id == history[-1].id
+
+
+@pytest.mark.asyncio
+async def test_worker_preflight_stream_and_post_probe_hold_no_pool_connection(store, monkeypatch):
+    factory, uid, cid, _, _ = store
+    phases: list[str] = []
+
+    class PoolCheckingProvider:
+        provider_name = 'openai'
+        model = 'gpt-4o'
+        max_output_tokens = 16384
+        last_response_truncated = False
+        model_profile = resolve_profile('', 'gpt-4o', user={'context_window': 40000})
+
+        async def _assert_pool_free(self, phase: str):
+            phases.append(phase)
+            async with factory() as other:
+                assert await other.scalar(select(User.id)) == uid
+
+        async def chat(self, messages, system_prompt=None, temperature=0.0):
+            phase = 'preflight' if 'preflight' not in phases else 'post_probe'
+            await self._assert_pool_free(phase)
+            return 'ok'
+
+        async def chat_stream(self, messages, system_prompt=None, temperature=0.0):
+            await self._assert_pool_free('stream')
+            raise TimeoutError('simulated stream timeout')
+            yield ''  # pragma: no cover
+
+        def configure_extraction(self, limit):
+            pass
+
+        async def close_extraction(self):
+            pass
+
+    async def create(**kwargs):
+        cb = kwargs.get('on_provider_selected')
+        if cb:
+            cb('openai')
+        return PoolCheckingProvider()
+
+    monkeypatch.setattr('app.ai.factory.AIProviderFactory.create_provider', create)
+    assert await run_digest_job(factory, uid, cid, force=True) == 'failed'
+    assert phases == ['preflight', 'stream', 'post_probe']
 
 
 @pytest.mark.asyncio

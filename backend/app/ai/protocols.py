@@ -70,8 +70,8 @@ _PROTOCOL_CAPABILITIES = {
         tool_calling=True,
         native_web_search=True,
     ),
-    MESSAGES: ProtocolCapabilities(),
-    GEMINI_GENERATE_CONTENT: ProtocolCapabilities(),
+    MESSAGES: ProtocolCapabilities(tool_calling=True),
+    GEMINI_GENERATE_CONTENT: ProtocolCapabilities(tool_calling=True),
 }
 
 

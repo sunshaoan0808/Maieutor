@@ -16,11 +16,18 @@ export interface FailedUploadItem {
   id: string
   name: string
   error: string
-  kind: 'file' | 'archive'
+  kind: 'file' | 'archive' | 'asset'
   file: File
   relativePath: string
   baseFolder: string
   syncToRag: boolean
+  docId?: number
+  relFromDoc?: string
+}
+
+export interface SkippedUploadItem {
+  name: string
+  reason: string
 }
 
 export interface UploadBatchProgress {
@@ -33,32 +40,47 @@ export interface UploadBatchProgress {
   failed: number
   currentName: string
   failedItems: FailedUploadItem[]
+  skippedItems?: SkippedUploadItem[]
+  cancelled?: boolean
+  phase?: 'uploading' | 'assets' | 'done' | 'cancelled'
+  finishedAt?: number | null
 }
+
+// Keep sequence & abort controllers outside Zustand state so allocating IDs
+// for hundreds of queued files never triggers reactive store updates.
+let nextSeq = 0
+let activeBatchRunId = 0
+let activeBatchController: AbortController | null = null
+const singleUploadControllers = new Map<string, AbortController>()
 
 interface MaterialUploadState {
   uploads: UploadJob[]
   uploadBatch: UploadBatchProgress | null
-  nextSeq: number
   allocId: () => string
   addUploads: (jobs: UploadJob[]) => void
   removeUpload: (id: string) => void
   markUploadFailed: (id: string, error: string) => void
   dismissUpload: (id: string) => void
+  registerUploadController: (id: string, controller: AbortController) => void
+  unregisterUploadController: (id: string) => void
+  cancelUpload: (id: string) => void
+  beginBatchRun: () => { runId: number; controller: AbortController }
+  isBatchRunCurrent: (runId: number) => boolean
+  finishBatchRun: (runId: number) => void
+  cancelActiveBatch: () => void
   setUploadBatch: (batch: UploadBatchProgress | null) => void
   removeBatchFailedItem: (id: string) => void
   dismissUploadBatch: () => void
   reset: () => void
 }
 
-export const useMaterialUploadStore = create<MaterialUploadState>((set, get) => ({
+export const useMaterialUploadStore = create<MaterialUploadState>(set => ({
   uploads: [],
   uploadBatch: null,
-  nextSeq: 0,
 
   allocId: () => {
-    const next = get().nextSeq + 1
-    set({ nextSeq: next })
-    return `u${next}`
+    nextSeq += 1
+    return `u${nextSeq}`
   },
 
   addUploads: jobs =>
@@ -66,20 +88,82 @@ export const useMaterialUploadStore = create<MaterialUploadState>((set, get) => 
       uploads: [...jobs, ...state.uploads],
     })),
 
-  removeUpload: id =>
+  removeUpload: id => {
+    singleUploadControllers.delete(id)
     set(state => ({
       uploads: state.uploads.filter(u => u.id !== id),
-    })),
+    }))
+  },
 
-  markUploadFailed: (id, error) =>
+  markUploadFailed: (id, error) => {
+    singleUploadControllers.delete(id)
     set(state => ({
       uploads: state.uploads.map(u => (u.id === id ? { ...u, state: 'failed', error } : u)),
-    })),
+    }))
+  },
 
-  dismissUpload: id =>
+  dismissUpload: id => {
+    singleUploadControllers.delete(id)
     set(state => ({
       uploads: state.uploads.filter(u => u.id !== id),
-    })),
+    }))
+  },
+
+  registerUploadController: (id, controller) => {
+    singleUploadControllers.set(id, controller)
+  },
+
+  unregisterUploadController: id => {
+    singleUploadControllers.delete(id)
+  },
+
+  cancelUpload: id => {
+    const controller = singleUploadControllers.get(id)
+    singleUploadControllers.delete(id)
+    controller?.abort()
+    set(state => ({
+      uploads: state.uploads.filter(u => u.id !== id),
+    }))
+  },
+
+  beginBatchRun: () => {
+    if (activeBatchController) {
+      activeBatchController.abort()
+    }
+    activeBatchRunId += 1
+    const controller = new AbortController()
+    activeBatchController = controller
+    return { runId: activeBatchRunId, controller }
+  },
+
+  isBatchRunCurrent: runId => runId === activeBatchRunId,
+
+  finishBatchRun: runId => {
+    if (runId === activeBatchRunId) {
+      activeBatchController = null
+    }
+  },
+
+  cancelActiveBatch: () => {
+    const controller = activeBatchController
+    activeBatchController = null
+    if (controller) {
+      controller.abort()
+    }
+    set(state => {
+      if (!state.uploadBatch || !state.uploadBatch.active) return state
+      return {
+        uploadBatch: {
+          ...state.uploadBatch,
+          active: false,
+          cancelled: true,
+          phase: 'cancelled',
+          currentName: '已取消剩余上传',
+          finishedAt: Date.now(),
+        },
+      }
+    })
+  },
 
   setUploadBatch: batch => set({ uploadBatch: batch }),
 
@@ -98,5 +182,17 @@ export const useMaterialUploadStore = create<MaterialUploadState>((set, get) => 
 
   dismissUploadBatch: () => set({ uploadBatch: null }),
 
-  reset: () => set({ uploads: [], uploadBatch: null, nextSeq: 0 }),
+  reset: () => {
+    if (activeBatchController) {
+      activeBatchController.abort()
+      activeBatchController = null
+    }
+    for (const controller of singleUploadControllers.values()) {
+      controller.abort()
+    }
+    singleUploadControllers.clear()
+    nextSeq = 0
+    activeBatchRunId = 0
+    set({ uploads: [], uploadBatch: null })
+  },
 }))

@@ -1,0 +1,68 @@
+.ruler {
+  position: absolute;
+  inset: auto 0 -6px;
+  z-index: 2;
+  height: 12px;
+  cursor: ew-resize;
+  touch-action: none;
+  user-select: none;
+}
+.line {
+  display: block;
+  position: absolute;
+  inset: 5px 0;
+  background: var(--mx-hairline);
+  transition: height var(--mx-t-fast) var(--mx-ease);
+}
+.line::before {
+  content: '';
+  display: block;
+  width: var(--progress);
+  height: 100%;
+  background: linear-gradient(90deg, var(--mx-ink), color-mix(in srgb, var(--mx-ink) 45%, var(--mx-evidence)));
+}
+.ruler[data-open] .line { height: 3px; }
+.lens {
+  pointer-events: none;
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  animation: appear var(--mx-t-fast) var(--mx-ease);
+}
+.lens i { width: 1px; background: var(--mx-text-3); opacity: .6; }
+.lens i:nth-child(5n+1) { min-height: 8px; }
+.marker {
+  position: absolute;
+  left: clamp(5px, var(--at), 100% - 5px);
+  transform: translateX(-50%);
+  height: 17px;
+  width: 9px;
+  border-radius: var(--mx-r-full);
+  background: var(--mx-live);
+  border: 2px solid var(--mx-raised);
+  box-shadow: var(--mx-shadow-sm), 0 0 0 4px var(--mx-live-soft);
+  transition: height var(--mx-t-spring-snap) var(--mx-spring-pop);
+}
+.ruler[data-dragging] .marker { height: 23px; }
+.bubble {
+  position: absolute;
+  top: 1.375rem;
+  left: clamp(0.5rem, var(--at), calc(100% - 0.5rem));
+  display: flex;
+  align-items: center;
+  gap: .75rem;
+  max-width: min(18rem, calc(100% - 1rem));
+  white-space: nowrap;
+  padding: .4375rem .8125rem;
+  background: var(--mx-glass-strong);
+  backdrop-filter: var(--mx-glass-blur);
+  box-shadow: inset 0 1px 0 var(--mx-glass-rim), var(--mx-glass-shadow);
+  border-radius: var(--mx-r-full);
+  color: var(--mx-text-2);
+  font-size: var(--mx-type-caption);
+}
+.bubble span { overflow: hidden; text-overflow: ellipsis; }
+.bubble b { font-variant-numeric: tabular-nums; color: var(--mx-text); }
+@keyframes appear { from { opacity: 0; scale: 1 .75; } }

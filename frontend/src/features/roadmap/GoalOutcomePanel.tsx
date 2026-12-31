@@ -1,14 +1,19 @@
 import { useEffect, useState } from 'react'
+import { Link } from 'react-router-dom'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import {
-  getGoalOutcomePolicy, saveGoalOutcomePolicy, getGoalOutcomeRetests,
+  getGoalOutcomePolicy, saveGoalOutcomePolicy, getGoalOutcomeRetests, getTaskPractice,
   submitOutcomeRetest, attachOutcomeRetestReview,
   type GoalOutcomePolicy, type GoalAssessmentMode, type OutcomeRetest,
 } from '../../services/outcomeApi'
 import { Button } from '../../ui'
 import { PracticeAnswer } from '../learning/PracticeAnswer'
+import { useQuestionDisplay } from '../learning/useQuestionDisplay'
+import { ArtifactReviewer } from '../learning/TaskArtifacts'
 import { updateGoalTask } from '../../services/goalApi'
-import { getApiErrorMessage } from '../../services/apiClient'
+import { apiFetch, ApiRequestError, getApiErrorMessage } from '../../services/apiClient'
 import { listMaterials, type MaterialItem } from '../../services/materialApi'
+import { useAuthStore } from '../../stores/authStore'
 import { tr } from '../../i18n'
 import s from './goalOutcome.module.css'
 
@@ -23,24 +28,125 @@ const choices: Array<{ value: GoalAssessmentMode; label: string; description: st
 const masteryLabels: Record<string, string> = {
   source_required: '待关联真实题目 / 来源',
   retest_pending: '待复测或独立复核',
+  retest_unscored: '未评分，待独立复核',
+  ai_below_threshold: 'AI 评估未通过，待独立复核',
   needs_more_practice: '复测仍有不足，继续补学',
   guided_practice: '提示下完成，不算独立通过',
   goal_assessment_verified: '独立复测通过，已按题库答案核对',
   provisional_needs_independent_evidence: '初步通过，仍需独立实践证据',
 }
 
-type RetestProps = { value: OutcomeRetest; onChange: () => void | Promise<unknown> }
+const firstParty = 'first_party_outcome_v1'
+const unavailableMessage = '这项复测目前无法作答，请回到今天查看最新安排。'
+const isPending = (row: OutcomeRetest) => row.status === 'scheduled' || row.status === 'needs_question'
+const isAnswered = (row: OutcomeRetest) => ['passed', 'failed', 'awaiting_review'].includes(row.status)
+
+function positiveId(raw: string | null) {
+  return raw && /^[1-9]\d*$/.test(raw) && Number.isSafeInteger(Number(raw)) ? Number(raw) : null
+}
+
+function directTarget(params: URLSearchParams, taskId?: string) {
+  const read = (name: string) => params.getAll(name).length === 1 ? positiveId(params.get(name)) : null
+  const retestId = read('retest_id')
+  if (!retestId) return null
+  if (taskId !== undefined) {
+    const task = positiveId(taskId)
+    const evaluation = read('evaluation')
+    return task && evaluation ? { task, evaluation, retestId } : null
+  }
+  const goal = read('goal_id')
+  return goal ? { goal, retestId } : null
+}
+
+function hasReadyQuestion(row: OutcomeRetest) {
+  if (row.readiness?.ready !== true || row.readiness.pending_remediation > 0 || row.response_text != null) return false
+  const ref = row.source_ref
+  if (row.status === 'scheduled') {
+    return row.question_id != null && row.question_id > 0 && Number.isSafeInteger(row.question_id) && !!row.question_text?.trim()
+      && !row.suggested_question && (ref?.question_id == null || ref.question_id === row.question_id)
+      && (ref?.flow !== firstParty || !!ref.revision?.trim())
+  }
+  // Only the server can select a new variant for a previously unbound first-party retest.
+  const suggestion = row.suggested_question
+  return row.status === 'needs_question' && ref?.flow === firstParty && row.question_id == null && !row.question_text
+    && suggestion?.has_answer_key === true && suggestion.question_id > 0 && Number.isSafeInteger(suggestion.question_id)
+    && !!suggestion.revision?.trim() && !!suggestion.question_text?.trim()
+}
+
+async function loadDirectRetest(target: NonNullable<ReturnType<typeof directTarget>>) {
+  if (target.task) {
+    const data = await getTaskPractice(target.task, 0, target.evaluation)
+    const row = data.retest
+    if (!row || row.id !== target.retestId || row.task_id !== target.task || row.goal_id !== data.goal_id
+      || row.evaluation_id !== target.evaluation || data.latest_attempt?.evaluation_id !== target.evaluation
+      || row.source_ref?.flow !== firstParty || !hasReadyQuestion(row)) return null
+    const questionId = row.question_id ?? row.suggested_question?.question_id
+    if (questionId === data.latest_attempt.source_ref?.question_id) return null
+    // The retest snapshot is independent of the paginated practice bank.
+    const current = data.questions.find(q => q.question_id === row.question_id)
+    if (current && (current.revision !== row.source_ref.revision || !current.has_answer_key)) return null
+    return row
+  }
+  const { retests } = await apiFetch<{ retests: OutcomeRetest[] }>(
+    `/api/learning/outcomes/retests?goal_id=${target.goal}&retest_id=${target.retestId}&ready_only=true&limit=100`,
+  )
+  const row = retests.find(item => item.id === target.retestId && item.goal_id === target.goal)
+  return row && row.source_ref?.flow !== firstParty && hasReadyQuestion(row) ? row : null
+}
+
+export function DirectRetest({ params, taskId }: { params: URLSearchParams; taskId?: string }) {
+  const owner = useAuthStore(state => state.user?.id)
+  const qc = useQueryClient()
+  const target = directTarget(params, taskId)
+  const [receipt, setReceipt] = useState<OutcomeRetest | null>()
+  const query = useQuery({
+    queryKey: ['direct-retest', owner, target],
+    queryFn: () => target && loadDirectRetest(target),
+    enabled: !!target && receipt === undefined, retry: false, staleTime: 0, gcTime: 0,
+  })
+  const loading = !!target && receipt === undefined && !query.isPaused && !query.isError && !query.isFetchedAfterMount
+  const fresh = target && query.isFetchedAfterMount && query.isSuccess && !query.isPaused ? query.data : null
+  const value = receipt === undefined ? fresh : receipt
+  useEffect(() => {
+    if (!loading && (!value || receipt !== undefined)) {
+      void qc.invalidateQueries({ queryKey: ['today', 'primary-action', owner] })
+      void qc.invalidateQueries({ queryKey: ['coach', 'focus', owner] })
+      void qc.invalidateQueries({ queryKey: ['auto-daily-handoff', owner] })
+    }
+  }, [loading, value, receipt, owner, qc])
+
+  return <div className={s.practice}><section className={s.panel} aria-label={tr('延迟复测')}>
+    {loading ? <p role="status">{tr('正在读取练习…')}</p> : value ? (
+      <RetestItem value={value} onUnavailable={() => setReceipt(null)} onChange={result => {
+        const questionId = value.question_id ?? value.suggested_question?.question_id
+        setReceipt(result && isAnswered(result) && result.id === value.id && result.goal_id === value.goal_id
+          && result.task_id === value.task_id && result.evaluation_id === value.evaluation_id
+          && result.question_id === questionId ? result : null)
+      }} />
+    ) : <div role="alert">
+      <p>{tr(unavailableMessage)}</p>
+      {(query.isError || query.isPaused) && <Button size="sm" onClick={() => void query.refetch()}>{tr('重试')}</Button>}
+    </div>}
+    <Link to="/today">{tr('回到今天')}</Link>
+  </section></div>
+}
+
+type RetestProps = {
+  value: OutcomeRetest
+  onChange: (result?: OutcomeRetest) => void | Promise<unknown>
+  onUnavailable?: () => void
+}
 
 export function RetestItem(props: RetestProps) {
   const { value } = props
+  if (!isPending(value) && !isAnswered(value)) return <p className={s.note}>{tr(unavailableMessage)}</p>
   const identity = [value.id, value.question_id, value.source_ref?.revision, value.suggested_question?.revision].join('/')
   return <RetestForm key={identity} {...props} />
 }
 
-function RetestForm({ value, onChange }: RetestProps) {
+function RetestForm({ value, onChange, onUnavailable }: RetestProps) {
   const [question, setQuestion] = useState('')
   const [answer, setAnswer] = useState('')
-  const [withoutHints, setWithoutHints] = useState(false)
   const [linkedEvaluation, setLinkedEvaluation] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
@@ -48,15 +154,24 @@ function RetestForm({ value, onChange }: RetestProps) {
     : value.due_date <= new Date().toISOString().slice(0, 10)
   const retestDue = value.readiness?.effective_due_date || value.due_date
   const prompt = value.question_text || value.suggested_question?.question_text
-  const answered = ['passed', 'failed', 'awaiting_review'].includes(value.status)
+  const answered = isAnswered(value)
+  const display = useQuestionDisplay(value.task_id,
+    due && !answered && prompt ? value.question_id ?? value.suggested_question?.question_id : null,
+    value.suggested_question?.revision ?? value.source_ref?.revision, value.id)
 
   async function submitAnswer() {
     setBusy(true)
     setError('')
     try {
-      await submitOutcomeRetest(value.id, answer.trim(), withoutHints, prompt ? undefined : question, value.suggested_question)
-      await onChange()
+      const id = await display.displayId()
+      const result = await submitOutcomeRetest(value.id, answer.trim(), prompt ? undefined : question,
+        value.suggested_question, ...(id ? [id] : []))
+      await onChange(result)
     } catch (cause) {
+      if (onUnavailable && cause instanceof ApiRequestError && (cause.status === 404 || cause.status === 409)) {
+        onUnavailable()
+        return
+      }
       setError(getApiErrorMessage(cause, '复测提交失败；请检查日期、题目来源和回答。'))
     } finally { setBusy(false) }
   }
@@ -78,10 +193,10 @@ function RetestForm({ value, onChange }: RetestProps) {
     setBusy(true)
     setError('')
     try {
-      await attachOutcomeRetestReview(value.id, id)
-      await onChange()
-    } catch {
-      setError('关联评估失败；评估必须属于当前任务、针对同一份回答且发生在复测到期之后。')
+      const result = await attachOutcomeRetestReview(value.id, id)
+      await onChange(result)
+    } catch (cause) {
+      setError(getApiErrorMessage(cause, '关联评估失败；评估必须属于当前任务、针对同一份回答且发生在复测到期之后。'))
     } finally { setBusy(false) }
   }
 
@@ -102,7 +217,10 @@ function RetestForm({ value, onChange }: RetestProps) {
         </Button>
       </div>)}
       {due && !answered && value.suggested_question && <p className={s.note}>{tr('题库有可用的新题，请按当前题面作答。')}</p>}
-      {(due || answered) && prompt && <p>{prompt}</p>}
+      {!answered && value.status === 'needs_question' && !value.suggested_question && value.source_ref?.concept_alignment === 'unmapped' && (
+        <p className={s.note}>{tr('原错题尚未匹配已确认知识点，题库中的其他题仍可普通练习核对答案，但不会自动作为原薄弱点的复测题。')}</p>
+      )}
+      {(due || answered) && prompt && <p ref={display.ref}>{prompt}</p>}
       {!answered && due && (
         <>
           {!prompt && <label className={s.field}>
@@ -112,30 +230,29 @@ function RetestForm({ value, onChange }: RetestProps) {
           </label>}
           <PracticeAnswer options={value.suggested_question?.options ?? value.source_ref?.options} label="你的独立回答 / 实操结果"
             value={answer} onChange={setAnswer} disabled={busy} placeholder="先独立完成，再提交；主观题仍需进一步验证。" />
-          <label className={s.checkbox}>
-            <input type="checkbox" checked={withoutHints} onChange={e => setWithoutHints(e.target.checked)} />
-            {tr('本次没有使用提示、答案或 AI 协助')}
-          </label>
           <Button variant="secondary" size="sm" onClick={() => void submitAnswer()}
             disabled={busy || !due || !answer.trim() || (!prompt && question.trim().length < 12)}>
             {busy ? tr('提交中…') : due ? tr('提交复测回答') : tr('未到复测日期')}
           </Button>
         </>
       )}
-      {value.status === 'awaiting_review' && (
+      {value.status === 'awaiting_review' && value.response_score == null && (
         <div className={s.review}>
-          <span>{tr('主观回答仅保存证据，不能自动判为掌握。使用本任务的评估功能生成独立评分后，可关联评估记录。')}</span>
+          <span>{tr('回答已保存。可关联针对本次原答的 AI 评估，建议分不作为独立复测结果。')}</span>
           <label className={s.field}>
             {tr('评估记录 ID')}
             <input inputMode="numeric" value={linkedEvaluation} onChange={e => setLinkedEvaluation(e.target.value)} />
           </label>
           <Button variant="secondary" size="sm" disabled={busy || !linkedEvaluation}
-            onClick={() => void reviewAnswer()}>{tr('关联独立评估')}</Button>
+            onClick={() => void reviewAnswer()}>{tr('关联 AI 评估')}</Button>
         </div>
       )}
       {answered && value.response_text && <p>{tr('你的复测原答')} · {value.response_text}</p>}
+      {answered && value.source_ref?.post_answer_explanation && <p>{value.source_ref.post_answer_explanation}</p>}
       {answered && <p role="status" className={s.note}>
-        {value.response_score != null ? tr('本次评分：') + value.response_score + '/100 · ' : ''}
+        {value.response_score != null
+          ? tr(value.evidence_quality === 'ai_assessed' ? 'AI 建议分：' : '本次评分：') + value.response_score + '/100 · '
+          : tr('未评分') + ' · '}
         {tr('证据类型：')} {value.evidence_quality === 'answer_key' ? tr('题库答案核对') : value.evidence_quality === 'ai_assessed' ? tr('AI 评估') : tr('待验证')}
       </p>}
       {error && <p role="alert" className={s.error}>{tr(error)}</p>}
@@ -202,6 +319,7 @@ export function GoalOutcomePanel({ goalId }: { goalId: number }) {
         </button>
       </header>
       {settingsExpanded && <>
+      <ArtifactReviewer />
       <p className={s.note}>{tr('不同学习目标使用不同的题目和证据；面试题不是全平台默认标准。')}</p>
       <div className={s.grid}>
         <label className={s.field}>
@@ -250,7 +368,7 @@ export function GoalOutcomePanel({ goalId }: { goalId: number }) {
       </div>
       </>}
       {retests.length > 0 && <details className={s.retests} open={retests.some(item =>
-        !['passed', 'failed', 'awaiting_review'].includes(item.status) &&
+        isPending(item) &&
         (item.readiness?.ready ?? item.due_date <= new Date().toISOString().slice(0, 10))
       )}>
         <summary>{tr('待复测与历史证据')} · {retests.length}</summary>

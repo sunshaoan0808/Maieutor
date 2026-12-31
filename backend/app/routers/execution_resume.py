@@ -5,6 +5,7 @@ schemas are read-only, and previous completed receipts are reused as context.
 It requires an explicit user action acknowledging a possible model charge.
 """
 from datetime import timedelta
+from typing import Literal
 from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -18,6 +19,7 @@ from app.models.chat import ChatConversation, ChatExecutionResume, ChatMessage, 
 from app.models.user import User
 from app.utils.utc import utc_now_db
 from app.routers.chat import ChatRequest, chat_send
+from app.services.tool_registry import SESSION_STATE_TOOLS
 
 router = APIRouter()
 STALE_STREAM_SECONDS = 600
@@ -26,6 +28,9 @@ STALE_STREAM_SECONDS = 600
 class ResumeBody(BaseModel):
     conversation_id: int = Field(ge=1)
     confirm_new_model_call: bool
+    provider_name: str | None = None
+    model: str | None = None
+    reasoning_effort: Literal["low", "medium", "high", "xhigh", "max"] | None = None
 
 
 def continuation_prompt(original: str, partial: str, receipts: list[ChatToolCall]) -> str:
@@ -89,9 +94,10 @@ async def resume_execution(
         ChatMessage.conversation_id == conv.id, ChatMessage.turn_id == previous_id,
         ChatMessage.role == "assistant",
     ))
-    if source is None or response is None:
+    if source is None or response is None or source.status != 'completed':
         raise HTTPException(409, "原对话已变更，不能安全恢复")
     receipts = (await db.scalars(select(ChatToolCall).where(
+        ChatToolCall.tool_name.not_in(tuple(SESSION_STATE_TOOLS)),
         ChatToolCall.user_id == uid, ChatToolCall.conversation_id == conv.id,
         ChatToolCall.turn_id == previous_id,
     ).order_by(ChatToolCall.round, ChatToolCall.call_index).limit(20))).all()
@@ -110,6 +116,9 @@ async def resume_execution(
     next_body = ChatRequest(
         turn_id=UUID(new_turn_id), conversation_id=conv.id,
         message="继续上次中断的回答", chat_mode="coach", web_search_enabled=False,
+        provider_name=body.provider_name,
+        model=body.model,
+        reasoning_effort=body.reasoning_effort,
     )
     next_body._resume_source_turn_id = previous_id
     next_body._resume_context_prompt = prompt

@@ -1,5 +1,5 @@
 """笔记相关模型"""
-from sqlalchemy import Column, Integer, String, Text, DateTime, ForeignKey, Index, text
+from sqlalchemy import Column, Integer, String, Text, DateTime, ForeignKey, Index, JSON, text
 from sqlalchemy.orm import relationship
 from sqlalchemy.sql import func
 from app.database import Base
@@ -17,6 +17,7 @@ class Note(Base):
     content = Column(Text, comment="Markdown 内容")
     tags = Column(Text, comment="JSON 标签数组")
     note_type = Column(String(20), comment="笔记类型: general, summary, review")
+    folder_path = Column(String(500), nullable=True, index=True, comment="笔记虚拟目录路径（与资料库一致，使用 ' / ' 分隔）")
     source_path = Column(String(500), nullable=True, index=True, comment="外部来源路径（Obsidian vault 相对路径，用于增量同步幂等键）")
     source_vault_id = Column(String(160), nullable=True, index=True, comment="外部 vault 的稳定文件系统标识")
     source_file_id = Column(String(160), nullable=True, index=True, comment="vault 内文件的稳定文件系统标识")
@@ -27,6 +28,7 @@ class Note(Base):
     source_conflict_hash = Column(String(64), nullable=True, comment="冲突 vault 内容的 SHA-256 摘要")
     source_conflict_vault_id = Column(String(160), nullable=True, comment="旧路径冲突候选的 vault 稳定标识")
     source_conflict_file_id = Column(String(160), nullable=True, comment="旧路径冲突候选的文件稳定标识")
+    source_ref = Column(JSON, nullable=True, comment="来源证据快照")
     created_at = Column(DateTime, server_default=func.now(), comment="创建时间")
     updated_at = Column(DateTime, server_default=func.now(), onupdate=func.now(), comment="更新时间")
     sync_version = Column(Integer, nullable=False, server_default=text("1"), default=1, comment="离线同步版本")
@@ -52,6 +54,10 @@ class Note(Base):
 class NoteLink(Base):
     """笔记关联对象（任务/会话/资料扩展）"""
     __tablename__ = "note_links"
+    __table_args__ = (
+        Index("ix_note_links_note_id", "note_id"),
+        Index("ix_note_links_type_link_id", "link_type", "link_id"),
+    )
 
     id = Column(Integer, primary_key=True, autoincrement=True)
     note_id = Column(Integer, ForeignKey("notes.id", ondelete="CASCADE"), nullable=False)

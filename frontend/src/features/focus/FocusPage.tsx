@@ -1,9 +1,22 @@
-import { getLocale } from '../../i18n'
+import { getLocale, tr, trf } from '../../i18n'
 import { getGoalTask, listDailyTasks } from '../../services/goalApi'
 import { FocusCompletionDialog } from './FocusCompletionDialog'
 import { FocusInstrument, MAX_FOCUS_MINUTES, type FocusInstrumentKind } from './FocusInstrument'
+import { FocusPieChart } from './FocusPieChart'
 import { FocusStatsPage } from './FocusStatsPage'
 import { prepareFocusSound } from './focusFeedback'
+import {
+  DEFAULT_SET_ID,
+  FOCUS_SWATCHES,
+  readFocusSets,
+  readFocusTasks,
+  resolveRecordSetId,
+  writeFocusSets,
+  writeFocusTasks,
+  type FocusPieSlice,
+  type FocusTaskItem,
+  type FocusTaskSet,
+} from './focusTodoSets'
 import { MotivationQuoteContent } from '../../ui/MotivationQuoteContent'
 import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
@@ -11,6 +24,7 @@ import { useQuery } from '@tanstack/react-query'
 import {
   ArrowUpRight,
   BarChart3,
+  ChevronDown,
   Clock,
   Coffee,
   Compass,
@@ -55,49 +69,11 @@ import { qk } from '../../app/queryClient'
 import { fromLocalDay, localDay, parseServerTime } from '../../lib/dates'
 import s from './focus.module.css'
 
-/* Reuse the account-scoped keys from the previous focus page. */
-const TASK_KEY = 'mnemox_pomodoro_focus_tasks'
-const SET_KEY = 'mnemox_pomodoro_task_sets'
 const INSTRUMENT_KEY = 'mnemox_focus_instrument'
-const DEFAULT_SET = 'default'
+const SWATCHES = FOCUS_SWATCHES
+type TaskSet = FocusTaskSet
+type FocusTask = FocusTaskItem
 
-const SWATCHES = [
-  'oklch(0.52 0.09 164)',
-  'oklch(0.43 0.105 258)',
-  'oklch(0.56 0.14 55)',
-  'oklch(0.525 0.175 27)',
-  'oklch(0.55 0.1 300)',
-  'oklch(0.6 0.08 220)',
-  'oklch(0.45 0.03 264)',
-]
-
-interface TaskSet {
-  id: string
-  name: string
-  color: string
-  createdAt: string
-}
-interface FocusTask {
-  id: string
-  title: string
-  minutes: number
-  setId: string
-  color: string
-  completed: boolean
-  createdAt: string
-  updatedAt: string
-  completedAt?: string | null
-  lastStartedAt?: string | null
-}
-
-function readJson<T>(key: string, fallback: T): T {
-  try {
-    const raw = localStorage.getItem(key)
-    return raw ? (JSON.parse(raw) as T) : fallback
-  } catch {
-    return fallback
-  }
-}
 function readInstrument(): FocusInstrumentKind {
   try {
     return localStorage.getItem(INSTRUMENT_KEY) === 'hourglass' ? 'hourglass' : 'dial'
@@ -108,6 +84,7 @@ function readInstrument(): FocusInstrumentKind {
 const uid = () => `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`
 const clampMinutes = (n: number) => Math.max(1, Math.min(MAX_FOCUS_MINUTES, Math.floor(Number(n) || 25)))
 const FOCUS_PRESETS = [15, 25, 45, 60]
+const BREAK_PRESETS = [3, 5, 10, 15] as const
 const norm = (t: string) => t.trim().toLowerCase()
 function shortSealLabel(name: string): string {
   const clean = name.trim()
@@ -121,11 +98,6 @@ const STOP_REASONS: Array<{ value: StopReason; title: string; description: strin
   { value: 'interrupted', title: '临时有事，被打断了', description: '保留本次用时，并标记为外部中断。' },
   { value: 'distracted', title: '状态不好，没学进去', description: '走神了。教练会帮你看看怎么调整下一轮。' },
 ]
-const STOP_TOAST: Record<StopReason, string> = {
-  early_done: '已记录提前完成和实际用时',
-  interrupted: '已记录为临时中断',
-  distracted: '没关系，先休息一下。教练会参考这次状态',
-}
 
 export function FocusPage() {
   const accountId = useAuthStore(st => st.user?.id)
@@ -137,8 +109,6 @@ export function FocusPage() {
 }
 
 function AccountFocusPage({ accountId }: { accountId: number | 'guest' }) {
-  const taskKey = `${TASK_KEY}:user:${accountId}`
-  const setKey = `${SET_KEY}:user:${accountId}`
   const navigate = useNavigate()
   const [params] = useSearchParams()
   const en = getLocale() === 'en-US'
@@ -172,17 +142,17 @@ function AccountFocusPage({ accountId }: { accountId: number | 'guest' }) {
   const [stopReason, setStopReason] = useState<StopReason>('early_done')
   const pausedByStopDialogRef = useRef(false)
   const [range, setRange] = useState<DateRange>('week')
-  const [sets, setSets] = useState<TaskSet[]>(() => {
-    const list = readJson<TaskSet[]>(setKey, [])
-    return list.some(x => x.id === DEFAULT_SET) ? list : [{ id: DEFAULT_SET, name: '待办', color: SWATCHES[0], createdAt: new Date(0).toISOString() }, ...list]
-  })
-  const [tasks, setTasks] = useState<FocusTask[]>(() => readJson<FocusTask[]>(taskKey, []))
+  const [sets, setSets] = useState<TaskSet[]>(() => readFocusSets(accountId))
+  const [tasks, setTasks] = useState<FocusTask[]>(() => readFocusTasks(accountId))
   const [activeSet, setActiveSet] = useState<string>('all')
+  const [collapsedSets, setCollapsedSets] = useState<Record<string, boolean>>({})
   const [editing, setEditing] = useState<FocusTask | 'new' | null>(null)
-  const [form, setForm] = useState({ title: '', minutes: 25, setId: DEFAULT_SET, color: SWATCHES[0] })
+  const [form, setForm] = useState({ title: '', minutes: 25, setId: DEFAULT_SET_ID, color: SWATCHES[0] as string })
   const [setDialog, setSetDialog] = useState(false)
   const [newSet, setNewSet] = useState('')
+  const [newSetColor, setNewSetColor] = useState<string>(SWATCHES[1])
   const [deleting, setDeleting] = useState<FocusTask | null>(null)
+  const [deletingSet, setDeletingSet] = useState<TaskSet | null>(null)
   const [uploading, setUploading] = useState(false)
   const [syncing, setSyncing] = useState(false)
   const fileRef = useRef<HTMLInputElement | null>(null)
@@ -209,8 +179,8 @@ function AccountFocusPage({ accountId }: { accountId: number | 'guest' }) {
       setFromMapBadge(roadmapNodeTitle)
     }
   }, [roadmapNodeTitle, isPaused, isRunning])
-  useEffect(() => localStorage.setItem(setKey, JSON.stringify(sets)), [sets, setKey])
-  useEffect(() => localStorage.setItem(taskKey, JSON.stringify(tasks)), [tasks, taskKey])
+  useEffect(() => writeFocusSets(accountId, sets), [accountId, sets])
+  useEffect(() => writeFocusTasks(accountId, tasks), [accountId, tasks])
 
   useEffect(() => {
     if (linkedTask.data && !isRunning && !isPaused) setTaskName(linkedTask.data.title)
@@ -289,7 +259,6 @@ function AccountFocusPage({ accountId }: { accountId: number | 'guest' }) {
       })
     }
     setStopOpen(false)
-    toast.info(STOP_TOAST[stopReason])
   }
 
   const closeStopDialog = () => {
@@ -307,13 +276,11 @@ function AccountFocusPage({ accountId }: { accountId: number | 'guest' }) {
     const cur = usePomodoroStore.getState()
     if (isBreak) {
       cur.resetTimer()
-      toast.success('休息结束')
       return
     }
     if (cur.cancelAccidentalStart()) {
       pausedByStopDialogRef.current = false
       setStopOpen(false)
-      toast.info(en ? 'Cancelled accidental start (not recorded)' : '已取消误触，不计入专注记录')
       return
     }
     if (isRunning && !isPaused) {
@@ -346,15 +313,25 @@ function AccountFocusPage({ accountId }: { accountId: number | 'guest' }) {
     return map
   }, [records])
 
-  const openEditor = (task: FocusTask | 'new') => {
-    if (task === 'new') setForm({ title: taskName, minutes, setId: activeSet === 'all' ? DEFAULT_SET : activeSet, color: SWATCHES[tasks.length % SWATCHES.length] })
-    else setForm({ title: task.title, minutes: task.minutes, setId: task.setId, color: task.color })
+  const openEditor = (task: FocusTask | 'new', presetSetId?: string) => {
+    if (task === 'new') {
+      const targetSetId = presetSetId ?? (activeSet === 'all' ? DEFAULT_SET_ID : activeSet)
+      const targetSet = sets.find(x => x.id === targetSetId)
+      setForm({
+        title: presetSetId ? '' : taskName,
+        minutes,
+        setId: targetSetId,
+        color: targetSet?.color ?? SWATCHES[tasks.length % SWATCHES.length],
+      })
+    } else {
+      setForm({ title: task.title, minutes: task.minutes, setId: task.setId, color: task.color })
+    }
     setEditing(task)
   }
   const saveTask = () => {
     const title = form.title.trim()
     if (!title) {
-      toast.warning('请输入任务名称')
+      toast.warning(en ? 'Enter a todo title' : '请输入待办名称')
       return
     }
     const now = new Date().toISOString()
@@ -370,10 +347,10 @@ function AccountFocusPage({ accountId }: { accountId: number | 'guest' }) {
     const name = newSet.trim()
     if (!name) return
     if (sets.some(x => x.name === name)) {
-      toast.warning('这个清单已经存在')
+      toast.warning(en ? 'This collection already exists' : '这个待办集已经存在')
       return
     }
-    const set = { id: uid(), name, color: SWATCHES[sets.length % SWATCHES.length], createdAt: new Date().toISOString() }
+    const set: TaskSet = { id: uid(), name, color: newSetColor, createdAt: new Date().toISOString() }
     setSets(prev => [...prev, set])
     setActiveSet(set.id)
     setNewSet('')
@@ -381,19 +358,63 @@ function AccountFocusPage({ accountId }: { accountId: number | 'guest' }) {
   }
 
   /* -------- stats (memoized on low-frequency records/range; never recomputed on 1s ticks) -------- */
+  const customSets = useMemo(() => sets.filter(x => x.id !== DEFAULT_SET_ID), [sets])
+  const groupedSections = useMemo(() => {
+    const bySet = new Map<string, FocusTask[]>()
+    for (const sItem of sets) bySet.set(sItem.id, [])
+    for (const t of visibleTasks) {
+      const targetId = bySet.has(t.setId) ? t.setId : DEFAULT_SET_ID
+      bySet.get(targetId)!.push(t)
+    }
+    return sets
+      .map(sItem => {
+        const items = bySet.get(sItem.id) ?? []
+        const totalMins = items.reduce((sum, item) => sum + (statsByName.get(norm(item.title))?.minutes ?? 0), 0)
+        return { set: sItem, items, totalMins }
+      })
+      .filter(group => group.set.id !== DEFAULT_SET_ID || group.items.length > 0)
+  }, [sets, visibleTasks, statsByName])
+
   const stats = useMemo(() => usePomodoroStore.getState().getStats(), [records])
   const cumulative = useMemo(() => usePomodoroStore.getState().getCumulativeStats(), [records])
   const todayRecords = useMemo(() => usePomodoroStore.getState().getTodayRecords(), [records])
-  const distribution = useMemo(() => usePomodoroStore.getState().getTaskDistribution(range).slice(0, 5), [records, range])
+  const rangeRecords = useMemo(() => {
+    const list = usePomodoroStore.getState().getRecordsByRange(range)
+    if (activeSet === 'all') return list
+    return list.filter(r => resolveRecordSetId(r.taskName, tasks, sets) === activeSet)
+  }, [records, range, activeSet, tasks, sets])
+  const pieData = useMemo(() => {
+    const buckets = new Map<string, { label: string; minutes: number; count: number; color?: string }>()
+    for (const r of rangeRecords) {
+      const mins = Number(r.duration) || 0
+      if (mins <= 0) continue
+      const title = (r.taskName || '').trim() || (en ? 'Focus session' : '专注学习')
+      const matchedTask = tasks.find(t => norm(t.title) === norm(title))
+      const cur = buckets.get(title) ?? { label: title, minutes: 0, count: 0, color: matchedTask?.color }
+      cur.minutes += mins
+      cur.count += 1
+      buckets.set(title, cur)
+    }
+    const totalMinutes = [...buckets.values()].reduce((sum, item) => sum + item.minutes, 0)
+    const slices: FocusPieSlice[] = [...buckets.entries()]
+      .sort((a, b) => b[1].minutes - a[1].minutes)
+      .map(([id, item]) => ({
+        id,
+        label: item.label,
+        minutes: item.minutes,
+        percent: totalMinutes > 0 ? (item.minutes / totalMinutes) * 100 : 0,
+        count: item.count,
+        color: item.color ?? '',
+      }))
+    return { totalMinutes, slices }
+  }, [rangeRecords, tasks, en])
   const recentRecords = useMemo(
     () =>
-      usePomodoroStore
-        .getState()
-        .getRecordsByRange(range)
+      rangeRecords
         .slice()
         .sort((a, b) => (parseServerTime(b.completedAt)?.getTime() ?? 0) - (parseServerTime(a.completedAt)?.getTime() ?? 0))
-        .slice(0, 12),
-    [records, range],
+        .slice(0, range === 'all' ? 50 : 20),
+    [rangeRecords, range],
   )
   const maxDay = useMemo(() => Math.max(1, ...stats.weeklyData.map(d => d.minutes)), [stats.weeklyData])
   const todayIso = localDay()
@@ -521,7 +542,10 @@ function AccountFocusPage({ accountId }: { accountId: number | 'guest' }) {
               aria-label="这次专注做什么"
               value={taskName}
               onChange={e => setTaskName(e.target.value)}
-              onKeyDown={e => e.key === 'Enter' && !customOpen && start()}
+              onKeyDown={e => {
+                if (e.nativeEvent.isComposing || e.keyCode === 229) return
+                if (e.key === 'Enter' && !customOpen) start()
+              }}
             />
             <div className={s.presets} role="group" aria-label={en ? 'Focus duration' : '专注时长'}>
               {FOCUS_PRESETS.map(m => (
@@ -562,6 +586,7 @@ function AccountFocusPage({ accountId }: { accountId: number | 'guest' }) {
                     setCustomError('')
                   }}
                   onKeyDown={e => {
+                    if (e.nativeEvent.isComposing || e.keyCode === 229) return
                     if (e.key === 'Enter') applyCustomMinutes()
                     if (e.key === 'Escape') {
                       setCustomOpen(false)
@@ -646,13 +671,13 @@ function AccountFocusPage({ accountId }: { accountId: number | 'guest' }) {
         <section className={s.panel} aria-labelledby="focus-tasks">
           <div className={s.panelHead}>
             <h2 id="focus-tasks" className={s.panelTitle}>
-              专注清单
+              {tr('专注清单')}
             </h2>
             <span className={s.panelEnd}>
-              <IconButton label="新建清单" size="sm" onClick={() => setSetDialog(true)}>
+              <IconButton label={tr('新建待办集')} size="sm" onClick={() => setSetDialog(true)}>
                 <FolderPlus />
               </IconButton>
-              <IconButton label="新建任务" size="sm" onClick={() => openEditor('new')}>
+              <IconButton label={tr('新建待办')} size="sm" onClick={() => openEditor('new')}>
                 <Plus />
               </IconButton>
             </span>
@@ -682,9 +707,9 @@ function AccountFocusPage({ accountId }: { accountId: number | 'guest' }) {
               )}
             </div>
           )}
-          <div className={s.sets}>
+          <div className={s.sets} role="tablist" aria-label={tr('待办集筛选')}>
             <Chip selected={activeSet === 'all'} onClick={() => setActiveSet('all')}>
-              全部
+              {tr('全部')}
             </Chip>
             {sets.map(x => (
               <Chip key={x.id} selected={activeSet === x.id} onClick={() => setActiveSet(x.id)}>
@@ -692,8 +717,96 @@ function AccountFocusPage({ accountId }: { accountId: number | 'guest' }) {
               </Chip>
             ))}
           </div>
-          {visibleTasks.length === 0 ? (
-            <p className={s.panelEmpty}>把常做的事存成清单，下次一键开始。比如「背 30 个单词 · 25 分钟」。</p>
+          {activeSet !== 'all' && customSets.length > 0 && (
+            <div className={s.setFilterBar}>
+              <button
+                type="button"
+                className={s.setStatsLink}
+                onClick={() => navigate(`/pomodoro?view=stats&set=${encodeURIComponent(activeSet)}`)}
+              >
+                <BarChart3 size={13} aria-hidden />
+                <span>{tr('查看此待办集统计')}</span>
+                <ArrowUpRight size={13} aria-hidden />
+              </button>
+            </div>
+          )}
+          {visibleTasks.length === 0 && (activeSet !== 'all' || customSets.length === 0) ? (
+            <p className={s.panelEmpty}>{tr('把常做的事归类到待办集或待办里，下次一键开始。')}</p>
+          ) : activeSet === 'all' && customSets.length > 0 ? (
+            <div className={s.todoGroups}>
+              {groupedSections.map(({ set: groupSet, items, totalMins }) => {
+                const expanded = !collapsedSets[groupSet.id]
+                const isCustom = groupSet.id !== DEFAULT_SET_ID
+                return (
+                  <div key={groupSet.id} className={s.todoGroup}>
+                    <div className={s.todoGroupHead}>
+                      <button
+                        type="button"
+                        className={s.todoGroupToggle}
+                        aria-expanded={expanded}
+                        onClick={() => setCollapsedSets(prev => ({ ...prev, [groupSet.id]: !prev[groupSet.id] }))}
+                      >
+                        <span className={s.taskSwatch} style={{ '--swatch': groupSet.color } as CSSProperties} aria-hidden />
+                        <span className={s.todoGroupTitle}>{groupSet.name}</span>
+                        <span className={s.todoGroupMeta}>
+                          {trf('{0} 项', [items.length])}
+                          {totalMins > 0 ? ` · ${Math.round(totalMins)} ${en ? 'min' : '分钟'}` : ''}
+                        </span>
+                        <ChevronDown
+                          size={14}
+                          className={s.todoGroupChevron}
+                          data-open={expanded || undefined}
+                          aria-hidden
+                        />
+                      </button>
+                      <span className={s.todoGroupActions}>
+                        <IconButton label={trf('在「{0}」新增待办', [groupSet.name])} size="sm" onClick={() => openEditor('new', groupSet.id)}>
+                          <Plus />
+                        </IconButton>
+                        {isCustom && (
+                          <IconButton label={trf('删除待办集「{0}」', [groupSet.name])} size="sm" onClick={() => setDeletingSet(groupSet)}>
+                            <Trash2 />
+                          </IconButton>
+                        )}
+                      </span>
+                    </div>
+                    {expanded && (
+                      items.length === 0 ? (
+                        <p className={s.todoGroupEmpty}>{tr('点击右侧 + 为该待办集添加具体待办。')}</p>
+                      ) : (
+                        <ul className={s.tasks}>
+                          {items.map(t => {
+                            const stt = statsByName.get(norm(t.title))
+                            return (
+                              <li key={t.id} className={s.taskRow} data-done={t.completed || undefined}>
+                                <span className={s.taskSwatch} style={{ '--swatch': t.color } as CSSProperties} aria-hidden />
+                                <span className={s.taskRowBody}>
+                                  <span className={s.taskRowTitle}>{t.title}</span>
+                                  <span className={s.taskRowMeta}>
+                                    {t.minutes} {en ? 'min' : '分钟'}{stt ? ` · ${trf('已专注 {0} 次', [stt.count])} · ${Math.round(stt.minutes)} ${en ? 'min' : '分钟'}` : ''}
+                                  </span>
+                                </span>
+                                <span className={s.taskRowActions}>
+                                  <IconButton label={`开始：${t.title}`} size="sm" disabled={active} onClick={() => start(t.title, t.minutes)}>
+                                    <Play />
+                                  </IconButton>
+                                  <IconButton label="编辑" size="sm" onClick={() => openEditor(t)}>
+                                    <Pencil />
+                                  </IconButton>
+                                  <IconButton label="删除" size="sm" onClick={() => setDeleting(t)}>
+                                    <Trash2 />
+                                  </IconButton>
+                                </span>
+                              </li>
+                            )
+                          })}
+                        </ul>
+                      )
+                    )}
+                  </div>
+                )
+              })}
+            </div>
           ) : (
             <ul className={s.tasks}>
               {visibleTasks.map(t => {
@@ -704,7 +817,7 @@ function AccountFocusPage({ accountId }: { accountId: number | 'guest' }) {
                     <span className={s.taskRowBody}>
                       <span className={s.taskRowTitle}>{t.title}</span>
                       <span className={s.taskRowMeta}>
-                        {t.minutes} 分钟{stt ? ` · 已专注 ${stt.count} 次 · ${Math.round(stt.minutes)} 分钟` : ''}
+                        {t.minutes} {en ? 'min' : '分钟'}{stt ? ` · ${trf('已专注 {0} 次', [stt.count])} · ${Math.round(stt.minutes)} ${en ? 'min' : '分钟'}` : ''}
                       </span>
                     </span>
                     <span className={s.taskRowActions}>
@@ -745,7 +858,11 @@ function AccountFocusPage({ accountId }: { accountId: number | 'guest' }) {
             </span>
           </div>
           <div className={s.statsBody}>
-            <button type="button" className={s.statsDetailLink} onClick={() => navigate('/pomodoro?view=stats')}>
+            <button
+              type="button"
+              className={s.statsDetailLink}
+              onClick={() => navigate(activeSet === 'all' ? '/pomodoro?view=stats' : `/pomodoro?view=stats&set=${encodeURIComponent(activeSet)}`)}
+            >
               <BarChart3 size={15} aria-hidden />
               <span>{en ? 'Full day / week / month study summary' : '查看每日／每周／每月学习汇总'}</span>
               <ArrowUpRight size={15} aria-hidden />
@@ -796,20 +913,16 @@ function AccountFocusPage({ accountId }: { accountId: number | 'guest' }) {
                 </ul>
               </div>
             )}
-            {distribution.length > 0 && (
-              <ul className={s.dist}>
-                {distribution.map(d => (
-                  <li key={d.taskName} className={s.distRow}>
-                    <span className={s.distName}>{d.taskName}</span>
-                    <span className={s.distVal}>
-                      {Math.round(d.minutes)} 分钟 · {d.percentage}%
-                    </span>
-                    <span className={s.distTrack}>
-                      <span className={s.distFill} style={{ width: `${d.percentage}%`, display: 'block' }} />
-                    </span>
-                  </li>
-                ))}
-              </ul>
+            {pieData.slices.length > 0 && (
+              <div className={s.piePreview}>
+                <h3 className={s.historyTitle}>{en ? 'Focus breakdown' : '专注分布'}</h3>
+                <FocusPieChart
+                  compact
+                  en={en}
+                  items={pieData.slices}
+                  totalMinutes={pieData.totalMinutes}
+                />
+              </div>
             )}
           </div>
         </section>
@@ -839,32 +952,32 @@ function AccountFocusPage({ accountId }: { accountId: number | 'guest' }) {
         open={editing !== null}
         onOpenChange={v => !v && setEditing(null)}
         width={28}
-        title={editing === 'new' ? '新建专注任务' : '编辑专注任务'}
+        title={editing === 'new' ? tr('新建待办') : tr('编辑待办')}
         footer={
           <>
             <Button variant="ghost" onClick={() => setEditing(null)}>
-              取消
+              {tr('取消')}
             </Button>
             <Button variant="primary" onClick={saveTask}>
-              保存
+              {tr('保存')}
             </Button>
           </>
         }
       >
         <div className={s.dialogForm}>
-          <Field label="任务名称" htmlFor="ft-title">
-            <Input id="ft-title" value={form.title} placeholder="例如：英语单词、计算机网络" onChange={e => setForm({ ...form, title: e.target.value })} autoFocus />
+          <Field label={tr('待办名称')} htmlFor="ft-title">
+            <Input id="ft-title" value={form.title} placeholder={tr('例如：第 1 章 Context Engineering · 40 分钟')} onChange={e => setForm({ ...form, title: e.target.value })} autoFocus />
           </Field>
           <div className={s.dialogFormRow}>
-            <Field label="时长（分钟）" htmlFor="ft-min">
+            <Field label={tr('时长（分钟）')} htmlFor="ft-min">
               <Input id="ft-min" type="number" min={1} max={MAX_FOCUS_MINUTES} value={form.minutes} onChange={e => setForm({ ...form, minutes: Number(e.target.value) })} />
             </Field>
-            <Field label="清单">
-              <Select ariaLabel="所属清单" value={form.setId} onValueChange={v => setForm({ ...form, setId: v })} options={sets.map(x => ({ value: x.id, label: x.name }))} />
+            <Field label={tr('所属待办集')}>
+              <Select ariaLabel={tr('所属待办集')} value={form.setId} onValueChange={v => setForm({ ...form, setId: v })} options={sets.map(x => ({ value: x.id, label: x.name }))} />
             </Field>
           </div>
-          <Field label="颜色">
-            <div className={s.swatches} role="radiogroup" aria-label="颜色">
+          <Field label={tr('颜色')}>
+            <div className={s.swatches} role="radiogroup" aria-label={tr('颜色')}>
               {SWATCHES.map(c => (
                 <button
                   key={c}
@@ -885,33 +998,66 @@ function AccountFocusPage({ accountId }: { accountId: number | 'guest' }) {
       <Dialog
         open={setDialog}
         onOpenChange={setSetDialog}
-        width={24}
-        title="新建清单"
+        width={26}
+        title={tr('新建待办集')}
         footer={
           <>
             <Button variant="ghost" onClick={() => setSetDialog(false)}>
-              取消
+              {tr('取消')}
             </Button>
             <Button variant="primary" onClick={addSet} disabled={!newSet.trim()}>
-              创建
+              {tr('创建')}
             </Button>
           </>
         }
       >
-        <Field label="清单名称" htmlFor="ft-set">
-          <Input id="ft-set" autoFocus value={newSet} placeholder="例如：期末复习、英语学习" onChange={e => setNewSet(e.target.value)} onKeyDown={e => e.key === 'Enter' && addSet()} />
-        </Field>
+        <div className={s.dialogForm}>
+          <Field label={tr('待办集名称')} htmlFor="ft-set">
+            <Input id="ft-set" autoFocus value={newSet} placeholder={tr('例如：学习 Agent、期末复习')} onChange={e => setNewSet(e.target.value)} onKeyDown={e => e.key === 'Enter' && addSet()} />
+          </Field>
+          <Field label={tr('主题色')}>
+            <div className={s.swatches} role="radiogroup" aria-label={tr('主题色')}>
+              {SWATCHES.map(c => (
+                <button
+                  key={c}
+                  type="button"
+                  role="radio"
+                  aria-checked={newSetColor === c}
+                  aria-label={`主题色 ${SWATCHES.indexOf(c) + 1}`}
+                  className={s.swatch}
+                  style={{ '--swatch': c } as CSSProperties}
+                  onClick={() => setNewSetColor(c)}
+                />
+              ))}
+            </div>
+          </Field>
+        </div>
       </Dialog>
 
       <Confirm
         open={!!deleting}
         onOpenChange={v => !v && setDeleting(null)}
         tone="danger"
-        title="删除这个专注任务？"
-        description={`「${deleting?.title ?? ''}」会从清单里移除，已有的专注记录不会删除。`}
-        confirmLabel="删除"
+        title={tr('删除这个待办？')}
+        description={trf('「{0}」会从待办列表移除，已有的专注记录不会删除。', [deleting?.title ?? ''])}
+        confirmLabel={tr('删除')}
         onConfirm={() => {
           if (deleting) setTasks(prev => prev.filter(t => t.id !== deleting.id))
+        }}
+      />
+
+      <Confirm
+        open={!!deletingSet}
+        onOpenChange={v => !v && setDeletingSet(null)}
+        tone="danger"
+        title={tr('删除这个待办集？')}
+        description={trf('「{0}」下的待办会移回「独立待办」，已有的专注记录会保留。', [deletingSet?.name ?? ''])}
+        confirmLabel={tr('删除')}
+        onConfirm={() => {
+          if (!deletingSet) return
+          setTasks(prev => prev.map(t => (t.setId === deletingSet.id ? { ...t, setId: DEFAULT_SET_ID } : t)))
+          setSets(prev => prev.filter(x => x.id !== deletingSet.id))
+          if (activeSet === deletingSet.id) setActiveSet('all')
         }}
       />
     </div>
@@ -982,9 +1128,33 @@ function FocusTimerControls({
   const breakDuration = usePomodoroStore(st => st.breakDuration)
   const needsOvertimeConfirm = usePomodoroStore(st => st.needsOvertimeConfirm)
   const currentTask = usePomodoroStore(st => st.currentTask)
+  const [breakMenuOpen, setBreakMenuOpen] = useState(false)
+  const breakWrapRef = useRef<HTMLDivElement | null>(null)
 
   const active = isRunning || isPaused
   const isBreak = timerMode === 'break'
+
+  useEffect(() => {
+    if (!breakMenuOpen) return
+    const onPointerDown = (e: PointerEvent) => {
+      if (breakWrapRef.current && !breakWrapRef.current.contains(e.target as Node)) {
+        setBreakMenuOpen(false)
+      }
+    }
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setBreakMenuOpen(false)
+    }
+    document.addEventListener('pointerdown', onPointerDown)
+    document.addEventListener('keydown', onKeyDown)
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown)
+      document.removeEventListener('keydown', onKeyDown)
+    }
+  }, [breakMenuOpen])
+
+  const updateBreakMinutes = (mins: number) => {
+    usePomodoroStore.getState().setBreakDuration(mins)
+  }
 
   return (
     <>
@@ -1017,11 +1187,65 @@ function FocusTimerControls({
         {!active ? (
           <>
             <Button variant="primary" size="lg" icon={<Play />} className={s.big} disabled={startDisabled} onClick={onStart}>
-              开始专注
+              {tr('开始专注')}
             </Button>
-            <Button variant="secondary" size="lg" icon={<Coffee />} onClick={() => onStartBreak(breakDuration)}>
-              休息 {breakDuration} 分钟
-            </Button>
+            <div ref={breakWrapRef} className={s.breakSplit}>
+              <button
+                type="button"
+                className={s.breakMainBtn}
+                onClick={() => {
+                  setBreakMenuOpen(false)
+                  onStartBreak(breakDuration)
+                }}
+              >
+                <Coffee size={16} aria-hidden />
+                <span>{en ? `Break ${breakDuration} min` : `休息 ${breakDuration} 分钟`}</span>
+              </button>
+              <button
+                type="button"
+                className={s.breakGearBtn}
+                aria-label={tr('调整休息时长')}
+                aria-expanded={breakMenuOpen}
+                onClick={() => setBreakMenuOpen(open => !open)}
+              >
+                <ChevronDown size={15} aria-hidden />
+              </button>
+              {breakMenuOpen && (
+                <div
+                  className={s.breakPopover}
+                  role="dialog"
+                  aria-label={tr('休息时长设置')}
+                >
+                  <div className={s.breakPopoverHead}>
+                    <span>{tr('休息时长')}</span>
+                    <strong>{breakDuration} {en ? 'min' : '分钟'}</strong>
+                  </div>
+                  <input
+                    type="range"
+                    min={1}
+                    max={30}
+                    step={1}
+                    value={breakDuration}
+                    aria-label={tr('自定义休息分钟数')}
+                    className={s.breakSlider}
+                    onChange={e => updateBreakMinutes(Number(e.target.value))}
+                  />
+                  <div className={s.breakPresetRow}>
+                    {BREAK_PRESETS.map(preset => (
+                      <button
+                        key={preset}
+                        type="button"
+                        className={s.breakPresetChip}
+                        data-active={breakDuration === preset || undefined}
+                        onClick={() => updateBreakMinutes(preset)}
+                      >
+                        {preset}m
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
           </>
         ) : needsOvertimeConfirm ? null : (
           <>

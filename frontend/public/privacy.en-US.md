@@ -6,6 +6,8 @@ When you use an AI provider you configure, relevant chats or analysis content is
 
 Your configured API keys are encrypted at rest. Keep them secure and revoke them if compromised.
 
+Once a model is configured, personalized lesson preparation, post-lesson consolidation, and nightly note diagnosis may continue running in the background after you leave, using your configured primary model to analyze relevant material excerpts, recent notes, learning records, or conversation summaries and consuming your model quota. Nightly memory consolidation uses templates by default; if an instance explicitly enables nightly memory model analysis, recent questions and answers may also be analyzed. Automatically consolidated memories can be reviewed, edited, or reverted on the Memory page.
+
 Connections to third-party apps such as ChatGPT require your explicit authorization; you can revoke authorized connections in Settings.
 
 ## Exporting data and deleting your account

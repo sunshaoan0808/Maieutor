@@ -1,7 +1,7 @@
 .viewport {
   position: relative;
   width: 100%;
-  height: clamp(360px, 58vh, 540px);
+  height: var(--mx-mindmap-height, clamp(360px, 58vh, 540px));
   overflow: hidden;
   background-color: var(--mx-surface);
   background-image: radial-gradient(var(--mx-hairline) 1px, transparent 1px);
@@ -39,8 +39,29 @@
   cursor: pointer;
 }
 
-.nodeGroup[data-collapsible='true']:hover .nodeBox {
+.nodeGroup[data-collapsible='true']:hover .nodeBox,
+.nodeGroup[data-editable='true']:hover .nodeBox {
   filter: brightness(0.97);
+}
+
+.nodeGroup[data-editable='true'] {
+  cursor: pointer;
+}
+
+.metaBadge {
+  cursor: pointer;
+}
+
+.metaBadge:hover rect {
+  filter: brightness(0.94);
+}
+
+.relationsLayer {
+  pointer-events: stroke;
+}
+
+.relationGroup {
+  cursor: pointer;
 }
 
 .toggleCircle {
@@ -49,6 +70,157 @@
 
 .nodeGroup[data-collapsible='true']:hover .toggleCircle {
   stroke-width: 1.8;
+}
+
+.viewport .relToggle {
+  position: absolute;
+  left: 10px;
+  bottom: 8px;
+  z-index: 2;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 1.5rem;
+  padding: 0 9px;
+  border-radius: 999px;
+  border: 1px solid var(--mx-hairline);
+  background: var(--mx-glass-strong, var(--mx-surface));
+  backdrop-filter: var(--mx-glass-blur, blur(14px));
+  -webkit-backdrop-filter: var(--mx-glass-blur, blur(14px));
+  color: var(--mx-text-3);
+  font-family: var(--mx-font-sans);
+  font-size: 11px;
+  line-height: 1;
+  cursor: pointer;
+  transition: border-color 140ms ease, color 140ms ease, background 140ms ease;
+}
+
+.viewport .relToggle[data-active='true'] {
+  border-color: var(--mx-evidence, #b4691e);
+  color: var(--mx-evidence, #b4691e);
+}
+
+.inspectorCard {
+  position: absolute;
+  left: 12px;
+  top: 12px;
+  z-index: 4;
+  width: min(320px, calc(100% - 24px));
+  max-height: calc(100% - 56px);
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--mx-border);
+  background: var(--mx-raised, var(--mx-surface));
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.14);
+  color: var(--mx-text);
+  user-select: text;
+  cursor: default;
+}
+
+.inspectorHead {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.inspectorTitle {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 1.4;
+  color: var(--mx-text);
+}
+
+.viewport .inspectorClose {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--mx-text-3);
+  cursor: pointer;
+}
+
+.viewport .inspectorClose:hover {
+  background: var(--mx-sunken);
+  color: var(--mx-text);
+}
+
+.inspectorImageWrap {
+  position: relative;
+  border-radius: 7px;
+  overflow: hidden;
+  border: 1px solid var(--mx-hairline);
+  background: var(--mx-sunken);
+}
+
+.inspectorImage {
+  display: block;
+  width: 100%;
+  max-height: 180px;
+  object-fit: contain;
+  cursor: zoom-in;
+}
+
+.viewport .inspectorZoomBtn {
+  position: absolute;
+  right: 6px;
+  bottom: 6px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  border: 1px solid var(--mx-hairline);
+  background: var(--mx-glass-strong, rgba(255, 255, 255, 0.88));
+  color: var(--mx-text);
+  cursor: pointer;
+}
+
+.inspectorCaption {
+  font-size: 11px;
+  color: var(--mx-text-3);
+  line-height: 1.4;
+}
+
+.inspectorDetail {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--mx-text-2);
+  white-space: pre-wrap;
+}
+
+.viewport .inspectorLink {
+  align-self: flex-start;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 1.625rem;
+  padding: 0 8px;
+  border-radius: 6px;
+  border: 1px solid var(--mx-hairline);
+  background: var(--mx-sunken);
+  color: var(--mx-text-2);
+  font-size: 11.5px;
+  cursor: pointer;
+}
+
+.viewport .inspectorLink:hover {
+  color: var(--mx-text);
+  border-color: var(--mx-border);
 }
 
 .hint {
@@ -66,4 +238,271 @@
   font-size: 11px;
   pointer-events: none;
   font-variant-numeric: tabular-nums;
+}
+
+/* In-place direct multiline node editor overlaid directly on the SVG node box (z-index: 8) */
+.inlineNodeInput {
+  position: absolute;
+  z-index: 8;
+  box-sizing: border-box;
+  margin: 0;
+  padding: 5px 10px;
+  border-radius: 9px;
+  border: 1.5px solid var(--mx-focus-color);
+  background: var(--mx-raised);
+  color: var(--mx-text);
+  font-family: var(--mx-font-sans);
+  line-height: 1.45;
+  white-space: pre-wrap;
+  word-break: break-word;
+  overflow-wrap: anywhere;
+  overflow-x: hidden;
+  overflow-y: auto;
+  resize: none;
+  outline: none;
+  box-shadow:
+    0 0 0 3.5px var(--mx-live-soft),
+    0 10px 24px -6px rgba(0, 0, 0, 0.2);
+}
+
+:global([data-mx-theme='dark']) .inlineNodeInput,
+:global([data-theme='dark']) .inlineNodeInput,
+:global(.dark) .inlineNodeInput {
+  border-color: var(--mx-focus-color);
+  background: var(--mx-raised);
+  color: var(--mx-text);
+  box-shadow:
+    0 0 0 3.5px var(--mx-live-soft),
+    0 10px 24px -6px rgba(0, 0, 0, 0.52);
+}
+
+/* Ultra-compact node-anchored floating capsule (z-index: 6) */
+.nodeMicroBar {
+  position: absolute;
+  z-index: 6;
+  transform: translateX(-50%);
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  height: 30px;
+  padding: 0 4px;
+  border-radius: 999px;
+  border: 0.5px solid rgba(0, 0, 0, 0.09);
+  background: rgba(255, 255, 255, 0.88);
+  backdrop-filter: blur(20px) saturate(165%);
+  -webkit-backdrop-filter: blur(20px) saturate(165%);
+  box-shadow:
+    inset 0 1px 0 0 rgba(255, 255, 255, 0.6),
+    0 8px 22px -6px rgba(0, 0, 0, 0.18);
+  color: var(--mx-text);
+  cursor: default;
+  user-select: none;
+  white-space: nowrap;
+}
+
+:global([data-mx-theme='dark']) .nodeMicroBar,
+:global([data-theme='dark']) .nodeMicroBar,
+:global(.dark) .nodeMicroBar {
+  border-color: rgba(255, 255, 255, 0.14);
+  background: rgba(40, 40, 44, 0.88);
+  box-shadow:
+    inset 0 1px 0 0 rgba(255, 255, 255, 0.14),
+    0 10px 26px -6px rgba(0, 0, 0, 0.52);
+}
+
+.viewport .microBtn,
+.historyPill .microBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  height: 22px;
+  padding: 0 7px;
+  border-radius: 999px;
+  border: none;
+  background: transparent;
+  color: var(--mx-text);
+  font-family: var(--mx-font-sans);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1;
+  cursor: pointer;
+  transition: background 120ms ease, color 120ms ease, transform 90ms ease;
+}
+
+.viewport .microBtn:hover:not(:disabled),
+.historyPill .microBtn:hover:not(:disabled) {
+  background: rgba(0, 0, 0, 0.065);
+}
+
+:global([data-mx-theme='dark']) .viewport .microBtn:hover:not(:disabled),
+:global([data-theme='dark']) .viewport .microBtn:hover:not(:disabled),
+:global(.dark) .viewport .microBtn:hover:not(:disabled),
+:global([data-mx-theme='dark']) .historyPill .microBtn:hover:not(:disabled),
+:global([data-theme='dark']) .historyPill .microBtn:hover:not(:disabled),
+:global(.dark) .historyPill .microBtn:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.11);
+}
+
+.viewport .microBtn:active:not(:disabled),
+.historyPill .microBtn:active:not(:disabled) {
+  transform: scale(0.95);
+}
+
+.viewport .microBtn:disabled,
+.historyPill .microBtn:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+
+.viewport .microBtnDanger,
+.historyPill .microBtnDanger {
+  color: #c9342c;
+}
+
+.viewport .microBtnDanger:hover:not(:disabled),
+.historyPill .microBtnDanger:hover:not(:disabled) {
+  background: rgba(220, 53, 45, 0.1);
+}
+
+:global([data-mx-theme='dark']) .viewport .microBtnDanger,
+:global([data-theme='dark']) .viewport .microBtnDanger,
+:global(.dark) .viewport .microBtnDanger,
+:global([data-mx-theme='dark']) .historyPill .microBtnDanger,
+:global([data-theme='dark']) .historyPill .microBtnDanger,
+:global(.dark) .historyPill .microBtnDanger {
+  color: #ff6961;
+}
+
+.microSep {
+  width: 1px;
+  height: 13px;
+  background: rgba(0, 0, 0, 0.08);
+  margin: 0 1px;
+}
+
+:global([data-mx-theme='dark']) .microSep,
+:global([data-theme='dark']) .microSep,
+:global(.dark) .microSep {
+  background: rgba(255, 255, 255, 0.12);
+}
+
+/* Optional tiny note popover — only shown if the user clicks 注 (z-index: 7) */
+.noteMiniPopover {
+  position: absolute;
+  z-index: 7;
+  width: 248px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px;
+  border-radius: 10px;
+  border: 0.5px solid rgba(0, 0, 0, 0.1);
+  background: rgba(255, 255, 255, 0.94);
+  backdrop-filter: blur(22px) saturate(165%);
+  -webkit-backdrop-filter: blur(22px) saturate(165%);
+  box-shadow:
+    inset 0 1px 0 0 rgba(255, 255, 255, 0.6),
+    0 14px 32px -8px rgba(0, 0, 0, 0.22);
+  color: var(--mx-text);
+  user-select: text;
+  cursor: default;
+}
+
+:global([data-mx-theme='dark']) .noteMiniPopover,
+:global([data-theme='dark']) .noteMiniPopover,
+:global(.dark) .noteMiniPopover {
+  border-color: rgba(255, 255, 255, 0.14);
+  background: rgba(44, 44, 46, 0.94);
+  box-shadow:
+    inset 0 1px 0 0 rgba(255, 255, 255, 0.14),
+    0 16px 36px -8px rgba(0, 0, 0, 0.54);
+}
+
+.noteMiniInput {
+  width: 100%;
+  box-sizing: border-box;
+  border-radius: 6px;
+  border: 0.5px solid rgba(0, 0, 0, 0.14);
+  background: var(--mx-surface);
+  color: var(--mx-text);
+  font-family: inherit;
+  font-size: 12px;
+  line-height: 1.45;
+  padding: 5px 8px;
+  outline: none;
+  resize: vertical;
+}
+
+.noteMiniInput:focus {
+  border-color: var(--mx-focus-color);
+  box-shadow: 0 0 0 3px var(--mx-live-soft);
+}
+
+.noteMiniFoot {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 5px;
+}
+
+.viewport .microBtnPrimary {
+  background: var(--mx-btn-ink-bg, var(--mx-ink));
+  color: var(--mx-on-ink);
+  box-shadow: var(--mx-btn-ink-shadow);
+}
+
+.viewport .microBtnPrimary:hover:not(:disabled) {
+  background: var(--mx-btn-ink-bg-hover, var(--mx-ink-hover));
+  color: var(--mx-on-ink);
+  box-shadow: var(--mx-btn-ink-shadow-hover);
+}
+
+/* Quiet bottom-left undo/redo pill — only visible when edits exist */
+.bottomLeftBar {
+  position: absolute;
+  left: 10px;
+  bottom: 8px;
+  z-index: 4;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.historyPill {
+  display: inline-flex;
+  align-items: center;
+  gap: 1px;
+  padding: 2px 4px;
+  border-radius: 999px;
+  border: 0.5px solid var(--mx-hairline);
+  background: var(--mx-glass-strong, var(--mx-surface));
+  backdrop-filter: var(--mx-glass-blur, blur(14px));
+  -webkit-backdrop-filter: var(--mx-glass-blur, blur(14px));
+}
+
+.viewport .relToggle:focus-visible,
+.viewport .inspectorClose:focus-visible,
+.viewport .inspectorZoomBtn:focus-visible {
+  outline: 2px solid var(--mx-focus-color);
+  outline-offset: 2px;
+}
+
+@media (max-width: 720px) {
+  .viewport {
+    height: var(--mx-mindmap-height, clamp(280px, 48vh, 400px));
+  }
+
+  .inspectorCard {
+    left: 8px;
+    right: 8px;
+    top: 8px;
+    width: auto;
+    max-height: calc(100% - 48px);
+  }
+
+  .bottomLeftBar {
+    left: 8px;
+    bottom: 6px;
+  }
 }

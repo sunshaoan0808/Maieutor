@@ -1,4 +1,5 @@
 import { apiFetch } from './apiClient'
+import type { PlanContextSources, PlanGenerateOptions } from './planApi'
 
 export interface DashboardAction {
   type: string
@@ -55,6 +56,7 @@ export interface ChapterMasteryProjection extends Partial<ChapterProgressSnapsho
   confidence: number
   observed_concepts: number
   total_concepts: number
+  recent_missed_concepts?: number
   source_counts: { quiz: number; review: number; application: number; explanation: number }
   model_version: string
   evidence_insufficient: boolean
@@ -98,7 +100,7 @@ export interface ProgressMaterialItem {
   task_completion_rate?: number
   task_type_coverage?: number
   task_execution_quality?: number
-  output_quality: number
+  output_quality: number | null
   overall_progress: number | null
   structure?: any
 }
@@ -132,6 +134,8 @@ export interface FeedbackComparison {
 }
 
 export interface OutputEvalResult {
+  feedback_status?: 'unscored' | 'unavailable' | 'reviewed'
+  output_policy?: import('./goalApi').OutputPolicy
   study_session_id?: number | null
   comparison?: FeedbackComparison | null
   next_step?: { kind: 'quiz' | 'revise'; chapter_id: number | null; material_id: number | null;
@@ -153,6 +157,9 @@ export interface OutputEvalResult {
   mastery_reason?: string
   mastery_model_version?: string | null
   mastery_projection?: { coverage: number; confidence: number; observed_concepts: number; total_concepts: number } | null
+  pilot_stage?: string | null
+  pilot_boundary?: PilotBoundaryRecord[] | null
+  pilot_case?: PilotCaseRecord[] | null
   progress_before?: ChapterProgressSnapshot | null
   progress_after?: ChapterProgressSnapshot | null
   created_at?: string
@@ -160,11 +167,11 @@ export interface OutputEvalResult {
   day_progress?: { done: number; total: number; all_done_now: boolean } | null
   task_id: number
   task_title: string
-  score: number
+  score: number | null
   strengths: string[]
   gaps: string[]
   next_actions: string[]
-  verdict: string
+  verdict: string | null
 }
 
 export async function getDashboard(): Promise<DashboardData> {
@@ -272,6 +279,36 @@ export async function adaptiveReplan(materialId: number, params?: {
   })
 }
 
+export interface PilotBoundaryQuestion {
+  boundary_type: string
+  label: string
+  question: string
+  source_hint?: string | null
+}
+
+export interface PilotBoundaryAnswerInput {
+  boundary_type: string
+  question: string
+  answer: string
+  source_hint?: string | null
+}
+
+export interface PilotBoundaryRecord extends PilotBoundaryAnswerInput {
+  label?: string
+}
+
+export interface PilotCaseElementInput {
+  key: string
+  label?: string
+  answer: string
+}
+
+export interface PilotCaseRecord {
+  key: string
+  label: string
+  answer: string
+}
+
 export interface OutputEvaluateInput {
   task_id: number
   output_text: string
@@ -280,6 +317,31 @@ export interface OutputEvaluateInput {
   study_session_id?: number
   task_version?: number
   attempt_id?: string
+  boundary_answers?: PilotBoundaryAnswerInput[]
+  case_elements?: PilotCaseElementInput[]
+}
+
+export async function getPilotBoundaryQuestions(
+  taskId: number, outputText: string,
+): Promise<PilotBoundaryQuestion[]> {
+  const response = await apiFetch<{ questions?: PilotBoundaryQuestion[] }>('/api/learning/pilot-boundary-questions', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ task_id: taskId, output_text: outputText }),
+    timeoutMs: 70_000, quiet: true,
+  })
+  const questions = response?.questions
+  if (!Array.isArray(questions) || questions.length !== 3
+    || questions.some(item => !item?.boundary_type || !item?.question)) {
+    throw new Error('Invalid boundary questions')
+  }
+  return questions
+}
+
+export interface OutputSubmissionInput extends Omit<OutputEvaluateInput, 'mark_task_completed' | 'attempt_id' | 'boundary_answers' | 'case_elements'> {
+  task_version: number
+  mark_task_completed?: boolean
+  expected_policy?: import('./goalApi').OutputPolicy
 }
 
 export interface InterviewAttemptRecord {
@@ -292,8 +354,8 @@ export interface InterviewAttemptRecord {
   followup_question: string
   followup_answer: string
   hint_used: boolean
-  score: number
-  verdict: string
+  score: number | null
+  verdict: string | null
   strengths: string[]
   gaps: string[]
   next_actions: string[]
@@ -317,8 +379,14 @@ export async function confirmInterviewRemediation(
 }
 
 export async function getTaskEvaluations(taskId: number): Promise<OutputEvalResult[]> {
-  const response = await apiFetch<{ evaluations: OutputEvalResult[] }>(`/api/learning/evaluations?task_id=${taskId}`)
+  const response = await apiFetch<{ evaluations: OutputEvalResult[] }>(`/api/learning/evaluations?task_id=${taskId}&output_only=true`)
   return response.evaluations
+}
+
+export function requestOutputFeedback(attemptId: string): Promise<OutputEvalResult> {
+  return apiFetch(`/api/learning/output-submissions/${encodeURIComponent(attemptId)}/feedback`, {
+    method: 'POST', quiet: true, timeoutMs: 70_000,
+  })
 }
 
 export async function evaluateTaskOutput(data: OutputEvaluateInput): Promise<OutputEvalResult> {
@@ -348,6 +416,13 @@ export async function startLearningPipeline(materialId: number): Promise<Learnin
   return apiFetch<LearningAnalysisResponse>(`/api/learning/materials/${materialId}/start-learning`, { method: 'POST' })
 }
 
+export function scheduleMaterialRoute(materialId: number, chapterIds: number[]) {
+  return apiFetch<{ status: 'pending' | 'already_planned'; proposal_id: number | null }>(
+    `/api/learning/materials/${materialId}/route-schedule`,
+    { method: 'POST', body: JSON.stringify({ chapter_ids: chapterIds }) },
+  )
+}
+
 // Batch endpoint only analyzes materials and returns drafts. Creating goals/tasks
 // requires explicit per-proposal confirmation; it does NOT auto-create tasks.
 export type BatchLearningResult = Partial<LearningAnalysisResponse> & {
@@ -368,13 +443,25 @@ export async function startBatchLearningPipeline(materialIds: number[]): Promise
   })
 }
 
-export async function generateDailyPlan(date: string): Promise<{
+export interface DailyPlanGenerateResponse {
   date: string
   content: string
   item_count: number
   base_version: number
   saved: false
   items: Array<{ type: string; emoji: string; label: string; priority: number; id: number }>
-}> {
-  return await apiFetch(`/api/plans/generate/${date}`, { method: 'POST' })
+  generator?: 'llm' | 'rules' | string
+  fallback_reason?: string | null
+  context_sources?: PlanContextSources
+}
+
+export async function generateDailyPlan(
+  date: string,
+  options?: PlanGenerateOptions,
+): Promise<DailyPlanGenerateResponse> {
+  const hasBody = Boolean(options && (options.mode || options.focus_hint))
+  return await apiFetch<DailyPlanGenerateResponse>(`/api/plans/generate/${date}`, {
+    method: 'POST',
+    ...(hasBody ? { body: JSON.stringify(options) } : {}),
+  })
 }

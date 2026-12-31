@@ -28,6 +28,7 @@ from app.services.obsidian_sync_service import (
     sync_vault,
 )
 from app.services import obsidian_schedule_service as vault_schedule
+from app.utils.demo_guard import ensure_not_locked_demo_account
 from app.utils.error_safety import redact_sensitive_text
 from app.services.knowledge_source_service import register_note_source
 router = APIRouter()
@@ -252,6 +253,7 @@ async def enroll_vault_schedule(
     body: VaultScheduleRequest,
     db: AsyncSession = Depends(get_db), current_user: User = Depends(get_current_user),
 ):
+    ensure_not_locked_demo_account(current_user, "配置外部 Vault 定时同步")
     if len(body.vault_ref) > 512:
         raise HTTPException(422, "Vault 相对路径过长")
     try:
@@ -265,6 +267,7 @@ async def control_vault_schedule(
     connection_id: str, body: VaultScheduleAction,
     db: AsyncSession = Depends(get_db), current_user: User = Depends(get_current_user),
 ):
+    ensure_not_locked_demo_account(current_user, "管理外部 Vault 定时同步")
     if body.action in {"resume", "run_now"}:
         require_vault_schedule()
     return await vault_schedule.control(db, current_user.id, connection_id, body.action, body.interval_minutes)
@@ -282,6 +285,7 @@ async def sync_obsidian_vault(
     以 vault 相对路径为幂等键：新文件创建、变化更新、未变跳过；
     同步的笔记自动挂概念图。生产环境或非本机访问时需配置 OBSIDIAN_VAULT_ROOT 白名单。
     """
+    ensure_not_locked_demo_account(current_user, "触发外部 Vault 同步")
     try:
         stats = await sync_vault(
             db, int(current_user.id), body.vault_path,

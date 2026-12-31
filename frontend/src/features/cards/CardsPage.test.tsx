@@ -9,6 +9,7 @@ import { CardsPage } from './CardsPage'
 import { TooltipProvider } from '../../ui'
 import { db, openStudyDatabase, closeStudyDatabase } from '../../db/studyDb'
 import { syncEngine } from '../../sync/SyncEngine'
+import { registerSyncEngine } from '../../sync/syncBridge'
 import { createLocalAnkiCard } from '../../services/offlineAnki'
 import { localStudyCard, offlineSessionQueue } from './cardModel'
 
@@ -40,6 +41,7 @@ beforeEach(async () => {
   vi.spyOn(syncEngine, 'syncAll').mockResolvedValue()
   const offline = { status: 'offline' as const, online: false, failedCount: 0, conflictCount: 0 }
   vi.spyOn(syncEngine, 'getSnapshot').mockReturnValue(offline)
+  registerSyncEngine(syncEngine)
   vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
   vi.stubGlobal('matchMedia', () => ({ matches: true }))
   client = new QueryClient({ defaultOptions: { queries: { retry: false } } })

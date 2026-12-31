@@ -28,7 +28,7 @@ function classifyText(source: string, upstreamStatus?: number | null, code?: unk
   if (/network|connect(?:ion)?[_ -]?(?:error|failed|refused)|无法连接到 ai|连不上服务器|网络错误|dns/.test(source)) {
     return systemError('无法连接到模型服务', '检查网络和模型设置中的服务地址，然后重新尝试。')
   }
-  if (upstreamStatus === 404 || /model_not_found|model not found|模型不存在|没有返回内容|返回空响应|选择模型/.test(source)) {
+  if (upstreamStatus === 404 || /model_not_found|model_not_available|model_not_supported|empty_response|model not found|模型不存在|没有返回内容|没有返回回复内容|返回空响应|选择模型/.test(source)) {
     return systemError('当前模型不可用', '在模型设置中选择供应商支持的模型并测试连接。')
   }
   if (/context[_ -]?(?:length|limit)|上下文上限/.test(source)) {
@@ -37,9 +37,16 @@ function classifyText(source: string, upstreamStatus?: number | null, code?: unk
   if ((typeof upstreamStatus === 'number' && upstreamStatus >= 500) || /provider_unavailable|upstream_error|服务暂时不可用/.test(source)) {
     return systemError('模型服务暂时不可用', '稍后重新尝试，或在模型设置中切换到其他可用连接。')
   }
+  if (/digest_output_invalid/.test(source)) {
+    return systemError('模型本次生成的摘要格式不完整', '系统将自动重试。若多次失败，可在模型设置中切换更稳定的模型。')
+  }
+  if (/digest_task_failed/.test(source)) {
+    return systemError('模型连接正常，本次长对话摘要生成失败', '系统将自动重试。若多次失败，可在模型设置中切换更稳定的模型。')
+  }
   if (/unknown_provider|provider_configuration|invalid_provider_response|invalid_(?:base_)?url|base url|数据格式|有效 json/.test(source)) {
     return systemError('无法验证模型连接设置', '检查供应商、服务地址和接口协议，并测试连接。')
   }
+  if (/internal_storage_error|内部数据错误/.test(source)) return systemError('保存结果时发生内部数据错误', '无需更换模型或 API Key，请查看服务端日志后重试。')
   if (/digest_interrupted/.test(source)) return systemError('上一次对话摘要任务中断。', '请等待系统重试。若任务已暂停，可在 AI 设置中手动重试。')
   return null
 }

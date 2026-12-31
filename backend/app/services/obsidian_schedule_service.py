@@ -29,6 +29,7 @@ PROVIDER = "obsidian_server"
 CAPABILITY = "vault:read"
 LEASE_SECONDS = 300
 POLL_SECONDS = 10
+MAX_IDLE_POLL_SECONDS = 60
 SUMMARY_FIELDS = ("scanned", "created", "updated", "skipped", "failed", "truncated", "renamed", "missing", "conflicted")
 
 
@@ -336,9 +337,16 @@ async def run_once(session_factory) -> bool:
 
 
 async def run_scheduler(session_factory) -> None:
+    base_interval = max(0.1, float(POLL_SECONDS))
+    max_idle_interval = max(base_interval, float(MAX_IDLE_POLL_SECONDS))
+    current_interval = base_interval
     while True:
+        had_work = False
         try:
-            await run_once(session_factory)
+            had_work = bool(await run_once(session_factory))
         except Exception as exc:
             logger.warning("Vault scheduling failed (%s)", type(exc).__name__)
-        await asyncio.sleep(POLL_SECONDS)
+        current_interval = (
+            base_interval if had_work else min(max_idle_interval, current_interval * 2.0)
+        )
+        await asyncio.sleep(current_interval)

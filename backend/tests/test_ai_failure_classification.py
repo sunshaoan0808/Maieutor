@@ -72,3 +72,22 @@ def test_stream_error_events_are_actionable(codec, event):
     assert failure.code == failure.upstream_code == "insufficient_quota"
     assert not failure.retryable
     assert "private-prompt" not in str(caught.value)
+
+
+def test_sqlalchemy_error_is_not_misclassified_as_provider_failure():
+    from sqlalchemy.exc import IntegrityError
+
+    error = IntegrityError(
+        "INSERT INTO chat_memory_events (message_id) VALUES (0)",
+        {"message_id": 0},
+        Exception("FOREIGN KEY constraint failed: quota exceeded invalid api key"),
+    )
+    failure = classify_ai_failure(error)
+    assert failure.code == "internal_storage_error"
+    assert not failure.retryable
+    assert not failure.configuration
+    assert failure.upstream_status is None
+    assert failure.upstream_code is None
+    assert "INSERT" not in repr(failure)
+    assert "chat_memory_events" not in repr(failure)
+

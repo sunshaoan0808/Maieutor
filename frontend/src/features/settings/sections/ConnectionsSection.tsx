@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Copy, Unplug } from 'lucide-react'
-import { Badge, Button, Confirm, Empty, Notice, RadioCards, Segmented, Skeleton, toast } from '../../../ui'
+import { Badge, Button, Confirm, Empty, Notice, Segmented, Skeleton, toast } from '../../../ui'
 import { ApiRequestError, getApiErrorMessage } from '../../../services/apiClient'
 import {
   disconnectApp,
@@ -9,12 +9,6 @@ import {
   setConnectionLifetime,
   type ConnectedApp,
 } from '../../../services/oauthApi'
-import {
-  getExternalChatSettings,
-  setExternalChatMemorySource,
-  type ExternalChatMemorySource,
-} from '../../../services/externalChatApi'
-import { captureApiSession, type ApiSessionScope } from '../../../services/sessionScope'
 import { useAuthStore } from '../../../stores/authStore'
 import { formatStamp, shortDate } from '../../../lib/dates'
 import { lifetimeLabel, scopeShort } from '../../oauth/oauthText'
@@ -117,92 +111,6 @@ function Connection({ app, options }: { app: ConnectedApp; options: number[] }) 
   )
 }
 
-const memorySourceLabel = (source: ExternalChatMemorySource) =>
-  source === 'internal' ? '由启问提炼' : '由 ChatGPT 提供'
-
-/** Keep selection at the last confirmed server value, including while saving. */
-function MemorySourceSettings({ userId }: { userId: number }) {
-  const client = useQueryClient()
-  const session = captureApiSession()
-  const queryKey = ['external-chat', 'settings', userId] as const
-  const settings = useQuery({
-    queryKey,
-    queryFn: ({ signal }) => getExternalChatSettings(signal, session),
-    retry: false,
-  })
-  const save = useMutation({
-    mutationFn: ({ source, session: scope }: { source: ExternalChatMemorySource; session: ApiSessionScope }) =>
-      setExternalChatMemorySource(source, scope),
-    onMutate: () => client.cancelQueries({ queryKey, exact: true }),
-    onSuccess: (value, { session: scope }) => {
-      if (scope.signal.aborted) return
-      client.setQueryData(queryKey, value)
-      toast.success('已保存记忆来源')
-    },
-    onError: (error, { session: scope }) => {
-      if (!scope.signal.aborted) toast.error(getApiErrorMessage(error, '保存记忆来源失败'))
-    },
-  })
-
-  if (settings.isPending) {
-    return <Group title="同步聊天的记忆来源"><Skeleton height={56} /></Group>
-  }
-  if (settings.isError) {
-    return (
-      <Group title="同步聊天的记忆来源">
-        <Notice
-          tone="danger"
-          title="读取记忆来源失败"
-          actions={<Button size="sm" onClick={() => void settings.refetch()}>重试</Button>}
-        >
-          {getApiErrorMessage(settings.error, '请稍后再试。')}
-        </Notice>
-      </Group>
-    )
-  }
-
-  return (
-    <Group
-      title="同步聊天的记忆来源"
-      desc="仅影响此账号后续同步时的记忆处理。聊天原文仍正常同步；切换不会自动重提炼或迁移历史聊天。"
-    >
-      <RadioCards<ExternalChatMemorySource>
-        ariaLabel="同步聊天的记忆来源"
-        value={settings.data.memory_source}
-        onValueChange={source => {
-          if (save.isPending || session.signal.aborted || session.userId !== userId || source === settings.data.memory_source) return
-          save.mutate({ source, session })
-        }}
-        options={[
-          {
-            value: 'internal',
-            title: '由启问提炼',
-            description: '默认方式。启问使用你配置的 AI 提炼记忆，可能产生模型费用；未配置可用 AI 时按规则处理。',
-            disabled: save.isPending,
-          },
-          {
-            value: 'mcp',
-            title: '由 ChatGPT 提供',
-            description: 'ChatGPT 需通过 MCP 提交结构化学习摘要（checkpoint）。启问仅校验并保存待确认记忆，不调用自己的模型；未提交摘要时不会自动回退到内部提炼。',
-            disabled: save.isPending,
-          },
-        ]}
-      />
-      <Rows>
-        <Row
-          label="当前已保存"
-          hint={save.isPending ? '正在保存，请稍候…' : memorySourceLabel(settings.data.memory_source)}
-        />
-      </Rows>
-      {save.isError && (
-        <Notice tone="danger" title="保存记忆来源失败">
-          {getApiErrorMessage(save.error, '请稍后再试。')} 当前仍显示上次确认的设置，可重新选择后重试。
-        </Notice>
-      )}
-    </Group>
-  )
-}
-
 /** OAuth connections this account granted to MCP clients such as ChatGPT. */
 export function ConnectionsSection() {
   const userId = useAuthStore(state => state.user?.id)
@@ -257,7 +165,6 @@ export function ConnectionsSection() {
           </Rows>
         )}
       </Group>
-      {userId !== undefined && <MemorySourceSettings key={userId} userId={userId} />}
       {userId !== undefined && <PersonalTokensSection key={`tokens:${userId}`} />}
       <Group title="连接一个新应用">
         <McpAddress />

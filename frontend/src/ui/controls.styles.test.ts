@@ -79,9 +79,9 @@ describe('static CSS state cascade contracts', () => {
     expect(style['box-shadow']).toContain('var(--mx-shadow-md)')
   })
   it('all Button variants suppress hover/press changes while busy', () => {
-    // :global is only used for a primary shadow override (not interaction).
+    // :global is only used for theme overrides (not interaction).
     const css = controls.replace(/:global\([^)]*\)\s*\.primary\s*\{[^}]*\}/g, '')
-    for (const variant of ['primary', 'secondary', 'ghost', 'soft', 'evidence', 'danger', 'dangerSolid']) {
+    for (const variant of ['primary', 'secondary', 'ghost', 'soft', 'evidence', 'danger', 'dangerSolid', 'hero', 'editorial']) {
       const busy = { 'aria-busy': 'true', 'aria-disabled': 'true' }
       const idle = cascade(css, element(`btn ${variant}`, [], busy))
       const pressed = cascade(css, element(`btn ${variant}`, ['hover', 'active'], busy))

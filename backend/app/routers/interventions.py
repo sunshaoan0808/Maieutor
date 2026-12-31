@@ -309,6 +309,9 @@ async def generate_daily_intervention(
         "3) 一句总结建议（60字以内）"
     )
 
+    from app.ai.base import close_provider_safely
+
+    provider = None
     try:
         provider = await AIProviderFactory.create_provider(
             db=db,
@@ -328,5 +331,7 @@ async def generate_daily_intervention(
     except Exception:
         # AI 失败时保留模板兜底，确保接口稳定
         pass
+    finally:
+        await close_provider_safely(provider)
 
     return base_report

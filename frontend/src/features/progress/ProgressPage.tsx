@@ -36,6 +36,7 @@ import { syncEngine } from '../../sync/SyncEngine'
 import { usePageChrome } from '../../app/shell/shellStore'
 import { qk } from '../../app/queryClient'
 import { PlanProposalSheet } from '../learning/PlanProposalSheet'
+import { ReadingStatsCard } from './ReadingStatsCard'
 import {
   DEFAULT_WEIGHTS,
   METRICS,
@@ -109,6 +110,8 @@ export function ProgressPage() {
           </>
         }
       />
+
+      <ReadingStatsCard />
 
       <section className={s.summary} aria-label="总进度">
         <div className={s.total}>
@@ -356,6 +359,7 @@ function MaterialCard({ material: m, onChanged, onReplan, onProposal }: {
             {m.overall_progress != null && <small>%</small>}
           </span>
           <span className={s.overallLabel}>资料进度</span>
+          <span className={s.overallNote}>阅读位置不等于掌握</span>
         </div>
       </header>
 

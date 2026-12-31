@@ -5,7 +5,7 @@ import logging
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, func, and_, case
-from typing import List, Optional, Literal, cast
+from typing import Annotated, List, Optional, Literal, cast
 from pydantic import BaseModel, Field
 from datetime import datetime, timedelta
 import calendar
@@ -380,14 +380,14 @@ async def complete_pomodoro(
 
 @router.get("/recent", response_model=List[PomodoroResponse])
 async def get_recent_pomodoros(
-    limit: int = 10,
+    limit: Annotated[int, Query(ge=1, le=500)] = 10,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
     """
     获取最近的番茄钟记录
 
-    - **limit**: 限制数量（默认10，最大50）
+    - **limit**: 限制数量（默认10，最大500）
     """
     result = await db.execute(
         select(Pomodoro)
@@ -465,7 +465,7 @@ class PomodoroImport(PomodoroCreate):
 
 class PomodorosBatchCreate(BaseModel):
     records: List[PomodoroImport] = Field(max_length=500)
-    completed_ats: List[datetime]
+    completed_ats: List[datetime] = Field(max_length=500)
 
 
 class BatchCreateResponse(BaseModel):

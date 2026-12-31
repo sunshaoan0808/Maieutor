@@ -14,7 +14,7 @@ logger = logging.getLogger(__name__)
 
 _PUBLIC_EVENTS = frozenset({
     "tool_call_started", "tool_call_finished", "tool_call_failed",
-    "context_compacted", "loop_stopped", "draft_created", "steer_applied",
+    "context_compacted", "loop_stopped", "draft_created", "steer_applied", "action_result",
 })
 
 
@@ -25,6 +25,7 @@ async def execution_event_stream(
     seq = 0
     ended = False
     started_tools = False
+    delivery_failed = False
 
     async def encode(payload: dict) -> str:
         nonlocal seq
@@ -61,7 +62,10 @@ async def execution_event_stream(
                 continue
             raw = frame[6:].strip()
             if raw == "[DONE]":
-                yield await encode({"type": "run_completed", "status": "completed"})
+                if delivery_failed:
+                    yield await encode({"type": "run_failed", "status": "failed"})
+                else:
+                    yield await encode({"type": "run_completed", "status": "completed"})
                 ended = True
                 yield frame
                 continue
@@ -82,6 +86,8 @@ async def execution_event_stream(
                 yield frame
                 continue
             kind = str(data.get("type", ""))
+            if kind == 'action_result':
+                delivery_failed = data.get('status') == 'not_delivered'
             if kind == "tool_call_started" and not started_tools:
                 started_tools = True
                 yield await encode({"type": "phase_started", "phase": "tool_execution", "status": "running"})

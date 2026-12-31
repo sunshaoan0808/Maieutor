@@ -157,12 +157,16 @@ def tracked_hashes(root, paths, *, strip_prefix, select=None):
     return validate_hashes(hashes)
 
 
-def verify(root, expected, backend, frontend):
+def verify(root, expected, backend, frontend, *, expected_backend_revision=None):
     head = command(['git', 'rev-parse', 'HEAD'], cwd=root)
     expected = expected or head
     if not REVISION_PATTERN.fullmatch(expected):
         raise ValueError('Expected revision must be a full lowercase Git SHA')
+    backend_revision = expected_backend_revision or expected
+    if not REVISION_PATTERN.fullmatch(backend_revision):
+        raise ValueError('Expected backend revision must be a full lowercase Git SHA')
     report = {'expected_revision': expected, 'checkout_revision': head,
+              'expected_backend_revision': backend_revision,
               'checkout_matches': head == expected, 'containers': {}, 'ok': False}
     dirty = command(['git', 'status', '--porcelain', '--untracked-files=all', '--',
                      *PRODUCTION_PATHS], cwd=root)
@@ -175,10 +179,11 @@ def verify(root, expected, backend, frontend):
     backend_hashes = tracked_hashes(root, BACKEND_PATHS, strip_prefix='backend/')
     frontend_hashes = tracked_hashes(root, ['frontend'], strip_prefix='frontend/', select=frontend_source)
     for role, container in [('backend', backend), ('frontend', frontend)]:
+        revision = backend_revision if role == 'backend' else expected
         inspected = json.loads(command(['docker', 'inspect', '--format', INSPECT_FORMAT, container], cwd=root))
         report['containers'][role] = {
             'name': container, 'image_id': inspected['image_id'], 'revision': inspected['revision'],
-            'running': inspected['running'], 'revision_matches': inspected['revision'] == expected,
+            'running': inspected['running'], 'revision_matches': inspected['revision'] == revision,
         }
     actual_backend = json.loads(command(['docker', 'exec', backend, 'python', '-c', BACKEND_HASH_CODE], cwd=root))
     report['backend_sources'] = compare_hashes(backend_hashes, actual_backend)
@@ -209,10 +214,13 @@ def verify(root, expected, backend, frontend):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--expected-revision')
+    parser.add_argument('--expected-backend-revision',
+                        help='Explicit retained backend revision for frontend-only releases; backend sources must still match the checkout')
     parser.add_argument('--backend', default='mnemox-backend-1')
     parser.add_argument('--frontend', default='mnemox-frontend-1')
     args = parser.parse_args()
-    report = verify(Path(__file__).resolve().parents[1], args.expected_revision, args.backend, args.frontend)
+    report = verify(Path(__file__).resolve().parents[1], args.expected_revision, args.backend, args.frontend,
+                    expected_backend_revision=args.expected_backend_revision)
     print(json.dumps(report, ensure_ascii=False, indent=2))
     return 0 if report['ok'] else 1
 

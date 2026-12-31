@@ -19,6 +19,10 @@ const chat = vi.hoisted(() => ({
     turn: undefined as any,
   },
 }))
+const stuckHints = vi.hoisted(() => ({
+  fetchStuckHints: vi.fn(),
+}))
+vi.mock('../../services/stuckHintsApi', () => stuckHints)
 const conversations = vi.hoisted(() => ({
   listConversations: vi.fn(async () => [] as any[]),
 }))
@@ -72,7 +76,8 @@ beforeEach(() => {
   conversations.listConversations.mockReset()
   conversations.listConversations.mockResolvedValue([])
   onClose.mockClear()
-  useCompanion.setState({ context: null })
+  useCompanion.setState({ context: null, chapterId: null, autoPrompt: null, open: false })
+  stuckHints.fetchStuckHints.mockReset()
   host = document.createElement('div'); document.body.append(host); root = createRoot(host)
 })
 afterEach(() => { act(() => root.unmount()); host.remove() })
@@ -129,14 +134,14 @@ it('attaches the page context to the next question only, and the chip can be rem
   expect(host.textContent).toContain('@先创建一个当前学习目标')
   await type('从哪开始？')
   await act(async () => button('发送').click())
-  expect(chat.send).toHaveBeenCalledWith('关于「先创建一个当前学习目标」：从哪开始？', { excludeStudySession: false })
+  expect(chat.send).toHaveBeenCalledWith('关于「先创建一个当前学习目标」：从哪开始？', { excludeStudySession: false, reasoningEffort: 'medium' })
   expect(useCompanion.getState().context).toBeNull()
 
   await act(async () => useCompanion.setState({ context: '复习 3 项到期内容' }))
   await act(async () => button('不带上这一条').click())
   await type('随便问问')
   await act(async () => button('发送').click())
-  expect(chat.send).toHaveBeenLastCalledWith('随便问问', { excludeStudySession: false })
+  expect(chat.send).toHaveBeenLastCalledWith('随便问问', { excludeStudySession: false, reasoningEffort: 'medium' })
 })
 
 it('resets the auto-grown textarea after a successful send', async () => {
@@ -145,8 +150,24 @@ it('resets the auto-grown textarea after a successful send', async () => {
   const input = host.querySelector<HTMLTextAreaElement>('textarea')!
   input.style.height = '88px'
   await act(async () => button('发送').click())
-  expect(chat.send).toHaveBeenCalledWith('一段比较长的问题', { excludeStudySession: false })
+  expect(chat.send).toHaveBeenCalledWith('一段比较长的问题', { excludeStudySession: false, reasoningEffort: 'medium' })
   expect(input.style.height).toBe('auto')
+})
+
+it('auto-sends a one-click starter prompt once and clears it afterwards', async () => {
+  useCompanion.setState({
+    context: '挑战第 1 题 · 选择',
+    autoPrompt: '题目：Pick the right one\n先别直接告诉我答案。',
+  })
+  await render()
+  await settle()
+  expect(chat.send).toHaveBeenCalledTimes(1)
+  expect(chat.send).toHaveBeenCalledWith(
+    '关于「挑战第 1 题 · 选择」：题目：Pick the right one\n先别直接告诉我答案。',
+    { excludeStudySession: false, reasoningEffort: 'medium' },
+  )
+  expect(useCompanion.getState().autoPrompt).toBeNull()
+  expect(useCompanion.getState().context).toBeNull()
 })
 
 it('opens the conversation in the full coach page', async () => {
@@ -260,4 +281,35 @@ it('forwards historical drafts, streaming drafts, and turn context to CoachTurn'
   }
   await render()
   expect(host.textContent).toContain('流式笔记草案')
+})
+
+
+it('课时上下文里给三条主意，点一条只把半句填进输入框、不替他发送', async () => {
+  stuckHints.fetchStuckHints.mockResolvedValue({
+    chapter_id: 39,
+    hints: [
+      { title: '理解偏了', why: '把评价和检查混成一件事了。', starter: '我理解是：' },
+      { title: '还缺一块', why: '课里没讲回温时间。', starter: '这里是不是还缺：' },
+      { title: '考考它', why: '试着讲清印刷压力。', starter: '如果让我讲印刷压力，我会说：' },
+    ],
+  })
+  useCompanion.setState({ chapterId: 39 })
+  await render()
+
+  const toggle = [...host.querySelectorAll('button')].find(b => b.textContent?.includes('卡住了'))
+  expect(toggle).toBeTruthy()
+  await act(async () => { toggle!.click(); await new Promise(r => setTimeout(r, 20)) })
+  expect(stuckHints.fetchStuckHints).toHaveBeenCalledWith(39)
+  expect(host.textContent).toContain('理解偏了')
+  expect(host.textContent).toContain('把评价和检查混成一件事了。')
+
+  const card = [...host.querySelectorAll('button')].find(b => b.textContent?.includes('考考它'))
+  await act(async () => { card!.click(); await new Promise(r => setTimeout(r, 30)) })
+  expect(host.querySelector('textarea')!.value).toBe('如果让我讲印刷压力，我会说：')
+  expect(chat.send).not.toHaveBeenCalled()
+})
+
+it('没有章节上下文时不出现卡住了的入口', async () => {
+  await render()
+  expect([...host.querySelectorAll('button')].some(b => b.textContent?.includes('卡住了'))).toBe(false)
 })

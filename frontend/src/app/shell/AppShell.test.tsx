@@ -5,15 +5,21 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { TooltipProvider } from '@radix-ui/react-tooltip'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { AppShell } from './AppShell'
-import { useShell } from './shellStore'
+import { useChrome, useShell } from './shellStore'
 import { useAuthStore } from '../../stores/authStore'
 
 const backendState = vi.hoisted(() => ({ ready: false }))
 vi.mock('../useBackendReady', () => ({ useBackendReady: () => ({ ready: backendState.ready, attempts: 0 }) }))
+vi.mock('../routePrefetch', () => ({ prefetchHighFrequencyRoutes: vi.fn() }))
 vi.mock('./globalBehaviours', () => ({
   useCoachNudges: () => {}, useOnboardingAutoShow: () => {}, accountAgeDays: () => 10,
 }))
 vi.mock('./CommandPalette', () => ({ CommandPalette: () => null }))
+vi.mock('./RightUtilityRail', () => ({
+  RightUtilityRail: ({ ready }: { ready: boolean }) => (
+    <aside data-testid="right-utility-rail" data-ready={String(ready)} data-nav-background />
+  ),
+}))
 vi.mock('./BackendWaiting', () => ({ BackendWaiting: () => <button data-testid="backend-waiting">页面操作</button> }))
 vi.mock('../../features/notifications/NotificationBell', () => ({ NotificationBell: () => null }))
 vi.mock('../../features/aiIssues/AIIssueIndicator', () => ({ AIIssueIndicator: () => null }))
@@ -34,11 +40,15 @@ async function resize(next: number) {
   })
 }
 async function mount() {
+  // Sidebar / RightUtilityRail / CommandPalette are lazy-loaded shells; preload
+  // their chunks so assertions observe the mounted shell synchronously.
+  await Promise.all([import('./Sidebar'), import('./RightUtilityRail'), import('./CommandPalette')])
   await act(async () => root.render(
     <MemoryRouter><QueryClientProvider client={client}><TooltipProvider>
       <AppShell />
     </TooltipProvider></QueryClientProvider></MemoryRouter>,
   ))
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 20)) })
 }
 async function open() {
   const trigger = button('打开导航')
@@ -51,6 +61,7 @@ async function escape(target: Element) {
 
 beforeEach(() => {
   backendState.ready = false
+  window.mnemoxDesktop = {}
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
   width = 1200
   Object.defineProperty(window, 'innerWidth', { configurable: true, value: width })
@@ -62,8 +73,9 @@ beforeEach(() => {
   useAuthStore.setState({ user: null, isAuthenticated: false, isLoading: false, offlineSession: false })
   useShell.setState({
     sidebarCollapsed: true, coachChatOpen: true, mobileNavOpen: false,
-    immersive: false, asideOpen: false, settingsOpen: false, onboardingOpen: false, conflictsOpen: false,
+    immersive: false, asideOpen: false, quickNotePinned: false, settingsOpen: false, onboardingOpen: false, conflictsOpen: false,
   })
+  useChrome.setState({}, true)
   host = document.createElement('div')
   document.body.append(host)
   root = createRoot(host)
@@ -74,6 +86,7 @@ afterEach(async () => {
   await act(async () => root.unmount())
   host.remove()
   client.clear()
+  delete window.mnemoxDesktop
   vi.unstubAllGlobals()
 })
 
@@ -129,6 +142,14 @@ it('leaves portal menus interactive and lets their Escape close only the top lay
   await escape(menu)
   expect(useShell.getState().mobileNavOpen).toBe(true)
   expect(document.querySelector('[role="menu"]')).toBeNull()
+})
+
+it('does not duplicate theme or locale controls in the topbar', async () => {
+  await mount()
+  const main = host.querySelector('main')!
+  expect(main.querySelector('button[aria-label="切换到英文"]')).toBeNull()
+  expect(main.querySelector('button[aria-label="切换到深色"]')).toBeNull()
+  expect(main.querySelector('button[aria-label="切换到浅色"]')).toBeNull()
 })
 
 it('loops Tab and Shift+Tab within the Radix navigation focus scope', async () => {
@@ -201,6 +222,26 @@ it('keeps BackendWaiting for backend-dependent routes when backend is not ready'
   }
 })
 
+it('never enters BackendWaiting on Web even if the backend flag is not ready', async () => {
+  delete window.mnemoxDesktop
+  backendState.ready = false
+  await act(async () => root.render(
+    <MemoryRouter initialEntries={['/today']}>
+      <QueryClientProvider client={client}>
+        <TooltipProvider>
+          <Routes>
+            <Route element={<AppShell />}>
+              <Route path="*" element={<div data-testid="web-outlet">web outlet</div>} />
+            </Route>
+          </Routes>
+        </TooltipProvider>
+      </QueryClientProvider>
+    </MemoryRouter>,
+  ))
+  expect(host.querySelector('[data-testid="web-outlet"]')).not.toBeNull()
+  expect(host.querySelector('[data-testid="backend-waiting"]')).toBeNull()
+})
+
 it('triggers silent offline session revalidation when backend ready transitions from false to true', async () => {
   const revalidate = vi.fn().mockResolvedValue(true)
   const original = useAuthStore.getState().revalidateOfflineSession
@@ -236,3 +277,52 @@ it('triggers silent offline session revalidation when backend ready transitions 
     useAuthStore.setState({ revalidateOfflineSession: original })
   }
 })
+
+it('mounts RightUtilityRail on desktop, hides it on mobile/immersive, and reflects pinned quick note on shell', async () => {
+  useChrome.setState({ aside: <div>依据内容</div>, asideLabel: '依据' }, true)
+  await mount()
+
+  // Desktop: RightUtilityRail is mounted and owns the desktop aside toggle (topbar omits it)
+  expect(host.querySelector('[data-testid="right-utility-rail"]')).not.toBeNull()
+  expect(host.querySelector('main button[aria-label="依据"]')).toBeNull()
+
+  // Pinning quick note marks the shell layout attribute
+  await act(async () => { useShell.getState().setQuickNotePinned(true) })
+  expect(host.querySelector('[data-quick-note="pinned"]')).not.toBeNull()
+
+  // Immersive hides the rail and clears pinned shell state
+  await act(async () => { useShell.getState().setImmersive(true) })
+  expect(host.querySelector('[data-testid="right-utility-rail"]')).toBeNull()
+  expect(host.querySelector('[data-quick-note="pinned"]')).toBeNull()
+  await act(async () => { useShell.getState().setImmersive(false) })
+
+  // Mobile (<= 820px): rail unmounts and topbar exposes the mobile aside toggle
+  await resize(640)
+  expect(host.querySelector('[data-testid="right-utility-rail"]')).toBeNull()
+  expect(host.querySelector('main button[aria-label="依据"]')).not.toBeNull()
+})
+
+it('enters a chrome-free focus shell on a lesson route', async () => {
+  backendState.ready = true
+  await Promise.all([import('./Sidebar'), import('./RightUtilityRail'), import('./CommandPalette')])
+  await act(async () => root.render(
+    <MemoryRouter initialEntries={['/lesson/12/101']}>
+      <QueryClientProvider client={client}>
+        <TooltipProvider>
+          <Routes>
+            <Route element={<AppShell />}>
+              <Route path="/lesson/:goalId/:chapterId" element={<div data-testid="lesson-content">课时正文</div>} />
+            </Route>
+          </Routes>
+        </TooltipProvider>
+      </QueryClientProvider>
+    </MemoryRouter>,
+  ))
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 20)) })
+
+  expect(host.querySelector('[data-lesson-focus="true"]')).not.toBeNull()
+  expect(host.querySelector('[data-testid="right-utility-rail"]')).toBeNull()
+  expect(button('打开导航')).toBeNull()
+  expect(host.querySelector('[data-testid="lesson-content"]')).not.toBeNull()
+})
+

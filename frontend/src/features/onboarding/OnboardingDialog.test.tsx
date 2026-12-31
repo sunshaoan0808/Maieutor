@@ -117,6 +117,17 @@ it('presents a 2-choice start with compact loop strip, omits coach frequency con
   expect(useShell.getState().onboardingOpen).toBe(false)
 })
 
+it('opens the exercise while the reminder preference service is unavailable', async () => {
+  const api = await import('../../services/coachApi')
+  vi.mocked(api.completeProactivityOnboarding).mockRejectedValueOnce(new Error('offline'))
+  await act(async () => root.render(
+    <QueryClientProvider client={client}><MemoryRouter><OnboardingDialog /><Location /></MemoryRouter></QueryClientProvider>,
+  ))
+  await clickByText('试做一道样题')
+  expect(useShell.getState().onboardingOpen).toBe(false)
+  expect(document.querySelector('[data-pathname]')?.textContent).toBe('/practice/42')
+})
+
 it('starts demo workspace or sample practice from Option 2', async () => {
   const systemApi = await import('../../services/systemApi')
   const outcomeApi = await import('../../services/outcomeApi')

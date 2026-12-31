@@ -5,9 +5,12 @@ factory for an AIProvider; the factory selects a protocol adapter using the
 stored api_protocol field.
 """
 
+import json
+import logging
 from typing import Callable, Optional
 
 from sqlalchemy import select
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.ai.base import AIProvider
@@ -25,8 +28,27 @@ from app.ai.protocols import (
     RESPONSES,
     normalize_api_protocol,
 )
+from app.ai.tool_compat import CapabilityScope, key, remember_rejection
 from app.config import settings
 from app.utils.provider_credentials import user_provider_key
+
+logger = logging.getLogger(__name__)
+
+
+def _explicit_available_models(row) -> list[str]:
+    """Return only the provider's explicitly stored model catalog.
+
+    An empty catalog is treated as unknown (legacy rows/tests), never as a
+    reason to reject a route model.
+    """
+    raw = getattr(row, "available_models", "") or ""
+    try:
+        parsed = json.loads(raw) if isinstance(raw, str) else raw
+    except (TypeError, ValueError):
+        return []
+    if not isinstance(parsed, list):
+        return []
+    return [str(m).strip() for m in parsed if str(m).strip()]
 
 
 # Runtime names predate the configurable settings scenarios. Resolve aliases
@@ -36,10 +58,12 @@ SCENARIO_ALIASES = {
     "coach": "chat_main",
     "chat": "chat_main",
     "agent_planner": "chat_main",
+    "plan_generation": "chat_main",
     "note_assist": "note_metadata",
     "knowledge_reranker": "material_analyze",
+    "ocr": "pdf_ocr",
+    "vision": "vision_fallback",
 }
-
 
 class AIProviderFactory:
     """Create protocol-specific provider adapters."""
@@ -122,10 +146,14 @@ class AIProviderFactory:
             'context_window': max_context_tokens,
             'max_output': max_output_tokens,
         })
-        from app.ai.codecs import ChatCompletionsCodec, ResponsesCodec, MessagesCodec
+        from app.ai.codecs import ChatCompletionsCodec, GeminiCodec, ResponsesCodec, MessagesCodec
         codec_map = {CHAT_COMPLETIONS: ChatCompletionsCodec,
+                     GEMINI_GENERATE_CONTENT: GeminiCodec,
                      RESPONSES: ResponsesCodec, MESSAGES: MessagesCodec}
         provider.codec = codec_map[protocol]() if protocol in codec_map else None
+        provider.capability_scope = CapabilityScope.temporary()
+        if provider.codec is not None:
+            provider.codec.capability_scope = provider.capability_scope
         return provider
 
     @staticmethod
@@ -136,6 +164,7 @@ class AIProviderFactory:
         db: Optional[AsyncSession] = None,
         user_id: Optional[int] = None,
         on_provider_selected: Callable[[str], None] | None = None,
+        allow_fallback: bool = True,
     ) -> AIProvider:
         """Create the effective provider for one runtime request.
 
@@ -145,21 +174,73 @@ class AIProviderFactory:
         if db is not None and user_id is not None:
             from app.models.ai_settings import AIProviderSetting
 
+            # Every user-scoped LLM call passes this one gate. Over-budget
+            # months stay blocked until the learner explicitly consents.
+            from app.services.ai_budget_service import ensure_ai_budget
+
+            await ensure_ai_budget(db, int(user_id))
             resolved_provider_name = provider_name
+            scenario_route_model = False
 
             if not resolved_provider_name and scenario:
                 from app.models.ai_routing import AIRoutingSetting
 
+                canonical_scenario = SCENARIO_ALIASES.get(scenario, scenario)
                 route_query = select(AIRoutingSetting).where(
-                    AIRoutingSetting.scenario == SCENARIO_ALIASES.get(scenario, scenario),
+                    AIRoutingSetting.scenario == canonical_scenario,
                     AIRoutingSetting.user_id == user_id,
                 )
                 route_result = await db.execute(route_query)
                 route_row = route_result.scalar_one_or_none()
+                if (
+                    canonical_scenario == "pdf_ocr"
+                    and (not route_row or (not route_row.provider_name and not route_row.model))
+                ):
+                    # Follow the unified vision rule: primary chat_main first if multimodal;
+                    # otherwise fall back to vision_fallback (custom or default gpt-6.2-sol).
+                    fallback_query = select(AIRoutingSetting).where(
+                        AIRoutingSetting.scenario == "chat_main",
+                        AIRoutingSetting.user_id == user_id,
+                    )
+                    fallback_result = await db.execute(fallback_query)
+                    chat_main_route = fallback_result.scalar_one_or_none()
+                    candidate_model = (chat_main_route.model if chat_main_route else None) or ""
+                    if not candidate_model:
+                        cand_prov_name = chat_main_route.provider_name if chat_main_route else None
+                        if cand_prov_name:
+                            cand_prov = await db.scalar(
+                                select(AIProviderSetting).where(
+                                    AIProviderSetting.user_id == user_id,
+                                    AIProviderSetting.provider_name == cand_prov_name.lower(),
+                                )
+                            )
+                        else:
+                            cand_prov = await db.scalar(
+                                select(AIProviderSetting).where(
+                                    AIProviderSetting.user_id == user_id,
+                                    AIProviderSetting.is_active == True,  # noqa: E712
+                                )
+                            )
+                        candidate_model = (cand_prov.model if cand_prov else "") or ""
+
+                    from app.ai.model_profile import model_supports_images
+                    if candidate_model and model_supports_images(candidate_model):
+                        route_row = chat_main_route
+                    else:
+                        from app.services.vision_fallback_service import resolve_vision_fallback_provider
+                        fallback_provider, _ = await resolve_vision_fallback_provider(
+                            db,
+                            user_id,
+                            primary_provider_name=(chat_main_route.provider_name if chat_main_route else None),
+                        )
+                        if on_provider_selected is not None and getattr(fallback_provider, "provider_name", None):
+                            on_provider_selected(str(fallback_provider.provider_name))
+                        return fallback_provider
                 if route_row and route_row.provider_name:
                     resolved_provider_name = route_row.provider_name
                 if route_row and route_row.model and not model:
                     model = route_row.model
+                    scenario_route_model = True
 
             if resolved_provider_name:
                 provider_query = select(AIProviderSetting).where(
@@ -195,6 +276,15 @@ class AIProviderFactory:
                 # the model's vendor/catalog limits.
                 from app.models.ai_model_preference import AIModelPreference
                 selected_model = model or row.model
+                if scenario_route_model and model and row.model and model != row.model:
+                    catalog = _explicit_available_models(row)
+                    if catalog and model not in catalog:
+                        logger.warning(
+                            "Ignoring stale scenario route model %s for provider %s; "
+                            "falling back to connection model %s",
+                            model, row.provider_name, row.model,
+                        )
+                        selected_model = row.model
                 override = await db.scalar(select(AIModelPreference).where(
                     AIModelPreference.user_id == user_id,
                     AIModelPreference.provider_name == row.provider_name,
@@ -216,60 +306,63 @@ class AIProviderFactory:
                     input_price_per_million=row.input_price_per_million,
                     output_price_per_million=row.output_price_per_million,
                 )
-                # DB observations survive restarts and override catalog defaults;
-                # never persist the key or raw endpoint URL.
-                from app.ai.model_capability_store import read_profile
+                from app.ai.model_capability_store import (
+                    classify_capability_error, persist_observations, persist_rejection, read_profile,
+                )
+                from app.ai.request_params import _unsupported_parameter
+
+                scope = CapabilityScope.saved(user_id, row.id, safe_base_url)
+                protocol = provider.api_protocol
+                provider.capability_scope = scope
                 provider.model_profile = await read_profile(
-                    db, safe_base_url, provider.model,
+                    db, safe_base_url, selected_model, scope=scope, protocol=protocol,
                     user={'context_window': context_limit,
                           'max_output': output_limit},
                 )
-                from app.models.ai_model_capability import AIModelCapability
-                import json
-                cap_row = await db.get(AIModelCapability,
-                                       (provider.model_profile.base_url_hash, provider.model))
-                if cap_row is not None:
-                    from app.ai.request_params import seed_parameter_compatibility
-                    seed_parameter_compatibility(provider.api_protocol, provider.model,
-                                                 safe_base_url, json.loads(cap_row.unsupported_parameters or '[]'))
-                    if cap_row.supports_tools is False:
-                        from app.ai.tool_compat import remember_tool_unsupported
-                        remember_tool_unsupported(provider.api_protocol, safe_base_url, provider.model)
 
-                async def _save_model_error(exc, params):
+                async def _save_observation(field, observation):
                     # Streaming responses outlive the request database session;
                     # use a fresh short transaction for durable observations.
                     from app.database import async_session_maker
-                    from app.ai.model_capability_store import (
-                        persist_error_observation, remember_unsupported_parameter,
-                    )
-                    from app.ai.request_params import _unsupported_parameter
-                    from app.ai.model_capability_store import classify_capability_error
-                    field = _unsupported_parameter(exc, params)
+
+                    if field:
+                        expiry = remember_rejection(key(protocol, scope, selected_model), field)
+                    try:
+                        async with async_session_maker.begin() as observation_db:
+                            if observation:
+                                await persist_observations(observation_db, safe_base_url, selected_model, observation)
+                            if field:
+                                await persist_rejection(observation_db, scope, protocol, selected_model, field,
+                                                        expires_at=expiry)
+                    except SQLAlchemyError:
+                        # An optional cache write must not interrupt a valid fallback.
+                        logger.warning('Failed to store model capability observation')
+
+                async def _save_model_error(exc, params):
                     observation = classify_capability_error(exc)
-                    if not field and not observation:
-                        return
-                    async with async_session_maker() as observation_db:
-                        if observation:
-                            await persist_error_observation(observation_db, safe_base_url,
-                                                            provider.model, exc)
-                        if field:
-                            await remember_unsupported_parameter(
-                                observation_db, safe_base_url, provider.model, field)
-                        await observation_db.commit()
+                    field = None if observation else _unsupported_parameter(exc, params)
+                    if field or observation:
+                        await _save_observation(field, observation)
 
                 async def _save_tools_unsupported():
-                    from app.database import async_session_maker
-                    from app.ai.model_capability_store import persist_observations
-                    async with async_session_maker() as observation_db:
-                        await persist_observations(observation_db, safe_base_url,
-                                                   provider.model, {'supports_tools': False})
-                        await observation_db.commit()
+                    await _save_observation('tools', {})
 
                 provider._on_tool_unsupported = _save_tools_unsupported
                 provider._capability_error_observer = _save_model_error
                 if provider.codec is not None:
+                    provider.codec.capability_scope = scope
                     provider.codec.on_error = provider.observe_request_error
+                if user_id is not None:
+                    from app.services.ai_budget_service import schedule_usage_record
+
+                    budget_user_id = int(user_id)
+                    provider._usage_observer = (
+                        lambda usage, uid=budget_user_id: schedule_usage_record(uid, usage)
+                    )
+                if allow_fallback and (settings.AI_FALLBACK_PROVIDERS or "").strip():
+                    from app.ai.failover import FailoverAIProvider
+
+                    return FailoverAIProvider(provider, db=db, user_id=user_id)
                 return provider
 
         if user_id is not None:
@@ -335,7 +428,6 @@ class AIProviderFactory:
             )
 
         raise ValueError(f"不支持的 AI 提供商: {provider_name}")
-
 
 async def get_ai_provider(db: AsyncSession = None) -> AIProvider:
     """获取 AI 提供商实例（依赖注入）"""

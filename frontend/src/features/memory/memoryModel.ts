@@ -7,7 +7,7 @@ import { getLocale, tr, trf } from '../../i18n'
  * keeps machine rows (system flags, the aggregate profile) out of the list.
  */
 
-export type MemoryState = 'active' | 'staged' | 'ignored' | 'expired' | 'superseded'
+export type MemoryState = 'active' | 'staged' | 'ignored' | 'expired' | 'superseded' | 'merged'
 
 export const CATEGORY_META: Record<string, { label: string; order: number }> = {
   goal: { label: '目标', order: 0 },
@@ -43,6 +43,14 @@ export function isUserFacing(m: Pick<MemoryItem, 'category' | 'memory_type' | 'm
   if (m.memory_type === 'profile') return false
   if (ACTIVITY_SUMMARIES.has(m.memory_key)) return false
   return !m.memory_key.startsWith('agent_learning_profile')
+}
+
+export function isUserFacingConflict(c: Pick<MemoryConflict, 'fact_key' | 'candidate'>): boolean {
+  return isUserFacing({
+    category: c.candidate?.predicate ?? 'pattern',
+    memory_type: 'semantic',
+    memory_key: c.fact_key,
+  })
 }
 
 /** The Agent retains structured feedback for routing, but the learner sees a readable record. */
@@ -83,6 +91,7 @@ export function readableMemoryValue(m: Pick<MemoryItem, 'memory_key' | 'memory_v
 
 export function stateOf(m: Pick<MemoryItem, 'status' | 'review_status'>): MemoryState {
   if (m.review_status === 'staged' || m.status === 'staged') return 'staged'
+  if (m.status === 'merged' || m.review_status === 'merged') return 'merged'
   if (m.status === 'ignored' || m.review_status === 'ignored' || m.review_status === 'inaccurate') return 'ignored'
   if (m.status === 'expired' || m.review_status === 'expired') return 'expired'
   if (m.status === 'superseded' || m.review_status === 'superseded') return 'superseded'
@@ -95,9 +104,10 @@ export const STATE_META: Record<MemoryState, { label: string; tone: 'success' | 
   ignored: { label: '已忽略', tone: 'neutral' },
   expired: { label: '已过期', tone: 'warning' },
   superseded: { label: '已被取代', tone: 'neutral' },
+  merged: { label: '已合并', tone: 'neutral' },
 }
 
-export type MemoryView = 'active' | 'staged' | 'archive' | 'journal'
+export type MemoryView = 'active' | 'staged' | 'insights' | 'journal' | 'archive'
 
 export function viewOf(m: MemoryItem): MemoryView {
   const st = stateOf(m)
@@ -163,6 +173,7 @@ const SOURCE: Record<string, string> = {
   review: '复习',
   pomodoro: '专注记录',
   manual: '手动填写',
+  memory_compaction: '记忆精简合并',
   agent_feedback: '你对建议的反馈',
   showcase_seed: '示例数据',
   demo_seed: '示例数据',
@@ -177,10 +188,24 @@ const EVENT_LABELS: Record<string, string> = {
   'pomodoro.started': '开始专注',
   'pomodoro.completed': '完成专注',
   'pomodoro.interrupted': '中断专注',
+  pomodoro_complete: '完成专注',
   'coach.nudge.created': '教练提醒',
+  'coach.nudge.shown': '展示教练提醒',
+  'coach.nudge.expired': '教练提醒过期',
+  'coach.nudge.snoozed': '延后教练提醒',
+  'ai.question.asked': '向教练提问',
+  'review.scheduled': '安排复习',
+  'review.completed': '完成复习',
   'agent.action_feedback': '教练建议反馈',
+  'agent.feedback': '教练建议反馈',
   'goal.created': '创建目标',
+  'goal.updated': '更新目标',
   'note.created': '创建笔记',
+  'note.updated': '更新笔记',
+  note_created: '创建笔记',
+  'practice.answered': '练习作答',
+  'question.wrong': '记录错题',
+  material_uploaded: '上传资料',
 }
 const LEARNING_CATEGORIES: Record<string, string> = {
   interaction: '互动', study: '学习', practice: '练习',

@@ -22,8 +22,22 @@ export function hasDirectDownloadUrl(systemInfo?: SystemUpdateInfo | null): bool
   return Boolean(systemInfo?.download_url?.trim())
 }
 
+export function safeHttpsExternalUrl(raw?: string | null): string | null {
+  const value = (raw ?? '').trim()
+  if (!value) return null
+  try {
+    const parsed = new URL(value)
+    if (parsed.protocol !== 'https:' || !parsed.hostname || parsed.username || parsed.password) {
+      return null
+    }
+    return parsed.toString()
+  } catch {
+    return null
+  }
+}
+
 export function getUpdateOpenUrl(systemInfo?: SystemUpdateInfo | null): string | null {
-  return systemInfo?.download_url?.trim() || systemInfo?.release_page?.trim() || null
+  return safeHttpsExternalUrl(systemInfo?.download_url) || safeHttpsExternalUrl(systemInfo?.release_page)
 }
 
 export function getDisplayedLatestVersion(

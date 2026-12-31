@@ -26,6 +26,92 @@
   font-size: var(--mx-type-caption);
 }
 
+.speechBar {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  max-width: 100%;
+  padding: 0.45rem 0.75rem;
+  border-bottom: 1px solid var(--mx-border);
+  background: rgba(255, 255, 255, 0.9);
+  color: var(--mx-text);
+  font-size: var(--mx-type-caption);
+}
+
+:root[data-mx-theme='dark'] .speechBar {
+  background: var(--mx-surface);
+}
+
+.speechText {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: -webkit-box;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  line-height: 1.45;
+}
+
+.speechStop {
+  flex: none;
+  height: 24px;
+  padding: 0 0.6rem;
+  border: 1px solid var(--mx-border);
+  border-radius: var(--mx-r-xs);
+  background: var(--mx-raised);
+  color: var(--mx-text-2);
+  font-size: var(--mx-type-caption);
+  cursor: pointer;
+}
+
+.speechStop:hover {
+  border-color: var(--mx-border-strong);
+  color: var(--mx-text);
+}
+
+.searchBar {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  flex-wrap: wrap;
+  padding: 0.4rem 0.75rem;
+  border-bottom: 1px solid var(--mx-border);
+  background: var(--mx-surface);
+  font-size: var(--mx-type-caption);
+}
+
+.searchInput {
+  flex: 1 1 12rem;
+  min-width: 8rem;
+  height: 26px;
+  padding: 0 0.5rem;
+  border: 1px solid var(--mx-border);
+  border-radius: var(--mx-r-xs);
+  background: var(--mx-raised);
+  color: var(--mx-text);
+  font-size: var(--mx-type-caption);
+}
+
+.searchInput:focus-visible {
+  outline: 2px solid var(--mx-focus-color);
+  outline-offset: 1px;
+}
+
+.searchCount {
+  color: var(--mx-text-2);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.searchBar .hint {
+  max-width: 28rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .group {
   display: inline-flex;
   align-items: center;
@@ -93,9 +179,98 @@
   cursor: pointer;
 }
 
-.hint {
+/* 全屏沉浸：阅读器自己铺满视口，工具栏收成底部一条悬浮胶囊，
+   正文拿到整屏高度；退出按钮就在胶囊右侧。 */
+.wrap[data-immersive] {
+  position: fixed;
+  inset: 0;
+  z-index: 90;
+  height: 100dvh;
+  background: var(--mx-sunken);
+}
+.wrap[data-immersive] .bar {
+  position: fixed;
+  left: 50%;
+  bottom: calc(0.7rem + env(safe-area-inset-bottom, 0px));
+  transform: translateX(-50%);
+  z-index: 92;
+  padding: 0.3rem 0.5rem;
+  gap: 0.4rem;
+  border: 1px solid var(--mx-border);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--mx-surface) 92%, transparent);
+  box-shadow: var(--mx-shadow-md);
+  backdrop-filter: blur(10px);
+  max-width: calc(100vw - 1.4rem);
+  flex-wrap: nowrap;
+}
+.wrap[data-immersive] .bar .hint {
+  display: none;
+}
+.wrap[data-immersive] .stage {
+  padding: 0.85rem 0.85rem 4.2rem;
+}
+
+.barEnd {
   margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+}
+
+.hint {
   color: var(--mx-text-3);
+}
+
+.askPageBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.32rem;
+  height: 26px;
+  padding: 0 0.6rem;
+  border: 0;
+  border-radius: var(--mx-r-xs);
+  background: var(--mx-btn-paper-bg);
+  color: var(--mx-text);
+  box-shadow: var(--mx-btn-paper-shadow);
+  font-size: var(--mx-type-caption);
+  font-weight: 560;
+  cursor: pointer;
+  white-space: nowrap;
+  transition:
+    background var(--mx-t-fast) var(--mx-ease),
+    box-shadow var(--mx-t-fast) var(--mx-ease),
+    transform var(--mx-t-instant) var(--mx-ease-tactile);
+}
+
+.askPageBtn:hover:not(:disabled) {
+  background: var(--mx-btn-paper-bg-hover);
+  box-shadow: var(--mx-btn-paper-shadow-hover);
+}
+
+.askPageBtn:active:not(:disabled) {
+  transform: scale(0.97);
+}
+
+.askPageBtn:disabled {
+  opacity: 0.48;
+  cursor: not-allowed;
+}
+
+.askPageBtn:focus-visible {
+  outline: 2px solid var(--mx-focus-color);
+  outline-offset: 2px;
+}
+
+.spin {
+  animation: mx-pdf-spin 0.85s linear infinite;
+}
+
+@keyframes mx-pdf-spin {
+  to {
+    transform: rotate(360deg);
+  }
 }
 
 .stage {
@@ -106,6 +281,18 @@
   display: flex;
   min-width: 0;
   align-items: flex-start;
+}
+
+/* 自动裁边的取景框：画布仍按整页画，这里只负责剪掉四周白边。 */
+.cropViewport {
+  position: relative;
+  overflow: hidden;
+  margin-inline: auto;
+  border-radius: 4px;
+}
+
+.cropViewport[data-cropped='true'] {
+  box-shadow: var(--mx-shadow-md);
 }
 
 .pageFrame {
@@ -123,11 +310,26 @@
   display: block;
 }
 
+.loadingOverlay {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(255, 255, 255, 0.9);
+  color: var(--mx-text-3);
+  font-size: 0.85rem;
+  letter-spacing: 0.02em;
+}
+
 .textLayer {
   position: absolute;
   inset: 0;
   overflow: hidden;
-  opacity: 0.28;
+  /* pdf.js 的 span 本身 color: transparent，层不需要再压 alpha：
+     压到 0.28 会让 ::selection 的高亮底色淡到看不清。 */
+  opacity: 1;
   line-height: 1;
   text-size-adjust: none;
   forced-color-adjust: none;
@@ -146,6 +348,30 @@
 .textLayer ::selection {
   background: var(--mx-evidence-mark);
 }
+
+/* 高亮覆盖层：命令式创建（见 PdfCanvasViewer 渲染流程），所以走全局类名。
+   用绝对定位小块复刻归一化矩形，不往 textLayer 里插节点，避免打乱命中测试。 */
+.marksLayer {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  overflow: hidden;
+}
+
+:global(.pdfMark) {
+  position: absolute;
+  border-radius: 2px;
+  pointer-events: none;
+  mix-blend-mode: multiply;
+}
+
+:global(.pdfMark-amber) { background: rgba(255, 196, 60, 0.42); }
+:global(.pdfMark-green) { background: rgba(86, 200, 130, 0.36); }
+:global(.pdfMark-blue) { background: rgba(90, 160, 255, 0.34); }
+:global(.pdfMark-pink) { background: rgba(255, 120, 180, 0.32); }
+:global(.pdfMark-purple) { background: rgba(170, 130, 255, 0.32); }
+:global(.pdfMark-red) { background: rgba(255, 110, 100, 0.32); }
+
 
 .state {
   display: flex;

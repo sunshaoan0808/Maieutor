@@ -34,6 +34,7 @@ async def fixture(tmp_path, monkeypatch):
         db.add(conv)
         await db.flush()
         turn_id = str(uuid4())
+        db.add(ChatMessage(conversation_id=conv.id, turn_id=turn_id, role='user', content='把例子整理成一条笔记'))
         response = ChatMessage(conversation_id=conv.id, turn_id=turn_id,
                                role='assistant', content='', status='streaming')
         db.add(response)
@@ -95,6 +96,7 @@ async def test_user_confirm_creates_review_cards_using_existing_scheduler(fixtur
     async with factory() as db:
         result = await decide_action_draft(db, owner, draft['id'], 'confirm')
         assert result['result']['created']['cards']
+        assert result['result']['route'] == '/anki'
         assert await db.scalar(select(func.count(AnkiCard.id))) == 1
 
 
@@ -150,3 +152,23 @@ async def test_draft_tool_generates_event_without_calling_domain_write(codec_typ
     assert events[0]['draft']['status'] == 'pending'
     assert calls[0][2] == 'proposal-1'
     assert records[0]['draft_id'] == 11
+
+
+@pytest.mark.asyncio
+async def test_chat_agent_search_concepts_returns_graph_route():
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+    from app.agents.chat_agent import ChatAgent
+
+    agent = ChatAgent()
+    captured: dict = {}
+
+    async def fake_router_search(ctx, query, limit, *, tool, source_type, route):
+        captured.update(tool=tool, source_type=source_type, route=route, query=query, limit=limit)
+        return {'tool': tool, 'query': query, 'items': [{'id': 7, 'title': '闭包', 'route': route}]}
+
+    agent._router_search = AsyncMock(side_effect=fake_router_search)
+    ctx = SimpleNamespace(db=None, user_id=1, conversation_id=None, payload={})
+    res = await agent._search_concepts(ctx, '闭包', 5)
+    assert captured['route'] == '/graph'
+    assert res['items'][0]['route'] == '/graph'

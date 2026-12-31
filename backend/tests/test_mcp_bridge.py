@@ -89,7 +89,7 @@ class MCPBridgeContractTests(unittest.TestCase):
 
     def test_learning_import_tools_are_exposed_with_strict_schemas(self):
         tools = self.tools()
-        self.assertEqual(set(tools), {"search_context", "get_learning_state", "get_learning_session_context", "get_today_brief", "get_due_reviews", "sync_conversation", "get_anki_cards", "create_anki_cards", "create_wrong_questions", "get_learning_roadmaps", "import_learning_roadmap", "save_learning_handoff", "get_learning_handoff"})
+        self.assertEqual(set(tools), {"search_context", "get_learning_state", "get_learning_session_context", "get_today_brief", "get_due_reviews", "sync_conversation", "get_anki_cards", "create_anki_cards", "create_wrong_questions", "get_learning_roadmaps", "import_learning_roadmap", "save_learning_handoff", "get_learning_handoff", "list_materials", "search_materials", "get_material_excerpts", "create_excerpt", "get_reading_state"})
         for tool in tools.values():
             self.assertFalse(tool.input_schema.get("additionalProperties", True))
             self.assertNotIn("external_session_id", tool.input_schema.get("properties", {}))

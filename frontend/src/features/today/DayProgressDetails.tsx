@@ -6,8 +6,11 @@ export function ProgressTags({ progress }: { progress: DayProgress }) {
   const labels: string[] = []
   if (progress.focus_minutes) labels.push(trf('专注 {0} 分钟', [progress.focus_minutes]))
   else if (progress.pomodoros) labels.push(trf('完成 {0} 个专注', [progress.pomodoros]))
-  if (progress.reviews.done) labels.push(trf('复习 {0} 项 · 记住 {1}', [progress.reviews.done, progress.reviews.remembered]))
-  if (progress.evaluations.length) labels.push(trf('讲清 {0} 次 · {1} 分', [progress.evaluations.length, progress.evaluations[progress.evaluations.length - 1].score]))
+  if (progress.reviews.done) labels.push(trf('复习 {0} 次', [progress.reviews.done]))
+  const latest = progress.evaluations.at(-1)
+  if (latest) labels.push(latest.score == null
+    ? trf('已提交 {0} 次 · 最近一次未评分', [progress.evaluations.length])
+    : trf('已提交 {0} 次 · 最近一次 {1} 分', [progress.evaluations.length, latest.score]))
   if (progress.quizzes.length) labels.push(trf('小测 {0} 次 · {1} 分', [progress.quizzes.length, progress.quizzes[progress.quizzes.length - 1].score]))
   return <div className={s.tags}>{labels.map(label => <span key={label}>{label}</span>)}</div>
 }

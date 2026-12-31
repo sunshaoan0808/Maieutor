@@ -19,7 +19,10 @@ if TYPE_CHECKING:
 class Pomodoro(Base):
     """番茄钟记录表"""
     __tablename__ = "pomodoros"
-    __table_args__ = (Index("uq_pomodoro_user_client", "user_id", "client_record_id", unique=True),)
+    __table_args__ = (
+        Index("uq_pomodoro_user_client", "user_id", "client_record_id", unique=True),
+        Index("ix_pomodoros_user_created_at", "user_id", "created_at"),
+    )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     user_id: Mapped[int] = mapped_column(

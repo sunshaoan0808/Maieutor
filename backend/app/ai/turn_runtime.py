@@ -7,19 +7,23 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import time
 from copy import deepcopy
 from dataclasses import replace
 from collections import defaultdict
 from collections.abc import AsyncIterator, Awaitable, Callable
 from typing import Any
+from pydantic import ValidationError
 
 from app.ai.codecs.base import AssistantTurn, NormalizedEvent, ToolCallAssembler
-from app.ai.protocols import CHAT_COMPLETIONS, MESSAGES, RESPONSES
+from app.ai.protocols import CHAT_COMPLETIONS, GEMINI_GENERATE_CONTENT, MESSAGES, RESPONSES
 from app.services.context_builder import estimate_tokens
 from app.services.coach_chat_store import estimate_wire_messages
-from app.ai.model_profile import compute_budget
-from app.services.tool_registry import COACH_READ_TOOLS, ToolSpec, coach_tool_schema
+from app.ai.model_profile import compute_budget, images_enabled
+from app.ai.request_params import build_compatible_request
+from app.ai.tool_compat import capability_scope
+from app.services.tool_registry import COACH_READ_TOOLS, SESSION_STATE_TOOLS, ToolSpec, coach_tool_schema
 from app.utils.prompt_safety import wrap_untrusted_context
 from app.utils.async_cleanup import cancel_and_drain, close_stream
 
@@ -39,9 +43,75 @@ async def plan_runtime_route(db, *, user_id: int, user_message: str, tool_names:
 
 
 MAX_ROUNDS = 30
+logger = logging.getLogger(__name__)
 TOOL_STAGE_SECONDS = 300
 MAX_CONCURRENT_TOOLS = 4
 MAX_RESULT_CHARS = 8000
+TOOL_VISION_MARKER = '[工具原图视觉分析]'
+TOOL_VISION_RELEASED = '[此前已查看的原图已释放以节省上下文]'
+
+
+def _release_tool_vision(history: list[dict], *, keep_latest: int = 0) -> int:
+    """Release only our injected images, never user uploads or tool-result IDs."""
+    vision_messages = [
+        msg for msg in history if isinstance(msg.get('content'), list)
+        and any(isinstance(block, dict) and block.get('type') == 'text'
+                and str(block.get('text', '')).startswith(TOOL_VISION_MARKER)
+                for block in msg['content'])
+    ]
+    changed = 0
+    for msg in vision_messages[:max(0, len(vision_messages) - keep_latest)]:
+        blocks = []
+        for block in msg['content']:
+            if isinstance(block, dict) and block.get('type') == 'image_url':
+                blocks.append({'type': 'text', 'text': TOOL_VISION_RELEASED})
+                changed += 1
+            else:
+                blocks.append(block)
+        msg['content'] = blocks
+    return changed
+
+
+def _vision_attachments(value: Any) -> list[dict]:
+    if not isinstance(value, list):
+        return []
+    attachments = []
+    for item in value:
+        if not isinstance(item, dict):
+            continue
+        data_url = item.get('data_url')
+        if not (isinstance(data_url, str) and data_url.startswith('data:image/')
+                and ';base64,' in data_url):
+            continue
+        att = {'data_url': data_url,
+               'detail': item.get('detail') if item.get('detail') in ('auto', 'high', 'low') else 'auto'}
+        for key in ('label', 'url'):
+            if isinstance(item.get(key), str) and not item[key].startswith('data:'):
+                att[key] = item[key][:500]
+        attachments.append(att)
+        if len(attachments) == 4:
+            break
+    return attachments
+
+
+def _append_tool_vision(history: list[dict], protocol: str, responses: list[dict]) -> None:
+    attachments = [att for response in responses
+                   for att in response.get('vision_attachments', [])][:4]
+    if not attachments:
+        return
+    _release_tool_vision(history)
+    text = (TOOL_VISION_MARKER +
+            ' 以下为工具读取的资料原图，仅供视觉分析；回复引用时请使用标注的标准站内链接，不要输出 base64。\n' +
+            '\n'.join(f'- {att.get("label") or "资料图片"} -> {att.get("url") or "未提供站内链接"}'
+                      for att in attachments))
+    blocks = [{'type': 'text', 'text': text}] + [
+        {'type': 'image_url', 'image_url': {'url': att['data_url'], 'detail': att['detail']}}
+        for att in attachments]
+    if (protocol == MESSAGES and history and history[-1].get('role') == 'user'
+            and isinstance(history[-1].get('content'), list)):
+        history[-1] = {**history[-1], 'content': [*history[-1]['content'], *blocks]}
+    else:
+        history.append({'role': 'user', 'content': blocks})
 
 
 def compact_old_tool_results(history: list[dict], protocol: str,
@@ -55,7 +125,7 @@ def compact_old_tool_results(history: list[dict], protocol: str,
     out = deepcopy(history)
     refs: list[tuple[int, int | None]] = []
     for idx, msg in enumerate(out):
-        if protocol == CHAT_COMPLETIONS and msg.get('role') == 'tool':
+        if protocol in (CHAT_COMPLETIONS, GEMINI_GENERATE_CONTENT) and msg.get('role') == 'tool':
             refs.append((idx, None))
         elif protocol == RESPONSES and msg.get('type') == 'function_call_output':
             refs.append((idx, None))
@@ -63,7 +133,7 @@ def compact_old_tool_results(history: list[dict], protocol: str,
             for block_ix, block in enumerate(msg['content']):
                 if isinstance(block, dict) and block.get('type') == 'tool_result':
                     refs.append((idx, block_ix))
-    changed = 0
+    changed = _release_tool_vision(out, keep_latest=keep_latest)
     for idx, block_ix in refs[:max(0, len(refs) - keep_latest)]:
         field = 'output' if protocol == RESPONSES else 'content'
         target = out[idx] if block_ix is None else out[idx]['content'][block_ix]
@@ -189,6 +259,8 @@ async def _messages_http_stream(provider, body: dict, codec) -> AsyncIterator[No
 async def provider_events(provider, codec, body: dict) -> AsyncIterator[NormalizedEvent]:
     if codec.protocol == MESSAGES:
         stream = _messages_http_stream(provider, body, codec)
+    elif codec.protocol == GEMINI_GENERATE_CONTENT:
+        stream = codec.stream(provider, body)
     else:
         stream = codec.stream(provider.client, body)
     try:
@@ -196,6 +268,73 @@ async def provider_events(provider, codec, body: dict) -> AsyncIterator[Normaliz
             yield event
     finally:
         await close_stream(stream)
+
+
+async def request_action_candidate(provider, spec: ToolSpec, *, message: str, instructions: str):
+    """One read-only generation round. Only the caller can commit the requested action.
+
+    Neither model prose nor a second tool call can create a second UI block. A
+    provider may return a text candidate instead, to be checked by the same policy.
+    """
+    codec = provider.codec
+    messages = _wire_messages(codec.protocol, [{'role': 'user', 'content': message}], instructions)
+    tools = [coach_tool_schema(spec, codec.protocol)]
+    from app.ai.structured import structured_call_active
+    from app.ai.request_params import _learn_and_adjust
+    from app.ai.tool_compat import is_tool_unsupported_error, remember_provider_tool_unsupported
+
+    input_tokens = _estimate(messages, instructions)
+    tool_tokens = _tool_tokens(tools)
+    if compute_budget(provider.model_profile, input_tokens=input_tokens, tool_tokens=tool_tokens).output_limit <= 0:
+        return None  # A smaller text-only request may still fit.
+    body = build_compatible_request(codec,
+        model=provider.model, messages=messages, tools=tools, profile=provider.model_profile,
+        tool_choice='auto', temperature=0.2, input_tokens=input_tokens,
+        tool_tokens=tool_tokens, base_url=capability_scope(provider),
+        **({'system_prompt': instructions} if codec.protocol == MESSAGES else {}),
+    )
+    candidate = None
+    text = []
+    finished = False
+    stream = provider_events(provider, codec, body)
+    started = False
+    token = structured_call_active.set(True)
+    try:
+        async for event in stream:
+            started = True
+            data = event.data
+            if event.type == 'ToolCallDone' and data.get('name') == spec.name:
+                if candidate is None and not data.get('arguments_parse_error'):
+                    candidate = data.get('arguments')
+            elif event.type == 'TextDelta':
+                text.append(data.get('text', ''))
+            elif event.type == 'Usage' and hasattr(provider, 'record_last_usage'):
+                provider.record_last_usage(input_tokens=data.get('input_tokens'),
+                                           output_tokens=data.get('output_tokens'))
+            elif event.type == 'Stop':
+                if data.get('reason') not in ('tool_use', 'end', 'stop', 'completed'):
+                    raise RuntimeError('action_not_completed')
+                finished = True
+    except Exception as exc:
+        # Never reinterpret a broken stream as lack of tool support. Reuse the
+        # caller's remaining generation budget rather than retrying here.
+        if started:
+            raise
+        if is_tool_unsupported_error(exc):
+            await remember_provider_tool_unsupported(provider, exc)
+            return None
+        if _learn_and_adjust(exc, codec.protocol, provider.model, capability_scope(provider), body) is None:
+            raise
+        observer = getattr(provider, 'observe_request_error', None)
+        if observer:
+            await observer(exc, body)
+        return None
+    finally:
+        structured_call_active.reset(token)
+        await close_stream(stream)
+    if not finished:
+        raise RuntimeError('action_stream_interrupted')
+    return candidate if candidate is not None else ''.join(text)
 
 
 def _extract_opaque_thinking(data: dict) -> str:
@@ -257,6 +396,25 @@ def _truncate_result(value: Any, limit: int = MAX_RESULT_CHARS) -> str:
     return text
 
 
+def _business_error(name: str, value: Any) -> str | None:
+    """A successful transport or an empty search is distinct from a rejected mutation."""
+    if isinstance(value, dict):
+        if value.get('status') == 'needs_refinement':
+            return str(value.get('message') or '内容不完整，请按字段要求修正。')[:240]
+        if value.get('status') == 'disabled':
+            return '该功能未启用，本次未执行。'
+        if value.get('recorded') is False:
+            return '未核实到本次作答，未记入学习记录。'
+        if value.get('status') == 'already_saved_or_rejected':
+            return '没有新增记忆，请勿声称本次已保存。'
+        if value.get('error'):
+            return '该操作未完成。'
+    if name in ('present_question_set', 'present_mindmap') and not (
+            isinstance(value, dict) and value.get('status') == 'presented' and value.get('block_id')):
+        return '未生成可展示的内容。'
+    return None
+
+
 def _digest_result(name: str, value: Any) -> str:
     """A factual, bounded receipt that is useful without another tool call."""
     labels = {
@@ -266,18 +424,71 @@ def _digest_result(name: str, value: Any) -> str:
         'search_concepts': '概念', 'get_study_stats': '学习统计',
         'web_search': '网页', 'read_material': '资料内容',
         'fetch_url': '网页正文',
+        'list_material_images': '资料配图',
+        'inspect_material_image': '资料原图',
+        'present_question_set': '交互题卡',
+        'present_mindmap': '思维导图',
+        'trace_concept_graph': '知识图谱诊断',
+        'get_learning_timeline': '认知演变时间线',
         'search_persona_quotes': '角色语录库',
         'save_persona_quote': '收藏角色语录',
+        'get_distillation_policy': '提炼与洞察策略',
+        'update_distillation_policy': '调整提炼与洞察策略',
+        'load_tools': '按需加载工具',
+        'load_skill': '加载教学能力',
     }
     label = labels.get(name, name)
     if not isinstance(value, dict):
         return f'{label}：返回完成'
+    if name == 'load_tools':
+        loaded = [str(item) for item in (value.get('loaded') or []) if item]
+        active = [str(item) for item in (value.get('already_active') or []) if item]
+        if loaded:
+            return f'按需加载工具：{", ".join(loaded[:4])}'
+        if active:
+            return f'工具已就绪：{", ".join(active[:4])}'
+        return '按需加载工具：无新增可用工具'
+    if name == 'load_skill':
+        sname = str(value.get('name') or value.get('skill_id') or '').strip()
+        if sname and not value.get('error'):
+            return f'已加载教学能力：{sname}'
     if value.get('error'):
+        if value.get('status') == 'needs_refinement':
+            return f'{label}：需按细粒度要求补充后重试'
         return f'{label}：查询失败'
+    if name == 'present_mindmap' and value.get('status') == 'presented':
+        title = ' '.join(str(value.get('title') or '').split())[:80]
+        nodes = int(value.get('node_count') or 0)
+        rels = int(value.get('relation_count') or 0)
+        rel_tag = f' · {rels} 条跨分支关联' if rels else ''
+        return f'已生成思维导图《{title}》（{nodes} 节点{rel_tag}）'
+    if name == 'trace_concept_graph':
+        if not value.get('found'):
+            return f'图谱诊断：未找到《{str(value.get("query") or "")[:40]}》'
+        cname = str((value.get('concept') or {}).get('name') or '')[:40]
+        gaps = len(value.get('prerequisite_gaps') or [])
+        paths = len(value.get('learning_paths') or [])
+        return f'图谱诊断《{cname}》：{gaps} 个前置缺口 · {paths} 条学习路径'
+    if name == 'get_learning_timeline':
+        trans = len(value.get('memory_transitions') or [])
+        miles = len(value.get('coach_milestones') or [])
+        return f'认知演变时间线：{trans} 条状态演进 · {miles} 条对话里程碑'
+    if name == 'inspect_material_image':
+        title = ' '.join(str(value.get('title') or '').split())[:110]
+        return f'已读取原图《{title}》' if title else '已读取原图细节'
+    if name == 'list_material_images':
+        items = value.get('images') or value.get('results') or value.get('items') or []
+        return f'找到 {len(items) if isinstance(items, list) else 0} 张资料图片'
     if name == 'remember':
         return f'记忆：{value.get("status", "待确认")} · {str(value.get("value", ""))[:110]}'
     if name == 'save_persona_quote':
         return f'角色语录：{value.get("status", "已处理")} · {str(value.get("content", ""))[:110]}'
+    if name in ('get_distillation_policy', 'update_distillation_policy'):
+        policy = value.get('policy') if isinstance(value.get('policy'), dict) else {}
+        level = policy.get('detail_level', 'balanced')
+        cap = policy.get('daily_decision_cap', 3)
+        prefix = '已调整提炼策略' if name == 'update_distillation_policy' else '当前提炼策略'
+        return f'{prefix}：详细度 {level}，每日需决策上限 {cap} 条'
     if name == 'fetch_url':
         extractor = str(value.get('extractor') or '').strip()
         detail = next((str(value[key]).strip() for key in ('title', 'url', 'content')
@@ -362,6 +573,7 @@ async def run_turn(
     user_id: int,
     execute: ToolExecutor,
     enabled_tools: dict[str, ToolSpec] | None = None,
+    deferred_tools: dict[str, ToolSpec] | None = None,
     max_rounds: int = MAX_ROUNDS,
     tool_stage_seconds: float = TOOL_STAGE_SECONDS,
     heartbeat_interval: float = 15.0,
@@ -370,6 +582,7 @@ async def run_turn(
     on_tool_receipt: Callable[[dict], Awaitable[None]] | None = None,
     on_phase_change: Callable[[str], None] | None = None,
     drain_steers: Callable[[], list[str]] | None = None,
+    reasoning_effort: str | None = None,
 ) -> AsyncIterator[str | dict]:
     """Emit text chunks + typed UI events; no tool directly writes user records.
 
@@ -378,13 +591,17 @@ async def run_turn(
     if user_id <= 0:
         raise ValueError('authenticated user required')
     codec = getattr(provider, 'codec', None)
-    if codec is None or codec.protocol not in (MESSAGES, RESPONSES, CHAT_COMPLETIONS):
+    if codec is None or codec.protocol not in (MESSAGES, RESPONSES, CHAT_COMPLETIONS, GEMINI_GENERATE_CONTENT):
         raise ValueError('tool codec unavailable')
     profile = provider.model_profile
     max_rounds = min(MAX_ROUNDS, max(1, int(max_rounds)))
+    meta_load_tools = frozenset({'load_tools', 'load_skill'})
+    max_meta_round_compensation = 2
+    meta_rounds_compensated = 0
     tool_specs = dict(COACH_READ_TOOLS if enabled_tools is None else enabled_tools)
+    deferred_pool = dict(deferred_tools or {})
     history = _wire_messages(codec.protocol, messages, system_prompt)
-    cache: dict[str, tuple[str, str, list[dict]]] = {}
+    cache: dict[str, tuple[str, str, list[dict], list[dict]]] = {}
     inflight: dict[str, asyncio.Task] = {}
     owned_tasks: set[asyncio.Task] = set()
     failures: dict[str, int] = defaultdict(int)
@@ -393,33 +610,84 @@ async def run_turn(
     started = time.monotonic()
     stop_reason: str | None = None
     round_count = 0
+    disabled_call_hits = 0
+    consecutive_error_rounds = 0
     provider.last_response_truncated = False
 
     async def call_tool(call: dict, round_number: int, index: int, sem: asyncio.Semaphore) -> dict:
+        nonlocal disabled_call_hits
         name, call_id = call['name'], call['id']
         spec = tool_specs.get(name)
         begin = time.monotonic()
         status = 'ok'
+        attachments = []
         args = call.get('arguments')
+        error_code = None
+        digest = f'{name}: 执行失败'
         try:
-            if spec is None:
-                raise ValueError('unsupported_tool')
-            if call.get('arguments_parse_error'):
-                raise ValueError('invalid_tool_arguments_json')
             if name in failed:
-                raise ValueError('tool_disabled_after_repeated_errors')
+                disabled_call_hits += 1
+                error_code = 'tool_disabled_after_repeated_errors'
+                raise ValueError(error_code)
+            if spec is None:
+                error_code = 'unsupported_tool'
+                raise ValueError(error_code)
+            if call.get('arguments_parse_error'):
+                error_code = 'arguments_parse_error'
+                raise ValueError(error_code)
             validated = spec.validate(args, user_id=user_id)
             key = json.dumps([name, validated], ensure_ascii=False, sort_keys=True)
-            read_only = spec.kind == 'read'
-            if read_only and key in cache:
-                content, digest, cached_sources = cache[key]
+            # A conflict reread or dynamic tool load must not be served from stale cache.
+            cacheable = spec.kind == 'read' and name not in SESSION_STATE_TOOLS and name != 'load_tools'
+            if name == 'load_tools':
+                loaded_names: list[str] = []
+                already_active: list[str] = []
+                unavailable: list[str] = []
+                for req_name in validated.get('names') or []:
+                    if req_name in tool_specs and req_name != 'load_tools':
+                        already_active.append(req_name)
+                    elif req_name in deferred_pool:
+                        tool_specs[req_name] = deferred_pool.pop(req_name)
+                        loaded_names.append(req_name)
+                    else:
+                        unavailable.append(req_name)
+                value = {
+                    'status': 'ok',
+                    'loaded': loaded_names,
+                    'already_active': already_active,
+                    'unavailable': unavailable,
+                    'remaining_deferred_count': len(deferred_pool),
+                    'hint': (
+                        '已加载的工具现已在下一轮工具列表中生效，可直接调用。'
+                        if loaded_names else (
+                            '所有可扩展工具均已加载完成，无需再调用 load_tools，请直接使用已加载工具或回答。'
+                            if not deferred_pool else
+                            '所选工具已就绪或当前回合不可用，请基于现有工具继续。'
+                        )
+                    ),
+                }
+                if loaded_names:
+                    from app.services.prompt_assembler import TOOL_POLICY_MODULES
+                    from app.services.teaching_policy_service import resolve_policy_tool_modules
+                    loaded_guidelines = {
+                        module_key: TOOL_POLICY_MODULES[module_key]
+                        for module_key in resolve_policy_tool_modules(loaded_names)
+                        if module_key in TOOL_POLICY_MODULES
+                    }
+                    if loaded_guidelines:
+                        value['tool_guidelines'] = loaded_guidelines
+                content = _truncate_result(value, min(spec.result_cap, 32000))
+                digest = _digest_result(name, value)
+                cached_sources = []
+            elif cacheable and key in cache:
+                content, digest, cached_sources, attachments = cache[key]
                 status = 'cached'
                 value = None
             else:
                 remaining = tool_stage_seconds - (time.monotonic() - started)
                 if remaining <= 0:
                     raise asyncio.TimeoutError()
-                if read_only and key in inflight:
+                if cacheable and key in inflight:
                     value = await inflight[key]
                     status = 'cached'
                 else:
@@ -427,42 +695,78 @@ async def run_turn(
                         async with sem:
                             async def dispatch():
                                 try:
-                                    if spec.kind in {'write_draft', 'roadmap_draft'}:
+                                    if spec.kind in {'write_draft', 'roadmap_draft', 'session_write'}:
                                         return await execute(name, validated, call_id=call_id)
                                     return await execute(name, validated)
                                 finally:
                                     # Even a failed write may have committed a partial effect.
-                                    if not read_only:
+                                    if spec.kind not in ('read', 'session_write'):
                                         cache.clear()
                             return await asyncio.wait_for(
                                 dispatch(), timeout=min(remaining, spec.timeout_seconds))
                     task = asyncio.create_task(bounded_read())
                     owned_tasks.add(task)
-                    if read_only:
+                    if cacheable:
                         inflight[key] = task
                     try:
                         value = await task
                     finally:
-                        if read_only:
+                        if cacheable:
                             inflight.pop(key, None)
-                content = wrap_untrusted_context(
-                    f'工具 {name} 的查询结果',
-                    _truncate_result(value, min(spec.result_cap, 32000)),
-                    source=f'coach_tool:{name}')
-                digest = _digest_result(name, value)
+                if isinstance(value, dict) and '_vision_attachments' in value:
+                    attachments = _vision_attachments(value['_vision_attachments'])
+                    value = {k: v for k, v in value.items() if k != '_vision_attachments'}
+                if name == 'load_skill':
+                    # Trusted built-in Skill specification returned verbatim so the model follows it.
+                    content = _truncate_result(value, min(spec.result_cap, 32000))
+                else:
+                    content = wrap_untrusted_context(
+                        f'工具 {name} 的查询结果',
+                        _truncate_result(value, min(spec.result_cap, 32000)),
+                        source=f'coach_tool:{name}')
+                problem = _business_error(name, value)
+                digest = problem or _digest_result(name, value)
                 cached_sources = _sources(value)
-                if read_only:
-                    cache[key] = (content, digest, cached_sources)
+                if problem:
+                    status = 'error'
+                    failures[name] += 1
+                    if failures[name] >= 3 or (isinstance(value, dict) and value.get('status') == 'disabled'):
+                        failed.add(name)
+                elif cacheable:
+                    cache[key] = (content, digest, cached_sources, attachments)
             if status == 'ok':
                 failures[name] = 0
         except Exception as exc:
             status = 'error'
+            attachments = []
             value = None
             # Return a safe error class, never secrets or raw upstream exceptions.
-            content = json.dumps({'error': type(exc).__name__,
-                                  'message': ('工具参数 JSON 不完整或无效，请重新生成完整 JSON'
-                                              if call.get('arguments_parse_error') else
-                                              '工具不可用或参数无效，请检查参数后重试')},
+            if error_code == 'tool_disabled_after_repeated_errors':
+                message = f'工具 {name} 已因连续失败在本次对话中停用，请勿再次调用该工具；请直接基于已有信息回答，或改用其他可用工具。'
+            elif error_code == 'unsupported_tool':
+                message = f'工具 {name} 当前不可用，请勿继续调用。'
+            elif error_code == 'arguments_parse_error':
+                message = f'工具 {name} 的参数 JSON 不完整或格式无效，请重新输出合法的 JSON 对象并包含必填参数。'
+            elif isinstance(exc, ValidationError) and name in ('present_question_set', 'present_mindmap'):
+                from app.services.tool_registry import presentation_argument_refinement
+                refinement = presentation_argument_refinement(name, exc)
+                error_code, message = refinement['error'], refinement['message']
+                digest = message
+            elif isinstance(exc, ValidationError):
+                # Never include input values or arbitrary extra-field keys.
+                fields = spec.arguments.model_fields if spec else {}
+                summaries = []
+                for error in exc.errors(include_url=False, include_context=False, include_input=False)[:4]:
+                    field = next((part for part in error['loc'] if part in fields), 'arguments')
+                    summaries.append(f"{field}: {error['type']}")
+                message = f'参数校验失败（{"；".join(summaries)}），请按工具定义修正参数后重试'
+            else:
+                message = '工具执行失败，请换一种方式查询或直接基于已有信息回答。'
+            if error_code == 'arguments_parse_error' or isinstance(exc, ValidationError):
+                logger.warning('tool_argument_error tool=%s round=%d error_type=%s',
+                               name if spec else 'unsupported_tool', round_number,
+                               error_code or 'ValidationError')
+            content = json.dumps({'error': error_code or type(exc).__name__, 'message': message},
                                  ensure_ascii=False)
             failures[name] += 1
             if failures[name] >= 3:
@@ -470,13 +774,26 @@ async def run_turn(
         record = {'call_id': call_id, 'round': round_number, 'call_index': index,
                   'tool_name': name, 'args': args if isinstance(args, dict) else {},
                   'status': status, 'result_text': content[:32000],
-                  'result_digest': digest if status != 'error' else f'{name}: 查询失败',
+                  'result_digest': digest,
                   'sources': cached_sources if status != 'error' else [], 'duration_ms': int((time.monotonic() - begin) * 1000)}
+        if name in SESSION_STATE_TOOLS:
+            # Never copy private evidence into generic, cross-window tool history.
+            meta = {}
+            if isinstance(value, dict) and type(value.get('revision')) is int:
+                meta['revision'] = value['revision']
+            if isinstance(value, dict) and value.get('status') in ('staged', 'unchanged', 'rejected'):
+                meta['status'] = value['status']
+            record.update(args={}, sources=[], result_text=json.dumps(meta, ensure_ascii=False),
+                          result_digest='本窗状态：' + status)
         draft = value if spec and spec.kind == 'write_draft' and isinstance(value, dict) else None
         memory_event = value if spec and spec.kind == 'memory_direct' and isinstance(value, dict) else None
         if draft and draft.get('id'):
             record['draft_id'] = draft['id']
+        preview = (value.get('preview_path') if name == 'prepare_roadmap_changes' and status == 'ok'
+                   and isinstance(value, dict) and value.get('type') == 'roadmap_draft_ready' else None)
         return {'id': call_id, 'name': name, 'content': content, 'record': record,
+                'roadmap_preview': preview,
+                'vision_attachments': attachments,
                 'draft': draft if status == 'ok' else None,
                 'memory_event': memory_event if status == 'ok' else None}
 
@@ -485,10 +802,14 @@ async def run_turn(
         if on_phase_change is not None:
             on_phase_change('tool_loop')
         time_limit = time.monotonic() - started >= tool_stage_seconds
-        exhausted = round_count > max_rounds
-        if time_limit or exhausted:
+        exhausted = round_count > min(MAX_ROUNDS + max_meta_round_compensation, max_rounds + meta_rounds_compensated)
+        if (time_limit or exhausted) and not stop_reason:
             stop_reason = 'time_budget' if time_limit else 'max_rounds'
-        available = {name: spec for name, spec in tool_specs.items() if name not in failed}
+        available = {
+            name: spec
+            for name, spec in tool_specs.items()
+            if name not in failed and not (name == 'load_tools' and not deferred_pool)
+        }
         # Keep historic tool declarations on Anthropic to allow valid replay even
         # after the current step is forced to tool_choice:none.
         declarations = [coach_tool_schema(spec, codec.protocol) for spec in
@@ -525,7 +846,9 @@ async def run_turn(
         choice = 'none' if stop_reason or not available else 'auto'
         if stop_reason:
             yield {'type': 'loop_stopped', 'reason': stop_reason, 'rounds': round_count - 1}
-            prompt += '\n查询已达上限，请基于已有结果回答，并说明还缺什么。'
+            prompt += ('\n部分工具连续失败已停用，请直接基于已获取的资料与上下文给出清晰回答，并说明哪些部分未能读取。'
+                       if stop_reason == 'tool_failure_loop'
+                       else '\n查询已达上限，请基于已有结果回答，并说明还缺什么。')
         # If even a no-tool final answer cannot safely fit, surface a precise
         # recoverable error rather than sending an invalid oversized request.
         minimum_prompt = _estimate(history, prompt)
@@ -540,14 +863,17 @@ async def run_turn(
                       profile=profile, tool_choice=choice,
                       input_tokens=_estimate(history, prompt),
                       tool_tokens=_tool_tokens(declarations), temperature=0.7,
-                      base_url=getattr(provider, 'base_url', '') or '')
+                      base_url=capability_scope(provider))
+        if reasoning_effort is not None:
+            kwargs['reasoning_effort'] = reasoning_effort
         if codec.protocol == MESSAGES:
             kwargs['system_prompt'] = prompt
-        body = codec.build_request(**kwargs)
+        body = build_compatible_request(codec, **kwargs)
         text_parts: list[str] = []
         calls: list[dict] = []
         opaque: list[dict] = []
         round_text_chars = 0
+        text_at_tool_start = None
         retry_used = False
         round_truncated = False
         while True:
@@ -567,7 +893,13 @@ async def run_turn(
                             if round_text_chars >= 12 and not calls and on_phase_change is not None:
                                 on_phase_change('streaming_text')
                             yield piece
-                    elif event.type == 'ToolCallDone':
+                    elif event.type in ('ToolCallStart', 'ToolCallArgsDelta', 'ToolCallDone'):
+                        # Some codecs finish assembling arguments only at Stop.
+                        # Prose streamed *after* argument deltas isn't a postscript.
+                        if text_at_tool_start is None:
+                            text_at_tool_start = round_text_chars
+                        if event.type != 'ToolCallDone':
+                            continue
                         data = event.data
                         if data.get('id') and data.get('name'):
                             calls.append({'id': str(data['id']), 'name': str(data['name']),
@@ -588,6 +920,8 @@ async def run_turn(
                         if event.data.get('reason') in {'length', 'max_tokens', 'max_output_tokens'}:
                             round_truncated = True
                             provider.last_response_truncated = True
+                        elif event.data.get('reason') in {'content_filter', 'refusal', 'blocked', 'safety'}:
+                            stop_reason = 'response_refused'
                     elif event.type == 'Usage':
                         usage = event.data
                         if hasattr(provider, 'record_last_usage'):
@@ -603,7 +937,7 @@ async def run_turn(
                 from app.ai.request_params import _learn_and_adjust
                 from app.ai.tool_compat import (
                     is_tool_unsupported_error, remember_tool_unsupported)
-                base_url = getattr(provider, 'base_url', '') or ''
+                base_url = capability_scope(provider)
                 if round_count == 1 and declarations and is_tool_unsupported_error(exc):
                     remember_tool_unsupported(codec.protocol, base_url, provider.model)
                     observer = getattr(provider, '_on_tool_unsupported', None)
@@ -626,10 +960,10 @@ async def run_turn(
                     )
                     extra = []
                     for read_name in lookup_order:
-                        if read_name not in COACH_READ_TOOLS:
+                        if read_name not in tool_specs or tool_specs[read_name].kind != 'read':
                             continue
                         try:
-                            argument = COACH_READ_TOOLS[read_name].validate(
+                            argument = tool_specs[read_name].validate(
                                 {'query': raw_question[:1500], 'limit': 3}, user_id=user_id)
                             found = await asyncio.wait_for(
                                 execute(read_name, argument), timeout=10)
@@ -652,7 +986,7 @@ async def run_turn(
                     kwargs['tools'] = []
                     kwargs['tool_tokens'] = 0
                     kwargs['tool_choice'] = 'none'
-                    body = codec.build_request(**kwargs)
+                    body = build_compatible_request(codec, **kwargs)
                     yield {'type': 'tool_fallback_notice',
                            'message': '该模型不支持工具调用，已改为普通对话与预检索。'}
                     retry_used = True
@@ -672,7 +1006,7 @@ async def run_turn(
                                                tool_tokens=kwargs['tool_tokens'])
                         if limit.output_limit > 0:
                             kwargs['profile'] = profile
-                            body = codec.build_request(**kwargs)
+                            body = build_compatible_request(codec, **kwargs)
                             retry_used = True
                             continue
                 corrected = _learn_and_adjust(exc, codec.protocol, provider.model,
@@ -690,6 +1024,9 @@ async def run_turn(
             # A truncated tool batch is not safe to execute, even if some
             # argument objects happened to finish before the token limit.
             yield {'type': 'loop_stopped', 'reason': 'response_truncated', 'rounds': round_count}
+            break
+        if stop_reason == 'response_refused':
+            yield {'type': 'loop_stopped', 'reason': stop_reason, 'rounds': round_count}
             break
         if stop_reason:
             break
@@ -723,28 +1060,37 @@ async def run_turn(
             break
         if on_phase_change is not None:
             on_phase_change('tool_loop')
-        history.extend(codec.replay_assistant(
-            _assistant_turn(codec.protocol, provider.model, ''.join(text_parts), calls, opaque),
-            model=provider.model))
         sem = asyncio.Semaphore(MAX_CONCURRENT_TOOLS)
         for call in calls:
+            if call['name'] in SESSION_STATE_TOOLS:
+                continue
             call_args = call.get('arguments') if isinstance(call.get('arguments'), dict) else {}
             yield {'type': 'tool_call_started', 'call_id': call['id'], 'tool': call['name'],
                    'label': tool_specs.get(call['name'], ToolSpec(
                        call['name'], '', COACH_READ_TOOLS['web_search'].arguments)).label or call['name'],
-                   'preview': str(call_args.get('query') or call_args.get('url') or '')[:160],
+                   'preview': str(call_args.get('query') or call_args.get('url')
+                                  or call_args.get('asset_path') or call_args.get('material_id') or '')[:160],
                    'round': round_count}
         # Read-only tools can execute concurrently but use separate DB sessions
         # in the caller-supplied executor, never share an AsyncSession.
         async def execute_batch():
             if any(spec is not None and (not spec.parallel_safe or spec.kind != 'read')
                    for spec in (tool_specs.get(call['name']) for call in calls)):
-                return [await call_tool(call, round_count, idx, sem)
-                        for idx, call in enumerate(calls)]
+                serial = []
+                for idx, call in enumerate(calls):
+                    response = await call_tool(call, round_count, idx, sem)
+                    # A staged write may already be durable when the next tool
+                    # or the generic receipt hook is cancelled. Terminal handling
+                    # needs its marker even on that interruption path.
+                    records.append(response['record'])
+                    serial.append(response)
+                return serial
             tasks = [asyncio.create_task(call_tool(call, round_count, idx, sem))
                      for idx, call in enumerate(calls)]
             owned_tasks.update(tasks)
-            return await asyncio.gather(*tasks)
+            parallel = await asyncio.gather(*tasks)
+            records.extend(response['record'] for response in parallel)
+            return parallel
 
         batch = asyncio.create_task(execute_batch())
         try:
@@ -761,26 +1107,65 @@ async def run_turn(
             await cancel_and_drain(owned_tasks)
             owned_tasks.clear()
             inflight.clear()
+        if all(response['record']['status'] == 'error' for response in responses):
+            consecutive_error_rounds += 1
+        else:
+            consecutive_error_rounds = 0
+            if (
+                responses
+                and meta_rounds_compensated < max_meta_round_compensation
+                and all(
+                    response['record']['status'] == 'ok'
+                    and response['record']['tool_name'] in meta_load_tools
+                    for response in responses
+                )
+            ):
+                meta_rounds_compensated += 1
+        if disabled_call_hits >= 2 or consecutive_error_rounds >= 4:
+            stop_reason = 'tool_failure_loop'
         for response in responses:
             record = response.pop('record')
             draft = response.pop('draft', None)
             memory_event = response.pop('memory_event', None)
+            preview = response.pop('roadmap_preview', None)
             # The receipt is durable BEFORE any success event reaches the
             # browser or a subsequent model round starts. Process crashes can
             # resume using completed receipts without rerunning writes.
             if on_tool_receipt is not None:
-                await on_tool_receipt(record)
-            records.append(record)
+                try:
+                    await on_tool_receipt(record)
+                except Exception:
+                    if record['tool_name'] not in SESSION_STATE_TOOLS:
+                        raise
+                    # The batch has its own durable receipt. Keep the in-memory
+                    # metadata for the final receipt flush, without losing prose.
+                    logger.warning('session_state_receipt_deferred round=%d', round_count)
+            if record['tool_name'] in SESSION_STATE_TOOLS:
+                continue
             yield {'type': 'tool_call_finished',
                    'call_id': record['call_id'], 'tool': record['tool_name'],
                    'status': record['status'], 'summary': record['result_digest'],
                    'sources': record['sources'], 'duration_ms': record['duration_ms']}
             if draft and draft.get('id'):
                 yield {'type': 'draft_created', 'draft': draft}
+            if preview:
+                yield {'type': 'roadmap_draft_ready', 'preview_path': preview}
             if memory_event and memory_event.get('status') in ('auto_remembered', 'needs_confirmation'):
                 yield {'type': 'memory_created', 'memory': memory_event}
-        history.extend(codec.tool_results(responses))
         pending_steers = drain_steers() if drain_steers is not None else []
+        if (text_at_tool_start == round_text_chars > 0 and not pending_steers and 'update_session_state' in tool_specs
+                and all(call['name'] == 'update_session_state'
+                        and isinstance(call['arguments'], dict)
+                        and call['arguments'].get('reply_complete', True) is True for call in calls)):
+            # This batch is a postscript to an already streamed answer. A
+            # tool-first, mixed or steered round still needs normal replay.
+            break
+        history.extend(codec.replay_assistant(
+            _assistant_turn(codec.protocol, provider.model, ''.join(text_parts), calls, opaque),
+            model=provider.model))
+        history.extend(codec.tool_results(responses))
+        if images_enabled(profile):
+            _append_tool_vision(history, codec.protocol, responses)
         if pending_steers:
             combined_steer = _append_steer_message(history, codec.protocol, pending_steers)
             steer_record = {

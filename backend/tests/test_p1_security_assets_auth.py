@@ -49,24 +49,56 @@ def png():
 
 @pytest.mark.asyncio
 async def test_missing_get_does_not_create_and_glob_is_literal(isolated, monkeypatch):
-    _, uploads = isolated
-    monkeypatch.setattr(materials, "get_owned_row", AsyncMock())
+    factory, uploads = isolated
+    # Missing assets now query separately uploaded owned image materials.
+    async def missing_asset(path):
+        async with factory() as db:
+            return await materials.get_material_asset(10, path, db, SimpleNamespace(id=1))
     with pytest.raises(HTTPException) as error:
-        await materials.get_material_asset(10, "missing.png", None, SimpleNamespace(id=1))
+        await missing_asset("missing.png")
     assert error.value.status_code == 404
     assert not (uploads / "material_assets").exists()
     folder = materials._material_assets_dir(10, create=True) / "nested"
     folder.mkdir()
     (folder / "a.png").write_bytes(png())
     with pytest.raises(HTTPException):
-        await materials.get_material_asset(10, "[a-z].png", None, SimpleNamespace(id=1))
+        await missing_asset("[a-z].png")
     literal = folder / "[a-z].png"
     literal.write_bytes(png())
-    response = await materials.get_material_asset(10, "[a-z].png", None, SimpleNamespace(id=1))
+    response = await missing_asset("[a-z].png")
     assert response.path == literal
     (folder / "safe.svg").write_bytes(b'<svg xmlns="http://www.w3.org/2000/svg"/>')
-    response = await materials.get_material_asset(10, "safe.svg", None, SimpleNamespace(id=1))
+    response = await missing_asset("safe.svg")
     assert response.headers["Content-Security-Policy"] == "default-src 'none'; sandbox"
+
+
+@pytest.mark.asyncio
+async def test_asset_negotiates_cached_webp_and_vary(isolated, monkeypatch):
+    factory, _ = isolated
+    folder = materials._material_assets_dir(10, create=True)
+    image = Image.new("RGB", (96, 64))
+    pixels = image.load()
+    for x in range(96):
+        for y in range(64):
+            pixels[x, y] = ((x * 7 + y * 3) % 256, (x * 5 + y * 11) % 256, (x * 13 + y) % 256)
+    source = folder / "figure.png"
+    image.save(source, format="PNG")
+    monkeypatch.setattr(materials, "_WEBP_MIN_BYTES", 0)
+    async with factory() as db:
+        plain = await materials.get_material_asset(10, "figure.png", db, SimpleNamespace(id=1))
+        assert plain.media_type == "image/png"
+        request = SimpleNamespace(headers={"accept": "image/avif,image/webp,*/*"})
+        negotiated = await materials.get_material_asset(
+            10, "figure.png", db, SimpleNamespace(id=1), request
+        )
+        assert negotiated.media_type == "image/webp"
+        assert str(negotiated.path).endswith(".webp")
+        assert negotiated.headers["Vary"] == "Accept"
+        assert negotiated.headers["Cache-Control"] == "private, max-age=86400"
+        cached = await materials.get_material_asset(
+            10, "figure.png", db, SimpleNamespace(id=1), request
+        )
+        assert cached.path == negotiated.path
 
 
 @pytest.mark.asyncio
@@ -76,7 +108,7 @@ async def test_upload_validates_magic_pixels_and_svg(isolated, monkeypatch):
     async def upload(data, path):
         return await materials.upload_material_asset(
             10, path, UploadFile(io.BytesIO(data), filename=path), None, SimpleNamespace(id=1))
-    for data, path in [(b"not an image", "x.png"), (png(), "x.jpg"),
+    for data, path in [(b"not an image", "x.png"), (b"\x89PNG\r\n\x1a\ncorrupt", "x.jpg"),
                        (b"<html/>", "x.svg"), (b"<!DOCTYPE svg><svg/>", "x.svg"),
                        (b"<svg>", "x.svg")]:
         with pytest.raises(HTTPException):
@@ -87,6 +119,8 @@ async def test_upload_validates_magic_pixels_and_svg(isolated, monkeypatch):
     assert not (uploads / "material_assets").exists()
     monkeypatch.setattr(settings, "MAX_IMAGE_PIXELS", 100)
     assert (await upload(png(), "ok.png"))["ok"]
+    # Real raster images with mismatched extensions (e.g. web-saved PNG/WebP named .jpg) are accepted safely.
+    assert (await upload(png(), "mismatched.jpg"))["ok"]
     assert (await upload(b'<svg xmlns="http://www.w3.org/2000/svg"/>', "ok.svg"))["ok"]
 
 
@@ -219,14 +253,27 @@ def test_failed_login_buckets_bounded_expired_and_oldest_evicted(monkeypatch):
 async def test_readiness_status_preserves_legacy_health(monkeypatch):
     from app import main
     monkeypatch.setattr(main, "_outbox_worker_allowed", lambda: True)
-    monkeypatch.setattr(main.app.state, "projection_outbox_worker", None, raising=False)
-    assert await main.health_live() == {"status": "ok"}
-    assert await main.health() == {"status": "degraded"}
-    assert (await main.health_ready()).status_code == 503
-    for name in ("projection_outbox_worker", "external_connector_worker", "agent_runtime_worker",
-                 "knowledge_extraction_worker", "knowledge_projection_worker"):
-        monkeypatch.setattr(main.app.state, name, SimpleNamespace(snapshot=lambda: {"running": True}), raising=False)
-    assert (await main.health_ready()).status_code == 200
+    worker_names = ("projection_outbox_worker", "external_connector_worker", "agent_runtime_worker",
+                    "knowledge_extraction_worker", "knowledge_projection_worker")
+    # app.state 由 Starlette 代理到 _state 字典：直接 monkeypatch 会在 teardown 里 delattr 一个
+    # lifespan 从未写入的键而抛 KeyError。这里手动保存/还原，缺失的键用哨兵区分。
+    missing = object()
+    saved = {name: getattr(main.app.state, name, missing) for name in worker_names}
+    try:
+        setattr(main.app.state, "projection_outbox_worker", None)
+        assert await main.health_live() == {"status": "ok"}
+        assert await main.health() == {"status": "degraded"}
+        assert (await main.health_ready()).status_code == 503
+        for name in worker_names:
+            setattr(main.app.state, name, SimpleNamespace(snapshot=lambda: {"running": True}))
+        assert (await main.health_ready()).status_code == 200
+    finally:
+        for name, value in saved.items():
+            if value is missing:
+                if hasattr(main.app.state, name):
+                    delattr(main.app.state, name)
+            else:
+                setattr(main.app.state, name, value)
 
 
 @pytest.mark.asyncio

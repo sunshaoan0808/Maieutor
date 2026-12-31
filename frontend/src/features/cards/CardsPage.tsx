@@ -1,11 +1,14 @@
 import { useEffect, useMemo, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { ArrowUpDown, Check, Layers, MessageCircleQuestion, MessageSquareText, MoreHorizontal, Pencil, Play, Plus, Search, Sparkles, Trash2, X } from 'lucide-react'
+import { ArrowUpDown, Check, CornerUpLeft, Layers, MessageCircleQuestion, MessageSquareText, MoreHorizontal, Pencil, Play, Plus, Search, Sparkles, Trash2, X } from 'lucide-react'
 import { Badge, Button, Chip, Confirm, Empty, IconButton, Input, Menu, Notice, Segmented, Skeleton, toast } from '../../ui'
 import { useOfflineAnki } from '../../hooks/useOfflineAnki'
 import { useSyncStatus } from '../../sync/useSyncStatus'
 import { syncEngine } from '../../sync/SyncEngine'
+import { db as studyDb } from '../../db/studyDb'
+import { autoTagAnkiCard, retractAnkiCard } from '../../services/ankiApi'
+import { getConversationPath } from '../../services/conversationRoute'
 import { getApiErrorMessage } from '../../services/apiClient'
 import { convertSideThreadToAnki, listSideThreads, patchSideThread, type SideThreadItem } from '../../services/sideThreadsApi'
 import { usePageChrome } from '../../app/shell/shellStore'
@@ -40,7 +43,24 @@ export function CardsPage() {
   const [query, setQuery] = useState('')
   const [shown, setShown] = useState(PAGE)
   const [editing, setEditing] = useState<{ card: LocalStudyCard | null } | null>(null)
+  const [retaggingId, setRetaggingId] = useState<number | null>(null)
   const [generating, setGenerating] = useState(false)
+
+  const handleRetagCard = async (serverId: number) => {
+    if (retaggingId !== null) return
+    setRetaggingId(serverId)
+    try {
+      const updated = await autoTagAnkiCard(serverId)
+      if (!updated) {
+        toast.error('AI 重新归类失败')
+        return
+      }
+      await syncEngine.syncAll()
+      toast.success('已按 AI 重新归类')
+    } finally {
+      setRetaggingId(null)
+    }
+  }
   const [csvOpen, setCsvOpen] = useState(false)
   const [busyBlindspotId, setBusyBlindspotId] = useState<number | null>(null)
   const pendingBlindspots = useQuery({
@@ -238,7 +258,7 @@ export function CardsPage() {
         <Empty
           icon={<Layers />}
           title="还没有记忆卡"
-          body="好的卡片一张只考一件事。可以自己写，也可以把讲义贴给 AI，让它按这个原则出卡。"
+          body="好的卡片一张只考一件事。可以自己写，也可以把讲义贴给 AI，让它按这个原则出卡。这里没有排期，也没有连续天数——想起来才复习，也是正常节奏。"
           actions={
             <>
               <Button variant="primary" icon={<Plus />} onClick={() => setEditing({ card: null })}>
@@ -247,7 +267,7 @@ export function CardsPage() {
               <Button variant="secondary" icon={<Sparkles />} disabled={!sync.online} onClick={() => setGenerating(true)}>
                 AI 出卡
               </Button>
-              <Button variant="ghost" icon={<MessageSquareText />} onClick={() => navigate('/?ask=帮我把最近学的内容整理成几张一问一答的记忆卡，先给我草案')}>
+              <Button variant="ghost" icon={<MessageSquareText />} onClick={() => navigate('/coach?ask=帮我把最近学的内容整理成几张一问一答的记忆卡，先给我草案')}>
                 问教练
               </Button>
             </>
@@ -346,6 +366,48 @@ export function CardsPage() {
                         {c.syncError && <span>{c.syncError}</span>}
                       </span>
                       <span className={s.rowActions}>
+                        {c.source_conversation_id && (
+                          <IconButton
+                            label="溯源原对话"
+                            size="sm"
+                            onClick={() => {
+                              const firstMsg = c.evidence_message_ids?.[0]
+                              navigate(
+                                `${getConversationPath(c.source_conversation_id!)}${firstMsg ? `?highlight_msg=${firstMsg}` : ''}`,
+                              )
+                            }}
+                          >
+                            <CornerUpLeft />
+                          </IconButton>
+                        )}
+                        {c.serverId && (c.source === 'ai' || c.source_conversation_id) && (
+                          <IconButton
+                            label="标为误判并移出"
+                            size="sm"
+                            onClick={async () => {
+                              try {
+                                await retractAnkiCard(c.serverId!, '卡片页手动标为误判')
+                                await studyDb.ankiCards.delete(c.id)
+                                void syncEngine.syncAll()
+                                toast.success('已标记为误判并移出复习队列，后续不再重复沉淀')
+                              } catch (error) {
+                                toast.error(getApiErrorMessage(error, '移出失败，请稍后重试'))
+                              }
+                            }}
+                          >
+                            <X />
+                          </IconButton>
+                        )}
+                        {c.serverId && sync.online && (
+                          <IconButton
+                            label="AI 重新归类"
+                            size="sm"
+                            disabled={retaggingId === c.serverId}
+                            onClick={() => void handleRetagCard(c.serverId!)}
+                          >
+                            <Sparkles />
+                          </IconButton>
+                        )}
                         <IconButton label="编辑" disabled={c.pendingReview || c.syncStatus === 'conflicted'} size="sm" onClick={() => setEditing({ card: c })}>
                           <Pencil />
                         </IconButton>

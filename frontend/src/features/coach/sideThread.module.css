@@ -190,6 +190,37 @@
   color: var(--mx-text-3);
 }
 
+.thinkingRow,
+.thinkingBanner {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  color: var(--mx-text-2);
+  font-size: var(--mx-type-caption);
+}
+
+.thinkingBanner {
+  padding: 0.4rem 0.65rem;
+  border: 1px dashed var(--mx-border-strong);
+  border-radius: var(--mx-r-control);
+  background: var(--mx-sunken);
+}
+
+.spinner {
+  flex: none;
+  animation: sideThreadSpin 0.9s linear infinite;
+}
+
+@keyframes sideThreadSpin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.summaryAnswer {
+  white-space: pre-line;
+}
+
 .summaryCard {
   padding: 0.7rem 0.8rem;
   border: 1px solid var(--mx-ink-line);
@@ -248,26 +279,6 @@
   gap: 0.45rem;
 }
 
-.controls {
-  display: flex;
-  align-items: center;
-  gap: 0.85rem;
-  flex-wrap: wrap;
-}
-
-.toggleLabel {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.35rem;
-  font-size: var(--mx-type-caption);
-  color: var(--mx-text-2);
-  cursor: pointer;
-}
-
-.toggleLabel input {
-  accent-color: var(--mx-ink);
-}
-
 .settleBar {
   display: flex;
   align-items: center;
@@ -277,7 +288,7 @@
 
 .inputRow {
   display: flex;
-  align-items: center;
+  align-items: flex-end;
   gap: 0.4rem;
 }
 
@@ -293,8 +304,34 @@
   font-size: var(--mx-type-meta);
 }
 
+.textarea {
+  flex: 1;
+  min-width: 0;
+  min-height: 36px;
+  max-height: calc(1.5em * 3 + 0.9rem + 2px);
+  padding: 0.45rem 0.75rem;
+  border: 1px solid var(--mx-border-strong);
+  border-radius: 18px;
+  background: var(--mx-raised);
+  color: var(--mx-text);
+  font: inherit;
+  font-size: var(--mx-type-meta);
+  line-height: 1.5;
+  outline: none;
+  resize: none;
+  overflow-y: hidden;
+  overflow-x: hidden;
+  word-break: break-word;
+  box-sizing: border-box;
+}
+
+.textarea:focus {
+  border-color: var(--mx-ink);
+}
+
 .sendBtn {
   flex: none;
+  flex-shrink: 0;
   width: 34px;
   height: 34px;
   border: 0;
@@ -310,6 +347,26 @@
 .sendBtn:disabled {
   opacity: 0.4;
   cursor: not-allowed;
+}
+
+.stopBtn {
+  flex: none;
+  flex-shrink: 0;
+  width: 34px;
+  height: 34px;
+  border: 1px solid var(--mx-border-strong);
+  border-radius: var(--mx-r-full);
+  background: var(--mx-raised);
+  color: var(--mx-text);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.stopBtn:hover {
+  border-color: var(--mx-ink);
+  color: var(--mx-ink);
 }
 
 .listBody {
@@ -358,4 +415,87 @@
   text-align: center;
   color: var(--mx-text-3);
   font-size: var(--mx-type-meta);
+}
+
+.stuckBar {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+  min-width: 0;
+}
+
+.stuckToggle {
+  align-self: flex-start;
+  max-width: 100%;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  padding: 0.25rem 0.6rem;
+  border: 1px dashed var(--mx-border-strong);
+  border-radius: var(--mx-r-full);
+  background: var(--mx-raised);
+  color: var(--mx-text-2);
+  font-size: var(--mx-type-caption);
+  cursor: pointer;
+}
+
+.stuckToggle:hover:not(:disabled) {
+  border-color: var(--mx-ink-line);
+  color: var(--mx-text);
+  background: var(--mx-ink-soft);
+}
+
+.stuckToggle:disabled {
+  opacity: 0.6;
+  cursor: wait;
+}
+
+.stuckList {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  min-width: 0;
+  max-height: 40vh;
+  overflow-y: auto;
+  overflow-x: hidden;
+}
+
+.stuckCard {
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+  text-align: left;
+  padding: 0.45rem 0.6rem;
+  border: 1px solid var(--mx-border);
+  border-radius: var(--mx-r-control);
+  background: var(--mx-raised);
+  color: var(--mx-text-2);
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+
+.stuckCard:hover {
+  border-color: var(--mx-ink-line);
+  background: var(--mx-ink-soft);
+}
+
+.stuckTitle {
+  font-size: var(--mx-type-caption);
+  font-weight: 650;
+  color: var(--mx-ink-text);
+}
+
+.stuckWhy {
+  font-size: var(--mx-type-caption);
+  color: var(--mx-text-2);
+  line-height: 1.45;
+}
+
+.stuckStarter {
+  font-size: var(--mx-type-caption);
+  color: var(--mx-text-3);
 }

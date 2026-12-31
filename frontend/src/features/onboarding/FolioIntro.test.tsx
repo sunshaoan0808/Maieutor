@@ -50,8 +50,13 @@ describe('Maieutor FolioIntro & calligraphy', () => {
   })
 
   it('gates first-visit Web intro properly across routes, desktop bridge, and persistence', () => {
-    expect(shouldShowWebFolioIntro('/today')).toBe(true)
+    // 课程优先 IA：/today 就是落地首页，不能再被开场动画挡一道
+    expect(shouldShowWebFolioIntro('/')).toBe(false)
+    expect(shouldShowWebFolioIntro('/today')).toBe(false)
+    expect(shouldShowWebFolioIntro('/coach')).toBe(false)
+    // 深链进来才播一次开场
     expect(shouldShowWebFolioIntro('/login')).toBe(true)
+    expect(shouldShowWebFolioIntro('/lesson/1/38')).toBe(true)
     expect(shouldShowWebFolioIntro('/oauth/consent')).toBe(false)
     expect(shouldShowWebFolioIntro('/reset-password')).toBe(false)
     expect(shouldShowWebFolioIntro('/verify-email')).toBe(false)
@@ -59,14 +64,15 @@ describe('Maieutor FolioIntro & calligraphy', () => {
 
     // Desktop runtime handles its own native 0ms splash.
     window.mnemoxDesktop = {}
-    expect(shouldShowWebFolioIntro('/today')).toBe(false)
+    expect(shouldShowWebFolioIntro('/lesson/1/38')).toBe(false)
     delete window.mnemoxDesktop
 
     // Persisted once seen, unless explicitly forced with ?intro=1.
     markWebFolioIntroSeen()
     expect(localStorage.getItem(WEB_INTRO_SEEN_KEY)).toBe('1')
-    expect(shouldShowWebFolioIntro('/today')).toBe(false)
-    expect(shouldShowWebFolioIntro('/today', '?intro=1')).toBe(true)
+    expect(shouldShowWebFolioIntro('/lesson/1/38')).toBe(false)
+    expect(shouldShowWebFolioIntro('/lesson/1/38', '?intro=1')).toBe(true)
+    expect(shouldShowWebFolioIntro('/lesson/1/38', '?intro=0')).toBe(false)
   })
 
   it('renders Maieutor branding (never mnemox) and dismisses on button click', () => {

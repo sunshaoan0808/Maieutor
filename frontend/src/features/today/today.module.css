@@ -1115,17 +1115,761 @@ button.qDot:active {
   margin-top: 0.625rem;
 }
 
-.handoffBar {
+.handoffWrap {
+  margin-top: 1.25rem;
+}
+.handoffStrip {
+  border-radius: 16px;
+  box-shadow:
+    inset 0 1px 0 var(--mx-bezel-top),
+    0 0 0 0.5px var(--mx-hairline-outer),
+    var(--mx-shadow-xs);
+}
+
+/* ---------------- Redesigned Single-Screen Today Cockpit ---------------- */
+.topBar {
   display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 1.5rem;
+  margin-bottom: 1.5rem;
+  padding-bottom: 1.125rem;
+  border-bottom: 1px solid var(--mx-hairline);
+}
+.topMain {
+  min-width: 0;
+  flex: 1;
+}
+.topDateHeading {
+  margin: 0;
+  color: var(--mx-text);
+  font-family: var(--mx-font-serif);
+  font-size: clamp(1.5rem, 2.2vw, 1.875rem);
+  font-weight: 640;
+  line-height: 1.2;
+  letter-spacing: -0.015em;
+}
+.topMetrics {
+  display: flex;
+  flex: none;
   flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 1.375rem;
+}
+.metricItem {
+  display: flex;
+  flex-direction: column;
+  gap: 0.125rem;
+  color: inherit;
+  text-decoration: none;
+}
+.metricLink:hover .metricValue {
+  text-decoration: underline;
+}
+.metricLabel {
+  color: var(--mx-text-3);
+  font-size: var(--mx-type-xs);
+  line-height: 1.2;
+}
+.metricValue {
+  color: var(--mx-text);
+  font-size: var(--mx-type-ui);
+  font-weight: 640;
+  line-height: 1.25;
+}
+.metricEvidence {
+  color: var(--mx-evidence);
+}
+.topQuote {
+  margin: 0.5rem 0 0;
+  padding: 0 0 0 0.6875rem;
+  border-left: 2px solid var(--mx-hairline-outer);
+  color: var(--mx-text-2);
+  font-family: var(--mx-font-serif);
+  font-size: var(--mx-type-ui);
+  font-weight: 460;
+  line-height: 1.55;
+}
+.topQuote cite {
+  display: inline-block;
+  margin-left: 0.5rem;
+  color: var(--mx-text-3);
+  font-family: var(--mx-font-sans);
+  font-size: var(--mx-type-caption);
+  font-style: normal;
+  font-weight: 450;
+}
+
+.bentoGrid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.48fr) minmax(0, 1fr);
+  gap: 1.25rem;
+  align-items: stretch;
+}
+.colMain,
+.colSide {
+  display: flex;
+  flex-direction: column;
+  gap: 1.25rem;
+  min-width: 0;
+}
+
+.bentoCard {
+  padding: 1.375rem 1.5rem;
+  border: 0;
+  border-radius: 18px;
+  background: var(--mx-surface);
+  box-shadow:
+    inset 0 1px 0 var(--mx-bezel-top),
+    0 0 0 0.5px var(--mx-hairline-outer),
+    var(--mx-shadow-xs);
+}
+.tasksCard {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+}
+.cardHead {
+  display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 0.75rem;
-  padding-top: 1rem;
-  border-top: 1px solid var(--mx-hairline);
+  margin-bottom: 0.875rem;
 }
-.handoffHint {
+.cardTitleWrap {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  min-width: 0;
+}
+.cardTitle {
+  margin: 0;
+  color: var(--mx-text);
+  font-size: var(--mx-type-ui);
+  font-weight: 630;
+  letter-spacing: -0.01em;
+}
+.cardMeta {
   color: var(--mx-text-3);
   font-size: var(--mx-type-caption);
+  font-variant-numeric: tabular-nums;
+}
+.cardActionLink {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  color: var(--mx-text-3);
+  font-size: var(--mx-type-caption);
+  font-weight: 560;
+  text-decoration: none;
+  white-space: nowrap;
+  transition: color var(--mx-t-fast) var(--mx-ease);
+}
+.cardActionLink:hover {
+  color: var(--mx-text);
+}
+
+/* Inline Today Task Add & Checklist */
+.taskAddForm {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.125rem 0.125rem 0.625rem;
+  margin-bottom: 0.875rem;
+  border-bottom: 1px solid var(--mx-hairline);
+  transition: border-color var(--mx-t-fast) var(--mx-ease);
+}
+.taskAddForm:focus-within {
+  border-bottom-color: var(--mx-ink);
+}
+.taskAddIcon {
+  flex: none;
+  color: var(--mx-text-3);
+  transition: color var(--mx-t-fast) var(--mx-ease);
+}
+.taskAddForm:focus-within .taskAddIcon {
+  color: var(--mx-ink);
+}
+.taskAddInput {
+  flex: 1;
+  min-width: 0;
+  height: 2rem;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--mx-text);
+  font: inherit;
+  font-size: var(--mx-type-ui);
+}
+.taskAddInput::placeholder {
+  color: var(--mx-text-3);
+}
+.taskAddInput:focus {
+  outline: none;
+}
+.taskAddSubmit {
+  flex: none;
+  height: 1.75rem;
+  padding: 0 0.75rem;
+  border: 0;
+  border-radius: var(--mx-r-full);
+  background: var(--mx-btn-ink-bg);
+  color: var(--mx-on-ink);
+  box-shadow: var(--mx-btn-ink-shadow);
+  font-size: var(--mx-type-caption);
+  font-weight: 600;
+  cursor: pointer;
+  opacity: 0;
+  transform: scale(0.92);
+  pointer-events: none;
+  transition:
+    opacity var(--mx-t-fast) var(--mx-ease),
+    transform var(--mx-t-spring-snap) var(--mx-spring-snap);
+}
+.taskAddForm[data-has-value='true'] .taskAddSubmit {
+  opacity: 1;
+  transform: scale(1);
+  pointer-events: auto;
+}
+.taskAddSubmit:disabled {
+  cursor: default;
+}
+.taskAddSubmit:not(:disabled):active {
+  transform: scale(0.95);
+}
+
+.taskEmptyState {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 0.875rem;
+  padding: 1rem 0.25rem;
+}
+.taskEmpty {
+  margin: 0;
+  color: var(--mx-text-3);
+  font-size: var(--mx-type-meta);
+  line-height: 1.65;
+}
+.taskOverdue {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-top: 8px;
+  font-size: var(--mx-type-meta);
+  color: var(--mx-text);
+}
+
+.taskEmptyLinks {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 1.125rem;
+}
+.taskList {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+}
+.taskRow {
+  display: flex;
+  align-items: center;
+  gap: 0.625rem;
+  padding: 0.4375rem 0.5rem;
+  margin: 0 -0.5rem;
+  border-radius: var(--mx-r-sm);
+  transition: background-color var(--mx-t-fast) var(--mx-ease);
+}
+.taskRow:hover {
+  background: var(--mx-hover);
+}
+.taskRowMainBtn {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.taskRowMainBtn:focus-visible {
+  outline: 2px solid var(--mx-focus-color, var(--mx-ink));
+  outline-offset: 2px;
+  border-radius: 6px;
+}
+.taskSourceLink {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.15rem;
+  padding: 0.125rem 0.4375rem;
+  border-radius: 999px;
+  background: var(--mx-evidence-soft);
+  color: var(--mx-evidence);
+  font-size: var(--mx-type-caption);
+  font-weight: 600;
   line-height: 1.5;
+  text-decoration: none;
+  white-space: nowrap;
+}
+.taskSourceLink:hover {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.taskRowArrow {
+  flex: none;
+  color: var(--mx-text-4);
+  opacity: 0;
+  transform: translateX(-3px);
+  transition:
+    opacity var(--mx-t-fast) var(--mx-ease),
+    transform var(--mx-t-spring-snap) var(--mx-spring-snap),
+    color var(--mx-t-fast) var(--mx-ease);
+}
+.taskRowInteractive:hover .taskRowArrow,
+.taskRowMainBtn:focus-visible .taskRowArrow {
+  opacity: 1;
+  transform: translateX(0);
+  color: var(--mx-text-2);
+}
+.taskCheck {
+  flex: none;
+  display: inline-grid;
+  place-items: center;
+  width: 1.125rem;
+  height: 1.125rem;
+  padding: 0;
+  border: 1.5px solid var(--mx-border-strong);
+  border-radius: 5px;
+  background: var(--mx-surface);
+  color: var(--mx-on-ink);
+  cursor: pointer;
+  transition:
+    border-color var(--mx-t-fast) var(--mx-ease),
+    background-color var(--mx-t-fast) var(--mx-ease);
+}
+.taskCheck:hover {
+  border-color: var(--mx-ink);
+}
+.taskRow[data-done='true'] .taskCheck {
+  border-color: var(--mx-success);
+  background: var(--mx-success);
+}
+.taskBody {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+.taskTitle {
+  color: var(--mx-text);
+  font-size: var(--mx-type-ui);
+  line-height: 1.45;
+  word-break: break-word;
+}
+.taskRow[data-done='true'] .taskTitle {
+  color: var(--mx-text-3);
+  text-decoration: line-through;
+}
+.taskSub {
+  color: var(--mx-text-3);
+  font-size: var(--mx-type-caption);
+}
+
+.reviewStrip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.625rem;
+  margin-top: 0.875rem;
+  padding: 0.5625rem 0.75rem;
+  border: 1px solid var(--mx-evidence-line);
+  border-radius: var(--mx-r-sm);
+  background: var(--mx-evidence-soft);
+}
+.reviewStripText {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4375rem;
+  color: var(--mx-evidence);
+  font-size: var(--mx-type-caption);
+  font-weight: 560;
+}
+.reviewStripAction {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.2rem;
+  color: var(--mx-evidence);
+  font-size: var(--mx-type-caption);
+  font-weight: 630;
+  text-decoration: none;
+  white-space: nowrap;
+}
+.reviewStripAction:hover {
+  text-decoration: underline;
+}
+
+.reviewTotal {
+  margin-top: 10px;
+  font-size: var(--mx-type-meta);
+  color: var(--mx-text-muted, var(--mx-text));
+}
+
+.reviewChips {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  margin-top: 0.875rem;
+}
+
+.reviewChip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  max-width: 100%;
+  padding: 0.5625rem 0.75rem;
+  border: 1px solid var(--mx-evidence-line);
+  border-radius: var(--mx-r-sm);
+  background: var(--mx-evidence-soft);
+  color: var(--mx-evidence);
+  font-size: var(--mx-type-caption);
+  font-weight: 560;
+  text-decoration: none;
+  white-space: nowrap;
+  transition:
+    background-color var(--mx-t-fast) var(--mx-ease),
+    border-color var(--mx-t-fast) var(--mx-ease),
+    color var(--mx-t-fast) var(--mx-ease);
+}
+
+.reviewChip:hover {
+  background: var(--mx-evidence);
+  color: var(--mx-on-ink);
+  border-color: var(--mx-evidence);
+  text-decoration: none;
+}
+
+.reviewChipText {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.reviewChip svg:last-child {
+  flex: none;
+  color: inherit;
+  opacity: 0.7;
+}
+
+.reviewChip:hover svg:last-child {
+  opacity: 1;
+}
+
+/* GitHub-style 35-day Study Heatmap — compact square rhythm matrix */
+.heatmapBody {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+.heatmapWeekdays {
+  display: grid;
+  grid-template-columns: repeat(7, 1.375rem);
+  gap: 0.4375rem;
+  margin-bottom: 0.375rem;
+  text-align: center;
+  color: var(--mx-text-4);
+  font-size: var(--mx-type-xs);
+}
+.heatmapGrid {
+  display: grid;
+  grid-template-columns: repeat(7, 1.375rem);
+  gap: 0.4375rem;
+}
+.heatmapCell {
+  width: 1.375rem;
+  height: 1.375rem;
+  padding: 0;
+  border: 0;
+  border-radius: 5px;
+  background: var(--mx-sunken);
+  box-shadow: inset 0 0 0 0.5px var(--mx-hairline-outer);
+  cursor: pointer;
+  transition:
+    transform var(--mx-t-spring-snap) var(--mx-spring-snap),
+    box-shadow var(--mx-t-fast) var(--mx-ease);
+}
+.heatmapCell:not(:disabled):hover {
+  transform: scale(1.14);
+}
+.heatmapCell:focus-visible {
+  outline: 2px solid var(--mx-focus-color, var(--mx-ink));
+  outline-offset: 2px;
+}
+.heatmapCell[data-level='1'] {
+  background: var(--mx-m2);
+}
+.heatmapCell[data-level='2'] {
+  background: var(--mx-m3);
+}
+.heatmapCell[data-level='3'] {
+  background: var(--mx-m4);
+}
+.heatmapCell[data-level='4'] {
+  background: var(--mx-m5);
+}
+.heatmapCell[data-today='true'] {
+  box-shadow:
+    0 0 0 2px var(--mx-surface),
+    0 0 0 3.5px var(--mx-ink);
+}
+.heatmapCell[data-future='true'] {
+  opacity: 0.24;
+  cursor: default;
+  box-shadow: none;
+}
+.heatmapLegend {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 0.25rem;
+  width: calc(7 * 1.375rem + 6 * 0.4375rem);
+  margin-top: 0.75rem;
+  color: var(--mx-text-3);
+  font-size: var(--mx-type-xs);
+}
+.heatmapLegendBox {
+  width: 0.625rem;
+  height: 0.625rem;
+  border-radius: 2px;
+  background: var(--mx-sunken);
+  box-shadow: inset 0 0 0 1px var(--mx-hairline);
+}
+.heatmapLegendBox[data-level='1'] {
+  background: var(--mx-m2);
+}
+.heatmapLegendBox[data-level='2'] {
+  background: var(--mx-m3);
+}
+.heatmapLegendBox[data-level='3'] {
+  background: var(--mx-m4);
+}
+.heatmapLegendBox[data-level='4'] {
+  background: var(--mx-m5);
+}
+
+/* Concise Project / Goal Progress */
+.projEmpty {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.5rem;
+  color: var(--mx-text-3);
+  font-size: var(--mx-type-meta);
+  line-height: 1.55;
+}
+.projEmpty svg {
+  flex: none;
+  margin-top: 0.15rem;
+}
+.projList {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+.projRow {
+  display: block;
+  padding: 0.4375rem 0.5rem;
+  margin: 0 -0.5rem;
+  border-radius: var(--mx-r-sm);
+  color: inherit;
+  text-decoration: none;
+  transition: background-color var(--mx-t-fast) var(--mx-ease);
+}
+.projRow:hover {
+  background: var(--mx-hover);
+}
+.projTop {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+.projNameWrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4375rem;
+  min-width: 0;
+}
+.projDot {
+  flex: none;
+  width: 0.5rem;
+  height: 0.5rem;
+  border-radius: 50%;
+}
+.projName {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--mx-text);
+  font-size: var(--mx-type-meta);
+  font-weight: 560;
+}
+.projMeta {
+  flex: none;
+  color: var(--mx-text-3);
+  font-size: var(--mx-type-caption);
+  font-variant-numeric: tabular-nums;
+}
+.projTrack {
+  position: relative;
+  height: 0.3125rem;
+  margin-top: 0.375rem;
+  overflow: hidden;
+  border-radius: var(--mx-r-full);
+  background: var(--mx-sunken);
+}
+.projFill {
+  height: 100%;
+  border-radius: inherit;
+  background: var(--mx-m4);
+  transition: width 260ms var(--mx-ease);
+}
+
+@media (max-width: 860px) {
+  .topBar {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .bentoGrid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* 专注实验：首屏只保留「下一步」主卡，其余内容折叠到今日其他 */
+.focusMore {
+  margin-top: 1rem;
+  border: 1px solid var(--mx-border);
+  border-radius: var(--mx-r-lg, 18px);
+  background: var(--mx-surface);
+  overflow: hidden;
+}
+.focusMoreSummary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  padding: 0.9rem 1.1rem;
+  color: var(--mx-text-2);
+  font-size: var(--mx-type-ui, 0.9375rem);
+  font-weight: 560;
+  cursor: pointer;
+  list-style: none;
+}
+.focusMoreSummary::-webkit-details-marker {
+  display: none;
+}
+.focusMoreSummary::after {
+  content: '⌄';
+  color: var(--mx-text-3);
+  transition: transform var(--mx-t-fast, 160ms) var(--mx-ease, ease);
+}
+.focusMore[open] .focusMoreSummary::after {
+  transform: rotate(180deg);
+}
+.focusMoreHint {
+  margin-left: auto;
+  color: var(--mx-text-3);
+  font-size: var(--mx-type-caption, 0.8125rem);
+  font-weight: 450;
+}
+.focusMoreBody {
+  padding: 0 1rem 1rem;
+}
+
+/* 主课程卡：下一课的章标题单独一行，最多两行，避免挤爆按钮 */
+.nextStepBadge {
+  display: inline-block;
+  margin-top: 0.75rem;
+  color: var(--mx-text-3);
+  font-size: var(--mx-type-caption, 0.8125rem);
+  font-weight: 560;
+  letter-spacing: 0.04em;
+}
+.nextActionSub {
+  margin: 0.2rem 0 0;
+  color: var(--mx-text-2);
+  font-size: var(--mx-type-caption, 0.8125rem);
+  line-height: 1.55;
+}
+.nextChapter {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  margin: 0.75rem 0 0;
+  color: var(--mx-text);
+  font-size: 0.9375rem;
+  font-weight: 560;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+/* Server-side primary action card */
+.primaryActionBody {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+.primaryActionTitle {
+  margin: 0;
+  color: var(--mx-text);
+  font-size: var(--mx-type-ui);
+  font-weight: 620;
+  line-height: 1.4;
+}
+.primaryActionReason {
+  margin: 0;
+  color: var(--mx-text-2);
+  font-size: var(--mx-type-caption);
+  line-height: 1.5;
+}
+.primaryActionMeta {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+}
+.badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.125rem 0.5rem;
+  border-radius: var(--mx-r-full);
+  background: var(--mx-m4);
+  color: var(--mx-ink);
+  font-size: var(--mx-type-meta);
+  font-weight: 560;
+}
+.metaItem {
+  color: var(--mx-text-3);
+  font-size: var(--mx-type-meta);
+  font-variant-numeric: tabular-nums;
+}
+.primaryActionCta {
+  margin-top: 0.25rem;
 }

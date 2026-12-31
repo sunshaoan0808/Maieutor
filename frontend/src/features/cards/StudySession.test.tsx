@@ -252,3 +252,55 @@ it('disables collapsing while saving, scrolls #mx-scroll on expand/advance, and 
   document.body.appendChild(host)
   scrollHost.remove()
 })
+
+it('没有语音引擎时不留朗读按钮', () => {
+  // jsdom 默认没有 speechSynthesis：不能出现点了没反应的死按钮
+  renderSession([card])
+  expect(host.querySelector('[aria-label="朗读这张卡"]')).toBeNull()
+  expect(host.querySelector('[aria-label="循环朗读"]')).toBeNull()
+})
+
+it('有语音引擎和音色时出现朗读与循环按钮', async () => {
+  const speak = vi.fn()
+  const synth = {
+    getVoices: () => [{ lang: 'zh-CN', name: 'stub', default: true }],
+    speak,
+    cancel: vi.fn(),
+    pause: vi.fn(),
+    resume: vi.fn(),
+    addEventListener: vi.fn(),
+    removeEventListener: vi.fn(),
+    speaking: false,
+    pending: false,
+    paused: false,
+    onvoiceschanged: null,
+  }
+  class Utterance {
+    text: string
+    lang = ''
+    rate = 1
+    onboundary: null = null
+    onend: null = null
+    onerror: null = null
+    constructor(text: string) { this.text = text }
+  }
+  Object.defineProperty(window, 'speechSynthesis', { value: synth, configurable: true })
+  vi.stubGlobal('SpeechSynthesisUtterance', Utterance)
+  try {
+    renderSession([card])
+    await act(async () => { await Promise.resolve() })
+    const readBtn = host.querySelector('[aria-label="朗读这张卡"]') as HTMLButtonElement | null
+    const loopBtn = host.querySelector('[aria-label="循环朗读"]') as HTMLButtonElement | null
+    expect(readBtn).not.toBeNull()
+    expect(loopBtn).not.toBeNull()
+    expect(loopBtn?.getAttribute('aria-pressed')).toBe('false')
+    await act(async () => { readBtn?.click() })
+    expect(speak).toHaveBeenCalledTimes(1)
+    expect(String(speak.mock.calls[0][0].text)).toContain('极限的定义')
+    await act(async () => { loopBtn?.click() })
+    expect(host.querySelector('[aria-label="关闭循环朗读"]')?.getAttribute('aria-pressed')).toBe('true')
+  } finally {
+    // 清掉 stub，避免影响后面的用例
+    delete (window as unknown as Record<string, unknown>).speechSynthesis
+  }
+})

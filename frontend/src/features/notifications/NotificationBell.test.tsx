@@ -16,9 +16,11 @@ const api = vi.hoisted(() => ({
   markAllNotificationsRead: vi.fn(),
 }))
 const coach = vi.hoisted(() => ({ startCoachNudgeAction: vi.fn() }))
-const auth = vi.hoisted(() => ({ user: { id: 101 } as { id: number } | null }))
+const aiIssues = vi.hoisted(() => ({ listAIIssues: vi.fn() }))
+const auth = vi.hoisted(() => ({ isAuthenticated: false, user: { id: 101 } as { id: number } | null }))
 vi.mock('../../services/notificationApi', () => api)
 vi.mock('../../services/coachApi', () => coach)
+vi.mock('../../services/aiIssuesApi', () => aiIssues)
 vi.mock('../../stores/authStore', () => ({
   useAuthStore: (selector: (state: typeof auth) => unknown) => selector(auth),
 }))
@@ -100,12 +102,14 @@ async function switchAccount(id: number | null) {
 beforeEach(() => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
   vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
+  auth.isAuthenticated = false
   auth.user = { id: 101 }
   setApiSessionUser(101)
   useShell.setState({ settingsOpen: false, onboardingOpen: false, commandOpen: false, conflictsOpen: false, mobileNavOpen: false })
   rows = [makeItem(1)]
   Object.values(api).forEach(fn => fn.mockReset())
   coach.startCoachNudgeAction.mockReset()
+  aiIssues.listAIIssues.mockReset().mockResolvedValue({ items: [], retry_limit: 3 })
   api.listNotifications.mockImplementation(async (options: NotificationListOptions) => response(options))
   api.getNotificationUnreadCount.mockImplementation(async () => unreadCount())
   api.markNotificationRead.mockImplementation(async (id: number) => {
@@ -139,6 +143,24 @@ it('shows the unread count from the cheap count endpoint and loads the list only
   await openBell()
   expect(api.listNotifications).toHaveBeenCalledTimes(1)
   expect(row('Notification 3')).toBeDefined()
+})
+
+it('refreshes the open bell for a pending export and stops when its notification arrives', async () => {
+  rows = []
+  client.setQueryData(['account', 'exports', 101], [{ id: 28, status: 'pending' }])
+  await render()
+  vi.useFakeTimers()
+  try {
+    await act(async () => host.querySelector<HTMLButtonElement>('button[aria-haspopup="dialog"]')!.click())
+    await act(async () => { await vi.advanceTimersByTimeAsync(50) })
+    rows = [makeItem(2, { source_type: 'account_export', source_id: '28', action_label: '去下载' })]
+    await act(async () => { await vi.advanceTimersByTimeAsync(2600) })
+    expect(row('Notification 2')).toBeDefined()
+    await act(async () => { await vi.advanceTimersByTimeAsync(5000) })
+    expect(api.listNotifications).toHaveBeenCalledTimes(2)
+  } finally {
+    vi.useRealTimers()
+  }
 })
 
 it('never pops anything up, not even a high-priority entry', async () => {
@@ -311,4 +333,78 @@ it('uses a fresher list response for the unread badge before the next background
   await openBell()
   expect(bellLabel()).toContain('1')
   expect(button('全部已读').disabled).toBe(false)
+})
+
+it('shows active model alerts on the notification bell badge and opens AI issue settings from the dialog', async () => {
+  auth.isAuthenticated = true
+  rows = []
+  aiIssues.listAIIssues.mockResolvedValue({
+    items: [
+      {
+        id: 12,
+        operation: 'material_embedding',
+        title: '资料索引异常',
+        code: 'quota_exceeded',
+        message: 'quota exceeded',
+        action: 'Check API settings',
+        status: 'paused',
+        attempts: 3,
+        max_attempts: 3,
+        retryable: false,
+        next_retry_at: null,
+        upstream_status: 429,
+        provider_name: 'openai',
+        created_at: new Date().toISOString(),
+        updated_at: new Date().toISOString(),
+      },
+    ],
+    retry_limit: 3,
+  })
+  await render()
+  expect(bellLabel()).toBe('通知（1 项模型问题）')
+  await openBell()
+  expect(dialog().textContent).toContain('模型异常提醒')
+  expect(dialog().textContent).toContain('资料索引异常')
+  await click('查看模型设置')
+  expect(useShell.getState().settingsOpen).toBe(true)
+  expect(useShell.getState().settingsSection).toBe('ai')
+  expect(useShell.getState().settingsArg).toBe('issues')
+})
+
+it('opens account settings modal for both ready and failed account export notifications without navigating to /settings', async () => {
+  auth.isAuthenticated = true
+  rows = [
+    {
+      ...makeItem(21),
+      kind: 'account',
+      title: '数据导出已完成',
+      body: '24 小时内可以在 设置 → 账号 里下载。',
+      route: '/settings?section=account',
+      action_label: '去下载',
+      source_type: 'account_export',
+      source_id: '21',
+    },
+    {
+      ...makeItem(22),
+      kind: 'account',
+      title: '数据导出失败，请稍后重试。',
+      body: '',
+      route: '/settings?section=account',
+      action_label: '',
+      source_type: 'account_export',
+      source_id: '22',
+    },
+  ]
+  await render()
+  await openBell()
+  await click('去下载')
+  expect(useShell.getState().settingsOpen).toBe(true)
+  expect(useShell.getState().settingsSection).toBe('account')
+  expect(host.querySelector('[data-testid="route"]')?.textContent ?? '/').not.toContain('/settings')
+
+  useShell.setState({ settingsOpen: false, settingsSection: 'ai', settingsArg: undefined })
+  await openBell()
+  await click('查看')
+  expect(useShell.getState().settingsOpen).toBe(true)
+  expect(useShell.getState().settingsSection).toBe('account')
 })

@@ -390,3 +390,26 @@ button.dot { cursor: pointer; }
 .tip { display: grid; gap: 2px; max-width: 16rem; }
 .tip strong { font-weight: 600; }
 .tip span { opacity: 0.8; }
+
+@media (prefers-reduced-motion: reduce) {
+  .panel,
+  .dot,
+  .fill,
+  .ring circle,
+  .way,
+  .way::before,
+  .check path,
+  .summary {
+    animation: none !important;
+  }
+  .odoCol,
+  .dot,
+  .replay,
+  .replay svg {
+    transition: none !important;
+  }
+  .mini .dot:hover,
+  .replay:hover svg {
+    transform: none;
+  }
+}

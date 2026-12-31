@@ -9,7 +9,10 @@ class AgentJob(Base):
     """Agent 任务记录。"""
 
     __tablename__ = "agent_jobs"
-    __table_args__ = (Index("uq_agent_jobs_user_run_key", "user_id", "run_key", unique=True),)
+    __table_args__ = (
+        Index("uq_agent_jobs_user_run_key", "user_id", "run_key", unique=True),
+        Index("ix_agent_jobs_status_scheduled_for", "status", "scheduled_for"),
+    )
 
     id = Column(String(32), primary_key=True)
     user_id = Column(Integer, nullable=False, index=True)

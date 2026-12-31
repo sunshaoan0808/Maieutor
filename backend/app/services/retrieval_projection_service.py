@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import inspect
 import json
 import logging
 from collections import Counter
@@ -14,14 +15,14 @@ from contextlib import asynccontextmanager
 from datetime import datetime
 from typing import Any, AsyncIterator, Optional, Sequence
 
-from sqlalchemy import delete, select, update, case
+from sqlalchemy import delete, select, update, case, func
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.ai.rag_service import RAGService, get_rag_service, load_rag_settings
 from app.config import settings
 from app.services.background_runner import material_projection_runner
 from app.models.chat import ChatProject, ChatProjectMaterial
-from app.models.material import Material
+from app.models.material import Material, Chapter
 from app.models.retrieval import RetrievalProjection, RetrievalProjectionChunk
 from app.services.material_retrieval_backend import _chunk_material_text
 from app.utils.dialect import conflict_insert
@@ -261,6 +262,13 @@ def serialize_projection(row: RetrievalProjection | None) -> dict[str, Any] | No
     }
 
 
+def _chunk_text_for_user(content: str, user_id: int) -> list[str]:
+    try:
+        return _chunk_material_text(content, user_id=int(user_id))
+    except TypeError:
+        return _chunk_material_text(content)
+
+
 class RetrievalProjectionService:
     """Own every material index mutation behind one durable lifecycle boundary."""
 
@@ -362,6 +370,98 @@ class RetrievalProjectionService:
                 )
             )
 
+    async def upsert_chapter_chunks(
+        self, material: Material, chapter: Chapter, user_id: int, *, commit: bool = True, lazy_pdf: bool = False,
+    ) -> dict[str, Any]:
+        """Replace only this chapter's SQL chunks; never call embedding or AI APIs."""
+        if int(material.user_id) != int(user_id) or int(chapter.material_id) != int(material.id):
+            raise PermissionError("Chapter projection ownership mismatch")
+        async with serialized_retrieval_mutation(self.db, user_id=int(user_id)):
+            canonical = await self.db.scalar(select(Material).where(
+                Material.id == int(material.id), Material.user_id == int(user_id),
+            ).with_for_update().execution_options(populate_existing=True))
+            owned = await self.db.scalar(select(Chapter).where(
+                Chapter.id == int(chapter.id), Chapter.material_id == int(material.id),
+            ).execution_options(populate_existing=True))
+            if canonical is None or owned is None:
+                raise LookupError("Chapter or material was deleted during preparation")
+            return await self._upsert_chapter_chunks_locked(canonical, owned, int(user_id), commit=commit, lazy_pdf=lazy_pdf)
+
+    async def _upsert_chapter_chunks_locked(
+        self, material: Material, chapter: Chapter, user_id: int, *, commit: bool = True, lazy_pdf: bool = False,
+    ) -> dict[str, Any]:
+        # Only top-level chapters own incremental retrieval chunks; child
+        # sub-chapters share pages with their parent and must not duplicate hits.
+        if chapter.parent_id is not None:
+            projection = await self.get_projection(int(user_id), int(material.id))
+            return serialize_projection(projection) or {}
+        projection = await self._ensure_projection(user_id, int(material.id), operation="refresh")
+        lazy_pdf = lazy_pdf or material.content_status == "partial" or projection.last_operation == "chapter_refresh"
+        config = retrieval_configuration(self.rag, user_id=user_id)
+        chunks = await asyncio.to_thread(_chunk_text_for_user, str(chapter.content or ""), int(user_id))
+        existing = list((await self.db.scalars(select(RetrievalProjectionChunk).where(
+            RetrievalProjectionChunk.projection_id == int(projection.id),
+            RetrievalProjectionChunk.chapter_id == int(chapter.id),
+        ).order_by(RetrievalProjectionChunk.chunk_index))).all())
+        hashes = [_sha256(text) for text in chunks]
+        unchanged = (len(existing) == len(hashes)
+                     and all(row.chunk_hash == digest and row.page_start == chapter.page_start
+                             and row.page_end == chapter.page_end
+                             for row, digest in zip(existing, hashes)))
+        content_hash = _sha256(str(material.content or "").strip())
+        signature = _source_signature(material, content_hash)
+        if projection.source_signature and projection.source_signature != signature and projection.status != "pending":
+            projection.source_version = int(projection.source_version) + 1
+        if not unchanged:
+            await self.db.execute(delete(RetrievalProjectionChunk).where(
+                RetrievalProjectionChunk.projection_id == int(projection.id),
+                RetrievalProjectionChunk.chapter_id == int(chapter.id),
+            ))
+        # Remove a lazy preview, but preserve full-body chunks of ordinary
+        # materials: preparing one chapter must not hide all the other text.
+        if lazy_pdf:
+            await self.db.execute(delete(RetrievalProjectionChunk).where(
+                RetrievalProjectionChunk.projection_id == int(projection.id),
+                RetrievalProjectionChunk.chapter_id.is_(None),
+            ))
+        if not unchanged:
+            last_index = await self.db.scalar(select(func.max(RetrievalProjectionChunk.chunk_index)).where(
+                RetrievalProjectionChunk.projection_id == int(projection.id),
+            ))
+            base = int(last_index) + 1 if last_index is not None else 0
+            for index, (text, digest) in enumerate(zip(chunks, hashes)):
+                self.db.add(RetrievalProjectionChunk(
+                    projection_id=int(projection.id), user_id=int(user_id), source_type=SOURCE_TYPE,
+                    source_id=int(material.id), source_version=int(projection.source_version),
+                    chapter_id=int(chapter.id), page_start=chapter.page_start, page_end=chapter.page_end,
+                    chunk_index=base + index, chunk_hash=digest, text=text,
+                ))
+        await self.db.flush()
+        # Completing the book changes its canonical digest, not the text in
+        # previously prepared chunks. Adopt the generation without re-extraction.
+        await self.db.execute(update(RetrievalProjectionChunk).where(
+            RetrievalProjectionChunk.projection_id == int(projection.id),
+            RetrievalProjectionChunk.source_version != int(projection.source_version),
+        ).values(source_version=int(projection.source_version)).execution_options(synchronize_session=False))
+        projection.chunk_count = int(await self.db.scalar(select(func.count()).select_from(
+            RetrievalProjectionChunk).where(RetrievalProjectionChunk.projection_id == int(projection.id))) or 0)
+        projection.content_hash = content_hash
+        projection.source_signature = signature
+        projection.configuration_fingerprint = str(config["fingerprint"])
+        projection.embedding_model = str(config["embedding_model"])
+        projection.chunk_size, projection.chunk_overlap = int(config["chunk_size"]), int(config["chunk_overlap"])
+        projection.vector_chunk_count = 0
+        projection.status = "ready"
+        projection.last_operation = "chapter_refresh" if lazy_pdf else "refresh"
+        projection.indexed_version = int(projection.source_version)
+        projection.last_error = None
+        projection.last_indexed_at = _utcnow()
+        if commit:
+            await self.db.commit()
+        else:
+            await self.db.flush()
+        return serialize_projection(projection) or {}
+
     async def _ensure_projection(
         self,
         user_id: int,
@@ -450,6 +550,35 @@ class RetrievalProjectionService:
         if int(material.user_id) != int(user_id):
             raise PermissionError("Cannot project a material owned by another user")
 
+        # A retry/rebuild on a lazy/chapter-managed PDF must reconstruct prepared
+        # top-level chapter manifests rather than overwrite them with the 6,000-char
+        # preview. Ordinary complete documents (MD/TXT/full PDFs) always rebuild
+        # from Material.content as a single source of truth without duplicate chunks.
+        is_pdf = (material.file_type or "").lower().lstrip(".") == "pdf"
+        existing_projection = await self.get_projection(int(user_id), material_id)
+        is_chapter_managed = is_pdf and (
+            material.content_status in ("partial", "pending")
+            or (existing_projection is not None and existing_projection.last_operation == "chapter_refresh")
+        )
+        if is_chapter_managed:
+            prepared = list((await self.db.scalars(select(Chapter).where(
+                Chapter.material_id == material_id,
+                Chapter.parent_id.is_(None),
+                Chapter.prepared_content_hash.is_not(None),
+                Chapter.content_status == "ready",
+            ).order_by(Chapter.order_index, Chapter.id))).all())
+            if prepared:
+                projection = await self._ensure_projection(user_id, material_id, operation=operation)
+                if force:
+                    await self._replace_chunks(projection, [])
+                result = {}
+                for chapter in prepared:
+                    result = await self._upsert_chapter_chunks_locked(
+                        material, chapter, user_id, commit=False, lazy_pdf=True,
+                    )
+                await self.db.commit()
+                return result
+
         content = str(material.content or "")
         content_hash = _sha256(content.strip())
         source_signature = _source_signature(material, content_hash)
@@ -490,7 +619,7 @@ class RetrievalProjectionService:
         projection.vector_chunk_count = 0
         indexing_version = int(projection.source_version)
 
-        chunks = _chunk_material_text(content) if content.strip() else []
+        chunks = await asyncio.to_thread(_chunk_text_for_user, content, int(user_id)) if content.strip() else []
         await self._replace_chunks(projection, chunks)
         projection.chunk_count = len(chunks)
         await self.db.commit()
@@ -510,25 +639,109 @@ class RetrievalProjectionService:
             return await self._finish_version(projection, indexing_version, status="degraded",
                 last_error=disabled_msg)
 
+        progress_task: asyncio.Task[None] | None = None
+        latest_progress = 0
+        progress_active = True
+        projection_id = int(projection.id)
+        total_chunks = len(chunks)
+        bind = self.db.bind
+
+        async def _flush_progress() -> None:
+            nonlocal progress_task
+            try:
+                written = -1
+                while progress_active and latest_progress > written:
+                    target = min(latest_progress, total_chunks)
+                    written = target
+                    try:
+                        async with AsyncSession(bind=bind, expire_on_commit=False) as progress_db:
+                            await progress_db.execute(
+                                update(RetrievalProjection)
+                                .where(
+                                    RetrievalProjection.id == projection_id,
+                                    RetrievalProjection.source_version == indexing_version,
+                                    RetrievalProjection.status == "indexing",
+                                )
+                                .values(vector_chunk_count=target)
+                                .execution_options(synchronize_session=False)
+                            )
+                            await progress_db.commit()
+                    except Exception:
+                        break
+            finally:
+                progress_task = None
+
+        def _make_progress_cb():
+            if bind is None:
+                return None
+            try:
+                sig = inspect.signature(self.rag.index_material)
+            except (TypeError, ValueError):
+                return None
+            accepts_progress = "on_progress" in sig.parameters
+            if not accepts_progress:
+                return None
+            loop = asyncio.get_running_loop()
+
+            def _schedule(done: int, _total: int) -> None:
+                nonlocal latest_progress, progress_task
+                if not progress_active or done <= latest_progress:
+                    return
+                latest_progress = done
+                if progress_task is None or progress_task.done():
+                    progress_task = loop.create_task(_flush_progress())
+
+            def _on_progress(done: int, total: int) -> None:
+                try:
+                    loop.call_soon_threadsafe(_schedule, int(done), int(total))
+                except RuntimeError:
+                    pass
+
+            return _on_progress
+
         try:
             await self.rag.initialize()
             status = await self.rag.get_status(int(user_id))
+            if status.get("backend") == "postgresql_sql":
+                return await self._finish_version(
+                    projection,
+                    indexing_version,
+                    status="ready",
+                    vector_chunk_count=0,
+                    last_error=None,
+                )
             if not status.get("embedding_enabled"):
                 return await self._finish_version(projection, indexing_version, status="degraded",
                     last_error="未配置 embedding；SQL 关键词检索仍然可用。")
 
-            count = await self.rag.index_material(
-                material_id=material_id,
-                title=str(material.title or ""),
-                content=content,
-                file_type=material.file_type,
-                user_id=int(user_id),
-            )
+            progress_cb = _make_progress_cb()
+            index_kwargs: dict[str, Any] = {
+                "material_id": material_id,
+                "title": str(material.title or ""),
+                "content": content,
+                "file_type": material.file_type,
+                "user_id": int(user_id),
+            }
+            if progress_cb is not None:
+                index_kwargs["on_progress"] = progress_cb
+            count = await self.rag.index_material(**index_kwargs)
             if int(count or 0) <= 0:
                 current_status = await self.rag.get_status(int(user_id))
                 raise RuntimeError(
                     str(current_status.get("last_error") or "向量索引未生成任何片段。")
                 )
+        except asyncio.CancelledError:
+            # Stop progress writes before recording a recoverable state. Embedding
+            # worker threads may still finish after their awaiting task is cancelled;
+            # never advertise that partial vector generation as ready.
+            progress_active = False
+            if progress_task is not None:
+                await asyncio.gather(progress_task, return_exceptions=True)
+            await self._finish_version(
+                projection, indexing_version, status="pending",
+                vector_chunk_count=0, last_error="索引任务已取消，等待重试。",
+            )
+            raise
         except Exception as exc:
             cleanup_error = ""
             try:
@@ -537,8 +750,15 @@ class RetrievalProjectionService:
                 cleanup_error = f"；残留清理失败：{safe_exception_summary(cleanup_exc)}"
             error = _safe_error(f"{safe_exception_summary(exc)}{cleanup_error}")
             logger.warning("retrieval projection failed user_id=%s material_id=%s: %s", user_id, material_id, error)
+            progress_active = False
+            if progress_task is not None:
+                await asyncio.gather(progress_task, return_exceptions=True)
             return await self._finish_version(projection, indexing_version, status="failed",
                 last_error=error, vector_chunk_count=0)
+        finally:
+            progress_active = False
+            if progress_task is not None:
+                await asyncio.gather(progress_task, return_exceptions=True)
 
         return await self._finish_version(projection, indexing_version, status="ready",
             indexed_version=indexing_version, vector_chunk_count=int(count), last_error=None, last_indexed_at=_utcnow())
@@ -653,18 +873,8 @@ class RetrievalProjectionService:
 
         if material_ids is None:
             try:
-                user_rt = (
-                    await self.rag._ensure_user_runtime(int(user_id))
-                    if hasattr(self.rag, "_ensure_user_runtime")
-                    else None
-                )
-                if user_rt is not None:
-                    await self.rag.reset_index(
-                        "正在重建个人资料向量索引…",
-                        user_id=int(user_id),
-                    )
-                else:
-                    await self.rag.initialize()
+                await self.rag.initialize()
+                if getattr(self.rag, "_collection", None) is not None:
                     await asyncio.to_thread(
                         self.rag._collection.delete,
                         where={"user_id": str(user_id)},
@@ -689,7 +899,7 @@ class RetrievalProjectionService:
             )
             if projection["status"] == "ready":
                 indexed += 1
-                total_chunks += int(projection["vector_chunk_count"])
+                total_chunks += int(projection.get("chunk_count") or projection.get("vector_chunk_count") or 0)
             elif projection["status"] == "degraded":
                 degraded += 1
             else:
@@ -723,7 +933,8 @@ class RetrievalProjectionService:
 
     async def _forget_user_locked(self, user_id: int) -> dict[str, Any]:
         await self.rag.initialize()
-        await asyncio.to_thread(self.rag._collection.delete, where={"user_id": str(user_id)})
+        if getattr(self.rag, "_collection", None) is not None:
+            await asyncio.to_thread(self.rag._collection.delete, where={"user_id": str(user_id)})
         result = await self.db.execute(
             select(RetrievalProjection).where(RetrievalProjection.user_id == int(user_id))
         )

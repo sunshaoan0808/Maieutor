@@ -153,3 +153,63 @@ async def test_pending_canvas_is_owner_scoped_and_reuses_existing_draft(tmp_path
             assert exc.value.status_code == 404
     finally:
         await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_custom_roadmap_node_action_is_locale_neutral_and_survives_edit_route_rename(tmp_path):
+    from app.models.learning_roadmap import LearningRoadmapVersion
+    from app.services.roadmap_canvas_service import new_node
+
+    created = new_node("闭包里的变量")
+    assert created["action"] == {"label": "进入教练学习", "path": "/"}
+
+    # Real edit_canvas flow: add custom node -> rename via node_edit -> path stays '/' (never stale old title).
+    engine = create_async_engine('sqlite+aiosqlite:///' + str(tmp_path / 'rename-node.db'))
+    try:
+        async with engine.begin() as conn:
+            await conn.run_sync(Base.metadata.create_all)
+        sessions = async_sessionmaker(engine, expire_on_commit=False)
+        async with sessions() as db:
+            user = User(username='rename_u', email='rename_u@invalid.test', hashed_password='hash', is_active=True)
+            db.add(user)
+            await db.flush()
+            goal = Goal(user_id=user.id, title='Python 进阶')
+            db.add(goal)
+            await db.flush()
+            draft = await create_draft(db, user.id, goal_id=goal.id, diagnostic_run_id=None, use_ai_summary=False)
+            stage_key = draft['route']['stages'][0]['key']
+
+            added = await edit_canvas(
+                db, user.id, draft['id'], draft['revision'],
+                {'action': 'node_add', 'stage_key': stage_key, 'title': '闭包里的变量'},
+            )
+            custom_node = next(
+                n for n in added['route']['stages'][0]['nodes'] if n['title'] == '闭包里的变量'
+            )
+            assert custom_node['action'] == {'label': '进入教练学习', 'path': '/'}
+
+            # Simulate an already-saved snapshot with a stale hardcoded draft URL and rename it via edit_canvas.
+            row = await db.get(LearningRoadmapVersion, draft['id'])
+            assert row is not None
+            snap = copy.deepcopy(row.stages_nodes_snapshot)
+            for n in snap['stages'][0]['nodes']:
+                if n['key'] == custom_node['key']:
+                    n['action']['path'] = '/?draft=%E8%AF%B7%E5%B8%A6%E6%88%91%E5%AD%A6%E4%B9%A0%E3%80%8C%E9%97%AD%E5%8C%85%E9%87%8C%E7%9A%84%E5%8F%98%E9%87%8F%E3%80%8D'
+            row.stages_nodes_snapshot = snap
+            await db.flush()
+
+            renamed = await edit_canvas(
+                db, user.id, draft['id'], added['revision'],
+                {'action': 'node_edit', 'node_key': custom_node['key'], 'title': '生成器与迭代器'},
+            )
+            updated_node = next(
+                n for n in renamed['route']['stages'][0]['nodes'] if n['key'] == custom_node['key']
+            )
+            assert updated_node['title'] == '生成器与迭代器'
+            assert updated_node['action'] == {'label': '进入教练学习', 'path': '/'}
+
+            # Non-coach specialized actions (e.g. /review, /agent) are preserved on rename.
+            legacy_review = {**created, 'action': {'label': '去复习', 'path': '/review'}}
+            assert new_node('保留复习动作', original=legacy_review)['action']['path'] == '/review'
+    finally:
+        await engine.dispose()

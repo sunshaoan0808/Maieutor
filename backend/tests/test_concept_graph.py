@@ -1,13 +1,15 @@
 """概念图谱（决策 D2）测试：归一去重、结构入图、LLM 抽取、错题回填、邻域查询。"""
 import tempfile
 import unittest
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
 from pathlib import Path
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app.database import Base
-from app.models.concept import Concept, ConceptLink
+from app.models.concept import Concept, ConceptLink, ConceptSourceEvidence
 from app.models.material import Chapter, Material
 from app.models.question import Question, WrongQuestion
 from app.models.user import User
@@ -99,7 +101,7 @@ class ConceptUpsertTests(_ConceptTestBase):
 
 
 class StructureIngestTests(_ConceptTestBase):
-    async def test_key_points_become_concepts_linked_to_chapter(self):
+    async def test_only_quoted_key_points_become_pending_chapter_candidates(self):
         # Arrange
         user_id = await self._create_user("structure_user")
         _, chapter_id = await self._create_material_with_chapter(user_id, "第三章 贝叶斯")
@@ -115,9 +117,16 @@ class StructureIngestTests(_ConceptTestBase):
             count = await ingest_structure_concepts(session, user_id, material_id, structure)
             await session.commit()
 
-        # Assert：3 个概念挂到章节；孤儿概念也入库但无挂接
-        self.assertEqual(count, 4)
+        self.assertEqual(count, 2)
         async with self.sessionmaker() as session:
+            concepts = (await session.scalars(select(Concept))).all()
+            self.assertEqual({c.name for c in concepts}, {'条件概率', '贝叶斯定理'})
+            self.assertTrue(all(c.review_status == 'pending' for c in concepts))
+            evidence = (await session.scalars(select(ConceptSourceEvidence))).all()
+            self.assertEqual(len(evidence), 2)
+            for row in evidence:
+                self.assertEqual(row.review_status, 'pending')
+                self.assertEqual(row.excerpt, '条件概率与贝叶斯定理详解')
             links = (
                 await session.execute(
                     select(ConceptLink).where(
@@ -127,7 +136,24 @@ class StructureIngestTests(_ConceptTestBase):
                     )
                 )
             ).scalars().all()
-            self.assertEqual(len(links), 3)
+            self.assertEqual(len(links), 2)
+
+    async def test_unverified_points_cannot_link_existing_concepts_or_bypass_v2(self):
+        user_id = await self._create_user('protected')
+        mid, _ = await self._create_material_with_chapter(user_id, 'Source')
+        async with self.sessionmaker() as db:
+            await upsert_concept(db, user_id, 'Missing', source='manual')
+            await upsert_concept(db, user_id, '条件概率', review_status='rejected')
+            self.assertEqual(await ingest_structure_concepts(db, user_id, mid, [
+                {'title': 'Source', 'key_points': ['Missing', '条件概率']},
+                {'title': 'Source', 'source_content_hash': 'wrong', 'key_points': ['贝叶斯定理']},
+            ]), 0)
+            with patch('app.services.concept_service.settings.KNOWLEDGE_V2_ENABLED', True):
+                self.assertEqual(await ingest_structure_concepts(db, user_id, mid, [
+                    {'title': 'Source', 'key_points': ['贝叶斯定理']},
+                ]), 0)
+            self.assertIsNone(await db.scalar(select(ConceptLink)))
+            self.assertIsNone(await db.scalar(select(ConceptSourceEvidence)))
 
 
 class LlmExtractionTests(_ConceptTestBase):
@@ -167,6 +193,27 @@ class LlmExtractionTests(_ConceptTestBase):
             )
         edge = neighborhood["edges"][0]
         self.assertEqual(edge["type"], "prerequisite_of")
+        self.assertEqual(edge['review_status'], 'pending')
+        self.assertTrue(all(item['review_status'] == 'pending' for item in neighborhood['nodes']))
+
+    async def test_bulk_extraction_rechecks_chapter_after_model_and_reports_no_result(self):
+        from app.routers.concepts import extract_material_concepts
+
+        uid = await self._create_user('edited')
+        mid, cid = await self._create_material_with_chapter(uid, 'Source')
+        async with self.sessionmaker() as db:
+            async def generate(**kwargs):
+                self.assertFalse(db.in_transaction())
+                async with self.sessionmaker.begin() as other:
+                    (await other.get(Chapter, cid)).content = 'corrected chapter'
+                return '{"concepts":[{"name":"条件概率"}]}'
+            provider = SimpleNamespace(chat=AsyncMock(side_effect=generate))
+            with patch('app.routers.concepts.AIProviderFactory.create_provider', new=AsyncMock(return_value=provider)):
+                result = await extract_material_concepts(mid, db=db, current_user=SimpleNamespace(id=uid))
+            self.assertEqual(result['status'], 'failed')
+            self.assertEqual(result['failed_chapters'], ['Source'])
+            self.assertEqual((await db.get(Chapter, cid)).content, 'corrected chapter')
+            self.assertIsNone(await db.scalar(select(Concept)))
 
     async def test_malformed_llm_output_creates_nothing_and_does_not_raise(self):
         user_id = await self._create_user("bad_output_user")
@@ -180,6 +227,20 @@ class LlmExtractionTests(_ConceptTestBase):
             stats = await extract_chapter_concepts_llm(session, user_id, chapter, provider)
 
         self.assertEqual(stats, {"concepts": 0, "edges": 0})
+
+    async def test_model_cannot_write_an_unverified_description_to_confirmed_concept(self):
+        uid = await self._create_user('confirmed')
+        _, cid = await self._create_material_with_chapter(uid, 'Source')
+        async with self.sessionmaker() as db:
+            confirmed = await upsert_concept(db, uid, '条件概率', source='manual')
+            provider = FakeExtractionProvider('```json\n{"concepts":['
+                '{"name":"条件概率","description":"invented description"},'
+                '{"name":"不存在的定理"}]}\n```')
+            stats = await extract_chapter_concepts_llm(db, uid, await db.get(Chapter, cid), provider)
+            self.assertEqual(stats, {'concepts': 1, 'edges': 0})
+            self.assertEqual(confirmed.review_status, 'confirmed')
+            self.assertIsNone(confirmed.description)
+            self.assertEqual((await db.scalars(select(ConceptSourceEvidence))).one().review_status, 'pending')
 
 
 class WrongQuestionBackfillTests(_ConceptTestBase):

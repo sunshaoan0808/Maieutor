@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState, type CSSProperties } from 'react'
-import { ArrowLeft, Check, ChevronUp, Eye } from 'lucide-react'
+import { ArrowLeft, Check, ChevronUp, Eye, Repeat, Volume2, VolumeX } from 'lucide-react'
 import { Badge, Button, IconButton, Kbd, ProgressBar, toast } from '../../ui'
 import { prefersReducedMotion } from '../../ui/motion'
 import { Prose } from '../../ui/Prose'
@@ -9,6 +9,7 @@ import { CARD_GRADES, STATE_META, scheduleLabel, stateOf, tagsOf, type StudyCard
 import s from './cards.module.css'
 import { nextReviewLabel, reviewCounts, reviewSummary } from '../review/reviewFeedback'
 import { useRecallHotkeys } from '../../hooks/useRecallHotkeys'
+import { useSpeech } from '../materials/useSpeech'
 
 function cleanCardNote(raw?: string | null): string {
   if (!raw) return ''
@@ -45,6 +46,8 @@ export function StudySession({
 
   const [index, setIndex] = useState(0)
   const [flipped, setFlipped] = useState(false)
+  // 循环朗读：读完当前卡（含答案）自动翻下一张，不评分、不写复习记录。
+  const [loop, setLoop] = useState(false)
   const [saving, setSaving] = useState(false)
   const [results, setResults] = useState<Result[]>([])
   const grading = useRef(false)
@@ -62,6 +65,7 @@ export function StudySession({
   const prevIndexRef = useRef(index)
   const current = queue[index]
   const finished = index >= queue.length
+  const speech = useSpeech('zh-CN')
 
   useEffect(() => {
     const moved = prevIndexRef.current !== index
@@ -115,6 +119,31 @@ export function StudySession({
       }
     }
   }, [flipped, finished])
+
+  // 朗读结束 → 循环模式下自动翻下一张（不评分、不写复习记录）。
+  const spokeRef = useRef(false)
+  const speak = speech.speak
+  const stopSpeaking = speech.stop
+  useEffect(() => {
+    if (speech.speaking) {
+      spokeRef.current = true
+      return
+    }
+    if (!loop || !spokeRef.current) return
+    spokeRef.current = false
+    if (index < queue.length) {
+      setFlipped(false)
+      setIndex(i => i + 1)
+    }
+  }, [speech.speaking, loop, index, queue.length])
+
+  // 循环模式进入新卡就自动念（题干 + 答案），并把答案展开让人跟上。
+  const currentSpeechText = current ? `${current.front}。${current.back}` : ''
+  useEffect(() => {
+    if (!loop || finished || !currentSpeechText) return
+    setFlipped(true)
+    speak(currentSpeechText)
+  }, [loop, index, finished, currentSpeechText, speak])
 
   // Each time a card comes up is a new review of it.
   const currentId = current?.id
@@ -232,6 +261,26 @@ export function StudySession({
           <ArrowLeft />
         </IconButton>
         <ProgressBar className={s.progressBar} value={index / queue.length} label="本轮进度" />
+        {speech.voiceAvailable && (
+          <span className={s.speechTools}>
+            <IconButton
+              label={speech.speaking ? '停止朗读' : '朗读这张卡'}
+              onClick={() => {
+                if (speech.speaking) stopSpeaking()
+                else speak(currentSpeechText)
+              }}
+            >
+              {speech.speaking ? <VolumeX aria-hidden /> : <Volume2 aria-hidden />}
+            </IconButton>
+            <IconButton
+              label={loop ? '关闭循环朗读' : '循环朗读'}
+              aria-pressed={loop}
+              onClick={() => setLoop(v => !v)}
+            >
+              <Repeat aria-hidden />
+            </IconButton>
+          </span>
+        )}
         <span className={s.progressLabel}>
           {index + 1} / {queue.length}
         </span>

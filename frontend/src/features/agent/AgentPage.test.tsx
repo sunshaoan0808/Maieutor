@@ -18,6 +18,8 @@ import { AgentPage } from './AgentPage'
 
 const mocks = vi.hoisted(() => ({
   getAgentBrief: vi.fn(),
+  getAgentActionDraft: vi.fn(),
+  executeAgentAction: vi.fn(),
   getAgentGoalContext: vi.fn(),
   getAgentStatus: vi.fn(),
   getAgentProactiveRuntimeStatus: vi.fn(),
@@ -47,6 +49,8 @@ vi.mock('../../services/agentApi', async () => {
   return {
     ...actual,
     getAgentBrief: mocks.getAgentBrief,
+    getAgentActionDraft: mocks.getAgentActionDraft,
+    executeAgentAction: mocks.executeAgentAction,
     getAgentGoalContext: mocks.getAgentGoalContext,
     getAgentStatus: mocks.getAgentStatus,
     getAgentProactiveRuntimeStatus: mocks.getAgentProactiveRuntimeStatus,
@@ -400,6 +404,32 @@ afterEach(() => {
 })
 
 describe('AgentPage lazy query loading', () => {
+  it('retries an ordinary planner draft by its preview ID without invoking Kernel or refreshing the model', async () => {
+    const action = {
+      id: 'llm_action_1', preview_id: 'planner-preview', title: '复习概率论', reason: '例题练习',
+      route: '/goals', estimated_minutes: 20, action_type: 'practice', priority: 'medium',
+    }
+    mocks.getAgentBrief.mockImplementation(async enabled => enabled ? { ...sampleBrief, next_actions: [action] } : sampleBrief)
+    mocks.getAgentActionDraft.mockResolvedValue({
+      action, preview_id: action.preview_id, requires_confirmation: true,
+      draft: { operation: 'create_task', title: '整理两道例题', goal_title: '概率论' },
+    })
+    mocks.executeAgentAction.mockResolvedValueOnce(null).mockResolvedValueOnce({
+      status: 'created', preview_id: action.preview_id, idempotent: true, created_task: { id: 1 },
+    })
+    await renderPage()
+    await act(async () => host.querySelector<HTMLElement>('[aria-label="高级规划"]')!.click())
+    await flush()
+    await act(async () => findButton('生成草案')!.click())
+    expect(mocks.getAgentActionDraft).toHaveBeenCalledWith(action.id, true, action.preview_id)
+    const confirm = () => [...document.querySelectorAll('button')].find(b => b.textContent?.includes('确认创建'))!
+    expect(document.body.textContent).toContain('整理两道例题')
+    await act(async () => confirm().click())
+    await act(async () => confirm().click())
+    expect(mocks.executeAgentAction.mock.calls).toEqual(Array(2).fill([action.id, true, action.preview_id]))
+    expect(mocks.getAgentBrief.mock.calls.filter(([enabled]) => enabled)).toHaveLength(1)
+  })
+
   it('only triggers the 4 eager queries on initial mount and on global refresh while sections stay collapsed', async () => {
     await renderPage()
 

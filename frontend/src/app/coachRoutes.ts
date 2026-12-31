@@ -1,4 +1,5 @@
-import type { CoachActionAttempt, CoachNudge } from '../services/coachApi'
+import type { CoachActionAttempt, CoachInsightRespondResponse, CoachNudge } from '../services/coachApi'
+import { getConversationPath } from '../services/conversationRoute'
 
 /**
  * Carry a Coach action attempt through navigation so the destination page
@@ -18,7 +19,7 @@ export function safeInternalRoute(route: unknown): string | null {
   if (typeof route !== 'string') return null
   const trimmed = route.trim()
   if (!trimmed.startsWith('/') || trimmed.startsWith('//')) return null
-  return trimmed
+  return trimmed === '/' ? '/coach' : trimmed
 }
 
 /**
@@ -36,7 +37,25 @@ export function coachNudgeRoute(
     if (typeof action.context === 'string' && action.context.trim()) {
       qs.set('context', action.context.trim())
     }
-    return `/?${qs.toString()}`
+    return `/coach?${qs.toString()}`
   }
   return safeInternalRoute(overrideRoute ?? nudge.route ?? action?.route)
+}
+
+/** Resolve the destination route after launching a GROW discussion from a metacognitive insight. */
+export function coachInsightDiscussRoute(
+  res: Pick<CoachInsightRespondResponse, 'route' | 'conversation_id' | 'prefill_message'>,
+): string {
+  const base =
+    safeInternalRoute(res.route)
+    ?? (typeof res.conversation_id === 'number' && res.conversation_id > 0
+      ? getConversationPath(res.conversation_id)
+      : '/')
+  const prefill = typeof res.prefill_message === 'string' ? res.prefill_message.trim() : ''
+  if (!prefill) return base
+  const url = new URL(base, window.location.origin)
+  if (!url.searchParams.has('ask')) {
+    url.searchParams.set('ask', prefill)
+  }
+  return `${url.pathname}${url.search}${url.hash}`
 }

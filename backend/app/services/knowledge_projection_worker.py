@@ -12,7 +12,6 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app.config import settings
 from app.services.knowledge_projection_service import (
     KNOWLEDGE_PROJECTION_TARGET,
-    NEO4J_GRAPH_PROJECTION_TARGET,
     SPARSE_KNOWLEDGE_PROJECTION_TARGET,
     claim_next_knowledge_projection,
     process_claimed_knowledge_projection,
@@ -62,12 +61,6 @@ class KnowledgeProjectionWorker:
             targets.append(KNOWLEDGE_PROJECTION_TARGET)
         if str(settings.KNOWLEDGE_SPARSE_BACKEND or "reference").strip().casefold() != "reference":
             targets.append(SPARSE_KNOWLEDGE_PROJECTION_TARGET)
-        if (
-            str(settings.GRAPH_BACKEND or "sql").strip().casefold() == "neo4j"
-            or settings.NEO4J_GRAPH_SHADOW
-            or settings.NEO4J_GRAPH_ENABLED
-        ):
-            targets.append(NEO4J_GRAPH_PROJECTION_TARGET)
         self._projection_targets = tuple(targets or (KNOWLEDGE_PROJECTION_TARGET,))
 
     def snapshot(self) -> dict[str, Any]:
@@ -167,16 +160,24 @@ class KnowledgeProjectionWorker:
         self._running = False
 
     async def _run(self) -> None:
+        base_interval = max(0.05, float(self._poll_interval_seconds))
+        max_idle_interval = min(30.0, base_interval * 15.0)
+        current_interval = base_interval
         try:
             while not self._stop_event.is_set():
+                had_work = False
                 try:
-                    await self.run_once()
+                    totals = await self.run_once()
+                    had_work = bool((totals or {}).get("claimed", 0) > 0)
                 except Exception as exc:
                     self._last_error = safe_exception_summary(exc)
+                current_interval = (
+                    base_interval if had_work else min(max_idle_interval, current_interval * 2.0)
+                )
                 try:
                     await asyncio.wait_for(
                         self._stop_event.wait(),
-                        timeout=self._poll_interval_seconds,
+                        timeout=current_interval,
                     )
                 except asyncio.TimeoutError:
                     continue

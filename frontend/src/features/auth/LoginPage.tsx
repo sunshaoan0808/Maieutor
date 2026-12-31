@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from 'react'
+import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { Link, useLocation, useNavigate } from 'react-router-dom'
 import { Eye, EyeOff, Lock, Mail, UserRound } from 'lucide-react'
 import { Button, Checkbox, Field, Input, Notice, Segmented, Wordmark, toast } from '../../ui'
@@ -6,6 +6,7 @@ import { useAuthStore } from '../../stores/authStore'
 import { register, requestPasswordResetEmail } from '../../services/authApi'
 import { fetchDemoPrefill, type DemoPrefillCredentials } from '../../services/systemApi'
 import { clearSavedLogin, getSavedLogin, isDesktopAuthAvailable } from '../../services/desktopAuth'
+import { requestDesktopCode } from '../../services/desktopLoginApi'
 import { tr, trf, useLocaleStore } from '../../i18n'
 import { usePublicConfig, useSourceCodeUrl } from '../../app/useSourceCodeUrl'
 import s from './login.module.css'
@@ -84,12 +85,14 @@ export function LoginPage() {
   const locale = useLocaleStore(st => st.locale)
   const toggleLocale = useLocaleStore(st => st.toggleLocale)
   const localeSyncFailed = useLocaleStore(st => st.localeSyncFailed)
+  // 桌面宿主交接期间先别跳目的地，等拿到登录码再决定（Android 瘦壳不用交接）。
+  const nativeHandoffRef = useRef(false)
 
   const from = (location.state as { from?: string } | null)?.from ?? new URLSearchParams(location.search).get('next')
   const destination = from && from.startsWith('/') && !from.startsWith('//') && !from.startsWith('/\\') ? from : '/today'
 
   useEffect(() => {
-    if (isAuthenticated) navigate(destination, { replace: true })
+    if (isAuthenticated && !nativeHandoffRef.current) navigate(destination, { replace: true })
   }, [isAuthenticated, navigate, destination])
 
   useEffect(() => {
@@ -186,10 +189,27 @@ export function LoginPage() {
     return Object.keys(next).length === 0
   }
 
+  /**
+   * 只有桌面宿主（Electron）需要把登录码交回原生进程。
+   * Android 瘦壳是同进程 WebView，登录 cookie 已经落在自己的 CookieManager 里，
+   * 再走 /auth/desktop 深链只会把用户丢到「回到 App」页 —— 那里没有返回路径。
+   */
+  const handoffToDesktop = async (): Promise<boolean> => {
+    if (!desktop) return false
+    try {
+      const { code } = await requestDesktopCode()
+      navigate('/auth/desktop?code=' + encodeURIComponent(code) + '&auto=1', { replace: true })
+      return true
+    } catch {
+      return false
+    }
+  }
+
   const submit = async (e: FormEvent) => {
     e.preventDefault()
     setFormError(null)
     if (!validate()) return
+    nativeHandoffRef.current = desktop
     setLoading(true)
     try {
       if (mode === 'register') {
@@ -201,7 +221,9 @@ export function LoginPage() {
         }
         try {
           await login(username.trim(), password)
+          if (await handoffToDesktop()) return
           toast.success('注册成功，欢迎来到启问')
+          navigate(destination, { replace: true })
         } catch {
           toast.success('注册成功，请登录')
           setMode('login')
@@ -212,6 +234,10 @@ export function LoginPage() {
         rememberPassword: desktop && remember,
         autoLogin: desktop && remember && autoLogin,
       })
+      if (nativeHandoffRef.current && !(await handoffToDesktop())) {
+        // 拿码失败不挡住登录，照常进入原目的地。
+        navigate(destination, { replace: true })
+      }
     } catch (err) {
       setFormError(err instanceof Error ? err.message : tr('登录失败'))
     } finally {

@@ -179,6 +179,7 @@ async def change_connection_lifetime(
     grant_id: int, update: LifetimeUpdate,
     db: AsyncSession = Depends(get_db), current_user: User = Depends(get_current_user),
 ):
+    ensure_not_locked_demo_account(current_user, "修改外部应用授权")
     view = await oauth_service.set_grant_lifetime(
         db, user_id=current_user.id, grant_id=grant_id, lifetime_days=update.lifetime_days,
     )
@@ -189,6 +190,7 @@ async def change_connection_lifetime(
 
 @router.delete("/grants/{grant_id}")
 async def disconnect(grant_id: int, db: AsyncSession = Depends(get_db), current_user: User = Depends(get_current_user)):
+    ensure_not_locked_demo_account(current_user, "管理外部应用连接")
     if not await oauth_service.revoke_user_grant(db, user_id=current_user.id, grant_id=grant_id):
         raise HTTPException(status_code=404, detail=GRANT_GONE)
     return {"ok": True}

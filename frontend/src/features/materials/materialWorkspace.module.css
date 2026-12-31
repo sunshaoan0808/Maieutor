@@ -1,0 +1,297 @@
+.wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+  padding: 0.25rem 0 1.5rem;
+}
+
+.section {
+  display: flex;
+  flex-direction: column;
+  gap: 0.9rem;
+  min-width: 0;
+  scroll-margin-top: 5rem;
+}
+
+.section + .section {
+  margin-top: 0.6rem;
+  padding-top: 1.3rem;
+  border-top: 1px solid var(--mx-hairline);
+}
+
+.sectionHead > :first-child {
+  flex: 1 1 15rem;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.sectionHead {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+}
+
+.sectionTitle {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.45rem;
+  margin: 0;
+  font-size: 1rem;
+  font-weight: 600;
+  color: var(--mx-text);
+}
+
+.sectionSub {
+  margin: 0.25rem 0 0;
+  font-size: var(--mx-type-meta);
+  color: var(--mx-text-3);
+  line-height: 1.5;
+}
+
+.headActions {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+}
+
+.reorderedBadge {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.22rem;
+  padding: 0.12rem 0.45rem;
+  border-radius: 999px;
+  border: 0.5px solid var(--mx-ink-line);
+  background: color-mix(in srgb, var(--mx-ink-line) 10%, var(--mx-surface));
+  color: var(--mx-ink-text);
+  font-size: 11px;
+  font-weight: 550;
+}
+
+.inlineIcon {
+  display: inline;
+  vertical-align: -2px;
+  margin-right: 0.3rem;
+}
+
+.spin {
+  animation: mx-ws-spin 0.9s linear infinite;
+}
+
+@keyframes mx-ws-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.intentBox {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.65rem 0.75rem;
+  border: 1px solid var(--mx-border);
+  border-radius: var(--mx-r-card);
+  background: var(--mx-sunken);
+}
+
+.intentInput {
+  flex: 1;
+  min-width: 0;
+  padding: 0.42rem 0.65rem;
+  border: 1px solid var(--mx-border);
+  border-radius: var(--mx-r-sm);
+  background: var(--mx-surface);
+  color: var(--mx-text);
+  font-size: var(--mx-type-meta);
+  transition:
+    border-color var(--mx-t-fast) var(--mx-ease),
+    box-shadow var(--mx-t-fast) var(--mx-ease);
+}
+
+.intentInput:focus {
+  outline: none;
+  border-color: var(--mx-border-strong);
+  box-shadow: 0 0 0 3px var(--mx-live-soft);
+}
+
+.preparingRow {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 1rem;
+  border: 1px dashed var(--mx-border);
+  border-radius: var(--mx-r-card);
+  color: var(--mx-text-3);
+  font-size: var(--mx-type-meta);
+  animation: mx-ws-breathe 2.2s var(--mx-ease-in-out) infinite;
+}
+
+@keyframes mx-ws-breathe {
+  0%, 100% {
+    opacity: 0.72;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+
+.routeList {
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.routeStep {
+  display: flex;
+  align-items: center;
+  gap: 0.8rem;
+  padding: 0.78rem 0.95rem;
+  border: 1px solid var(--mx-border);
+  border-radius: var(--mx-r-card);
+  background: var(--mx-surface);
+  box-shadow: inset 0 1px 0 var(--mx-bezel-top), var(--mx-shadow-xs);
+  transition:
+    border-color var(--mx-t-fast) var(--mx-ease),
+    background-color var(--mx-t-fast) var(--mx-ease),
+    box-shadow var(--mx-t-base) var(--mx-ease-apple),
+    transform var(--mx-t-spring-snap) var(--mx-spring-snap);
+}
+
+.routeStep:hover {
+  border-color: var(--mx-border-strong);
+  background: var(--mx-raised);
+  box-shadow: var(--mx-shadow-card-hover);
+  transform: translateY(-1.5px);
+}
+
+.routeStep[data-skippable='true'] {
+  background: var(--mx-sunken);
+  opacity: 0.88;
+}
+
+.stepOrder {
+  display: inline-grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  background: var(--mx-sunken);
+  border: 1px solid var(--mx-border);
+  color: var(--mx-text-2);
+  font-size: 12px;
+  font-weight: 600;
+  flex: none;
+}
+
+.routeStep[data-priority='core'] .stepOrder {
+  background: color-mix(in srgb, var(--mx-ink-line) 14%, var(--mx-surface));
+  border-color: var(--mx-ink-line);
+  color: var(--mx-ink-text);
+}
+
+.stepBody {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.stepTitleRow {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  flex-wrap: wrap;
+}
+
+.stepTitle {
+  font-size: 0.94rem;
+  font-weight: 600;
+  color: var(--mx-text);
+}
+
+.stepBadge {
+  padding: 0.08rem 0.42rem;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 550;
+  background: var(--mx-sunken);
+  color: var(--mx-text-3);
+  border: 0.5px solid var(--mx-border);
+}
+
+.stepBadge[data-priority='core'] {
+  background: color-mix(in srgb, var(--mx-ink-line) 12%, var(--mx-surface));
+  color: var(--mx-ink-text);
+  border-color: var(--mx-ink-line);
+}
+
+.stepDoneBadge {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.2rem;
+  font-size: 11px;
+  color: var(--mx-success);
+}
+
+.stepPages {
+  font-size: 11.5px;
+  color: var(--mx-text-3);
+  font-family: var(--mx-font-mono);
+}
+
+.stepReason {
+  margin: 0.28rem 0 0;
+  font-size: var(--mx-type-meta);
+  color: var(--mx-text-2);
+  line-height: 1.5;
+}
+
+.stepPrereq {
+  margin: 0.22rem 0 0;
+  font-size: var(--mx-type-caption);
+  color: var(--mx-text-3);
+}
+
+.highlights {
+  margin-top: 0.4rem;
+  font-size: var(--mx-type-meta);
+  color: var(--mx-text-2);
+  line-height: 1.65;
+}
+.highlights summary {
+  width: fit-content;
+  cursor: pointer;
+  color: var(--mx-text-3);
+  font-size: var(--mx-type-caption);
+}
+.highlights summary:hover, .highlights[open] summary { color: var(--mx-text); }
+.highlights ul { margin: 0.35rem 0; padding-inline-start: 1.2rem; list-style: disc; }
+.highlights p, .highlights > div { margin: 0.4rem 0; }
+.highlights small { color: var(--mx-text-3); font-size: var(--mx-type-caption); }
+.routeStep:has(.highlights[open]) { align-items: flex-start; }
+
+@media (max-width: 540px) {
+  .routeStep { flex-wrap: wrap; align-items: flex-start; }
+  .stepBody { flex-basis: calc(100% - 3rem); }
+  .routeStep > button { margin-inline-start: auto; }
+  .intentBox { flex-wrap: wrap; }
+  .intentInput { flex-basis: 12rem; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .preparingRow,
+  .spin {
+    animation: none;
+  }
+  .routeStep {
+    transition: none;
+  }
+  .routeStep:hover {
+    transform: none;
+  }
+}

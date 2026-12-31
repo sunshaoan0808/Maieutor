@@ -111,15 +111,25 @@
   font-weight: 520;
   transition:
     color var(--mx-t-fast) var(--mx-ease),
-    background-color var(--mx-t-fast) var(--mx-ease);
+    background-color var(--mx-t-fast) var(--mx-ease),
+    transform var(--mx-t-spring-snap) var(--mx-spring-snap);
 }
 .linkBtn:hover {
   background: var(--mx-hover);
   color: var(--mx-text);
 }
+.linkBtn:active {
+  background: var(--mx-press);
+  transform: scale(var(--mx-press-scale));
+  transition-duration: var(--mx-t-instant);
+}
 .linkBtn svg {
   width: 0.8125rem;
   height: 0.8125rem;
+  transition: transform var(--mx-t-spring-snap) var(--mx-spring-snap);
+}
+.linkBtn:hover svg {
+  transform: translateX(2px);
 }
 
 /* ---------- Sheet: the paper surface ---------- */
@@ -161,12 +171,19 @@
   cursor: pointer;
   transition:
     border-color var(--mx-t-fast) var(--mx-ease),
-    box-shadow var(--mx-t-base) var(--mx-ease),
-    transform var(--mx-t-base) var(--mx-ease);
+    background-color var(--mx-t-fast) var(--mx-ease),
+    box-shadow var(--mx-t-base) var(--mx-ease-apple),
+    transform var(--mx-t-spring-snap) var(--mx-spring-snap);
 }
 .sheet[data-interactive='true']:hover {
   border-color: var(--mx-border-strong);
-  box-shadow: var(--mx-shadow-md);
+  box-shadow: inset 0 1px 0 var(--mx-sheen), var(--mx-shadow-card-hover);
+  transform: translateY(-1.5px);
+}
+.sheet[data-interactive='true']:active {
+  box-shadow: inset 0 1px 0 var(--mx-sheen), var(--mx-shadow-xs);
+  transform: translateY(0) scale(0.992);
+  transition-duration: var(--mx-t-instant);
 }
 
 /* ---------- List rows ---------- */
@@ -189,7 +206,9 @@
   border-radius: 8px;
   color: var(--mx-text);
   text-align: left;
-  transition: background-color var(--mx-t-fast) var(--mx-ease);
+  transition:
+    background-color var(--mx-t-fast) var(--mx-ease),
+    transform var(--mx-t-spring-snap) var(--mx-spring-snap);
 }
 button.row,
 a.row {
@@ -200,6 +219,12 @@ a.row {
 button.row:hover,
 a.row:hover {
   background: var(--mx-hover);
+}
+button.row:active,
+a.row:active {
+  background: var(--mx-press);
+  transform: scale(0.994);
+  transition-duration: var(--mx-t-instant);
 }
 
 /* ---------- Empty state ---------- */
@@ -228,7 +253,7 @@ a.row:hover {
   border-radius: 12px;
   background: var(--mx-surface);
   color: var(--mx-text-3);
-  box-shadow: var(--mx-shadow-sm);
+  box-shadow: inset 0 1px 0 var(--mx-bezel-top), var(--mx-shadow-sm);
 }
 .emptyGlyph svg {
   width: 1.25rem;
@@ -403,5 +428,16 @@ a.row:hover {
   }
   .pageActions {
     flex-wrap: wrap;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sheet[data-interactive='true']:hover,
+  .sheet[data-interactive='true']:active,
+  button.row:active,
+  a.row:active,
+  .linkBtn:active,
+  .linkBtn:hover svg {
+    transform: none;
   }
 }

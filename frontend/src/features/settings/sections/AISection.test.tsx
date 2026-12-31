@@ -745,7 +745,7 @@ it('renders the concise search provider selector and hides redundant depth/limit
   expect(host.textContent).not.toContain('失败时使用兜底搜索')
   expect(host.querySelector('[aria-label="默认联网方式"]')).toBeNull()
   const promoLink = host.querySelector<HTMLAnchorElement>('a[href="https://api.xyleisure.site/"]')
-  expect(promoLink).toBeTruthy()
+  expect(promoLink).toBeNull()
   qc.clear()
 })
 
@@ -1020,4 +1020,115 @@ it('RagGroup toggles auto_vectorize independently and rolls back on failure', as
   })
   await vi.waitFor(() => expect(ragSwitch!.getAttribute('aria-checked')).toBe('false'))
   qc.clear()
+})
+
+it('dims persisted unavailable models and upstream-removed models in ModelConnection, and restores brightness after passing test', async () => {
+  const relayProvider: AIProvider = {
+    ...provider(),
+    provider_name: 'xyleisure',
+    display_name: 'XY Relay',
+    api_protocol: 'chat_completions',
+    base_url: 'https://relay.example/v1',
+    api_key_masked: '••••5678',
+    model: 'gemini-4-neon-xhigh',
+    available_models: ['gemini-4-neon-xhigh', 'gemini-4-neon', 'legacy-dropped'],
+    model_statuses: {
+      'gemini-4-neon-xhigh': { status: 'unavailable', reason: 'model_not_found' },
+    },
+    is_active: true,
+  }
+  api.searchProviderModels.mockResolvedValue({
+    provider_name: 'xyleisure',
+    models: ['gemini-4-neon', 'gpt-5'],
+  })
+  api.testProvider.mockResolvedValue({ success: true, message: 'ok' })
+  const onAvailabilityChanged = vi.fn()
+
+  await act(async () => root.render(
+    <TooltipProvider>
+      <ModelConnection
+        provider={relayProvider}
+        primary={relayProvider}
+        locked={false}
+        onLock={vi.fn()}
+        onDeleted={vi.fn()}
+        onSaved={vi.fn()}
+        onAvailabilityChanged={onAvailabilityChanged}
+      />
+    </TooltipProvider>,
+  ))
+
+  const rows = () => [...host.querySelectorAll<HTMLLIElement>('ul[aria-label="模型列表"] > li')]
+  const findRow = (id: string) => rows().find(li => li.querySelector('span[title]')?.textContent === id)
+
+  // Persisted unavailable model is dimmed with neutral "不可用" badge; healthy model is not dimmed.
+  expect(findRow('gemini-4-neon-xhigh')?.dataset.unavailable).toBe('true')
+  expect(findRow('gemini-4-neon-xhigh')?.dataset.status).toBe('unavailable')
+  expect(findRow('gemini-4-neon-xhigh')?.textContent).toContain('不可用')
+  expect(findRow('gemini-4-neon')?.dataset.unavailable).toBeUndefined()
+
+  // Fetching upstream catalog that omits "legacy-dropped" dims it too and notifies availability refresh.
+  await clickButton('获取模型')
+  expect(findRow('legacy-dropped')?.dataset.unavailable).toBe('true')
+  expect(findRow('legacy-dropped')?.textContent).toContain('不可用')
+  expect(onAvailabilityChanged).toHaveBeenCalledTimes(1)
+
+  // Re-testing gemini-4-neon-xhigh and passing clears its dimmed unavailable state.
+  const testBtn = host.querySelector<HTMLButtonElement>('[aria-label="测试 gemini-4-neon-xhigh"]')!
+  await act(async () => {
+    testBtn.click()
+    await Promise.resolve()
+    await Promise.resolve()
+  })
+  expect(findRow('gemini-4-neon-xhigh')?.dataset.unavailable).toBeUndefined()
+  expect(findRow('gemini-4-neon-xhigh')?.dataset.status).toBe('passed')
+  expect(findRow('gemini-4-neon-xhigh')?.textContent).toContain('测试正常')
+  expect(onAvailabilityChanged).toHaveBeenCalledTimes(2)
+})
+
+it('allows renaming display_name on an existing provider while keeping provider_name read-only', async () => {
+  const existing: AIProvider = {
+    provider_name: 'custom-relay',
+    display_name: '中转站 A',
+    api_protocol: 'chat_completions',
+    api_key_masked: 'sk-***1234',
+    base_url: 'https://relay.example.com/v1',
+    model: 'gpt-5',
+    available_models: ['gpt-5'],
+    is_active: true,
+    enabled: true,
+  }
+  const updated: AIProvider = { ...existing, display_name: '我的主力中转站' }
+  api.updateProvider.mockResolvedValue(updated)
+  const onSaved = vi.fn()
+
+  await act(async () => root.render(
+    <TooltipProvider>
+      <ModelConnection
+        provider={existing}
+        primary={existing}
+        locked={false}
+        onLock={vi.fn()}
+        onDeleted={vi.fn()}
+        onSaved={onSaved}
+      />
+    </TooltipProvider>,
+  ))
+
+  const nameInput = host.querySelector<HTMLInputElement>('#ai-name')!
+  const idInput = host.querySelector<HTMLInputElement>('#ai-identifier')!
+  expect(nameInput).toBeTruthy()
+  expect(nameInput.value).toBe('中转站 A')
+  expect(idInput).toBeTruthy()
+  expect(idInput.value).toBe('custom-relay')
+  expect(idInput.disabled).toBe(true)
+
+  await setInput('ai-name', '我的主力中转站')
+  await clickButton('仅保存')
+
+  expect(api.updateProvider).toHaveBeenCalledWith(
+    'custom-relay',
+    expect.objectContaining({ display_name: '我的主力中转站' }),
+  )
+  expect(onSaved).toHaveBeenCalledWith(updated)
 })

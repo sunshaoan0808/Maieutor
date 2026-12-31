@@ -141,3 +141,17 @@ class RerankContractTests(unittest.IsolatedAsyncioTestCase):
     async def test_baseline_models_are_supported(self):
         self.assertIn("BAAI/bge-reranker-v2-m3", SUPPORTED_MODELS)
         self.assertIn("Qwen/Qwen3-Reranker-0.6B", SUPPORTED_MODELS)
+
+    async def test_rerank_reads_per_user_rag_settings(self):
+        payload = {"results": [{"index": 0, "relevance_score": 0.9}]}
+        with patch.object(settings, "RETRIEVAL_RERANK_ENABLED", True), patch.object(
+            settings, "RETRIEVAL_RERANK_ALLOWED_USER_IDS", "7"
+        ), patch("app.services.rag_rerank_service.load_rag_settings", return_value={
+            "api_key": "user-7-key",
+            "base_url": "https://api.siliconflow.cn/v1",
+            "reranker_model": "Qwen/Qwen3-Reranker-0.6B",
+        }) as mock_load:
+            async with self.mock_http(payload) as client:
+                _, status = await rerank_owned_hits("ABC-200", list(self.candidates), user_id=7, http_client=client)
+        self.assertEqual(status, "ok")
+        mock_load.assert_called_once_with(user_id=7)

@@ -71,7 +71,8 @@ class LearningReliabilityTests(unittest.IsolatedAsyncioTestCase):
             with patch("app.ai.factory.AIProviderFactory.create_provider", new=AsyncMock(return_value=provider)):
                 with self.assertRaises(HTTPException) as error:
                     await submit_review_answers(review_id, ReviewSubmitRequest(attempt_id=uuid.uuid4(), answers=[{"question":"q", "answer":"I do not know"}]), self.db, actor)
-                self.assertEqual(error.exception.status_code, 503)
+                # Legacy, unbound review text is rejected before provider I/O.
+                self.assertEqual(error.exception.status_code, 422)
                 await self.db.refresh(self.user)
                 await self.db.refresh(self.tasks[0])
                 await self.db.refresh(self.review)
@@ -92,7 +93,7 @@ class LearningReliabilityTests(unittest.IsolatedAsyncioTestCase):
         uid = self.user.id
         with (
             patch("app.routers.chat._resolve_materials_and_build_prompt", new=AsyncMock(return_value=("", [], []))),
-            patch("app.routers.chat.get_relevant_memories", new=AsyncMock(return_value=[])),
+            patch("app.services.memory_service.get_relevant_memories", new=AsyncMock(side_effect=AssertionError("duplicate recall"))),
             patch("app.routers.chat.AIProviderFactory.create_provider", new=AsyncMock(return_value=provider)),
             patch("app.routers.chat.get_search_settings_dict", new=AsyncMock(return_value={})),
             patch("app.services.web_search.search_web", new=search),

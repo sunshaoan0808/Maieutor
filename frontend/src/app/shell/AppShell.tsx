@@ -1,21 +1,19 @@
 import { Suspense, lazy, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import * as RDialog from '@radix-ui/react-dialog'
 import { Outlet, useLocation, useNavigate } from 'react-router-dom'
-import { ChevronRight, CloudOff, Maximize2, Menu, Minimize2, Moon, PanelLeft, PanelRight, Sun } from 'lucide-react'
-import { Button, IconButton, Skeleton } from '../../ui'
+import { ChevronRight, CloudOff, Maximize2, Menu, Minimize2, PanelLeft, PanelRight } from 'lucide-react'
+import { IconButton, Skeleton } from '../../ui/controls'
 import { useAuthStore } from '../../stores/authStore'
 import { useThemeStore } from '../../stores/themeStore'
-import { tr, useLocaleStore } from '../../i18n'
 import { useSyncStatus } from '../../sync/useSyncStatus'
+import { getDesktopBridge } from '../../services/desktopBridge'
 import { findActiveEntry, findActiveTab } from '../nav'
 import { useBackendReady } from '../useBackendReady'
+import { prefetchHighFrequencyRoutes } from '../routePrefetch'
 import { ErrorBoundary, clearChunkReloadGuard } from '../ErrorBoundary'
 import { useChrome, useShell } from './shellStore'
-import { Sidebar } from './Sidebar'
-import { CommandPalette } from './CommandPalette'
 import { BackendWaiting } from './BackendWaiting'
 import { useCoachNudges, useOnboardingAutoShow } from './globalBehaviours'
-import { AIIssueIndicator } from '../../features/aiIssues/AIIssueIndicator'
 import { NotificationBell } from '../../features/notifications/NotificationBell'
 import { CoachOrb } from '../../features/companion/CoachOrb'
 import { DayCompletionFeedback } from '../../features/today/DayCompletionFeedback'
@@ -24,6 +22,9 @@ import s from './shell.module.css'
 const SettingsDialog = lazy(() => import('../../features/settings/SettingsDialog').then(m => ({ default: m.SettingsDialog })))
 const OnboardingDialog = lazy(() => import('../../features/onboarding/OnboardingDialog').then(m => ({ default: m.OnboardingDialog })))
 const ConflictDialog = lazy(() => import('../../features/sync/ConflictDialog').then(m => ({ default: m.ConflictDialog })))
+const Sidebar = lazy(() => import('./Sidebar').then(m => ({ default: m.Sidebar })))
+const RightUtilityRail = lazy(() => import('./RightUtilityRail').then(m => ({ default: m.RightUtilityRail })))
+const CommandPalette = lazy(() => import('./CommandPalette').then(m => ({ default: m.CommandPalette })))
 
 function isEditableTarget(t: EventTarget | null) {
   const el = t as HTMLElement | null
@@ -103,13 +104,9 @@ function OfflinePill({ showOffline }: { showOffline: boolean }) {
   )
 }
 
-function ChromeTopbar({ ready, showOffline }: { ready: boolean; showOffline: boolean }) {
+function ChromeTopbar({ ready, showOffline, showRail }: { ready: boolean; showOffline: boolean; showRail: boolean }) {
   const chrome = useChrome()
   const { sidebarCollapsed, setSidebarCollapsed, setMobileNav, asideOpen, toggleAside, immersive, setImmersive } = useShell()
-  const dark = useThemeStore(st => st.resolvedTheme === 'dark')
-  const toggleTheme = useThemeStore(st => st.toggle)
-  const locale = useLocaleStore(st => st.locale)
-  const toggleLocale = useLocaleStore(st => st.toggleLocale)
   return (
     <div className={s.topbar}>
       <span className={s.mobileOnly}>
@@ -131,17 +128,7 @@ function ChromeTopbar({ ready, showOffline }: { ready: boolean; showOffline: boo
       <div className={s.topbarEnd}>
         <OfflinePill showOffline={showOffline} />
         <NotificationBell ready={ready} />
-        <AIIssueIndicator ready={ready} />
         {chrome.actions && <div className={s.topbarSlot}>{chrome.actions}</div>}
-        <Button
-          size="sm"
-          variant="ghost"
-          className={`${s.localeToggle} ${s.topbarPreference}`}
-          aria-label={locale === 'zh-CN' ? tr('切换到英文') : 'Switch to Chinese'}
-          onClick={toggleLocale}
-        >
-          中 / EN
-        </Button>
         <IconButton
           label={immersive ? '退出沉浸模式' : '进入沉浸模式'}
           aria-pressed={immersive}
@@ -150,13 +137,27 @@ function ChromeTopbar({ ready, showOffline }: { ready: boolean; showOffline: boo
         >
           {immersive ? <Minimize2 /> : <Maximize2 />}
         </IconButton>
-        <IconButton className={s.topbarPreference} label={dark ? '切换到浅色' : '切换到深色'} onClick={e => toggleTheme(e.currentTarget)}>
-          {dark ? <Sun /> : <Moon />}
-        </IconButton>
-        {chrome.aside && (
+        {!showRail && chrome.railAction && (
+          <IconButton
+            label={chrome.railAction.label}
+            active={chrome.railAction.active}
+            aria-pressed={chrome.railAction.active}
+            className={immersive ? undefined : s.mobileOnly}
+            onClick={chrome.railAction.onToggle}
+          >
+            {chrome.railAction.icon}
+          </IconButton>
+        )}
+        {!showRail && chrome.aside && (
           <>
-            <span className={s.vDivider} />
-            <IconButton label={chrome.asideLabel ?? '上下文面板'} kbd={['Ctrl', '.']} active={asideOpen} onClick={toggleAside}>
+            <span className={immersive ? s.vDivider : `${s.vDivider} ${s.mobileOnly}`} />
+            <IconButton
+              label={chrome.asideLabel ?? '上下文面板'}
+              kbd={['Ctrl', '.']}
+              active={asideOpen}
+              className={immersive ? undefined : s.mobileOnly}
+              onClick={toggleAside}
+            >
               <PanelRight />
             </IconButton>
           </>
@@ -168,7 +169,7 @@ function ChromeTopbar({ ready, showOffline }: { ready: boolean; showOffline: boo
 
 /** Routes that are one screen (e.g. every conversation) share a key so they don't remount. */
 function routeKey(pathname: string) {
-  if (pathname === '/' || pathname.startsWith('/conversations/')) return 'coach'
+  if (pathname === '/coach' || pathname.startsWith('/conversations/')) return 'coach'
   return pathname
 }
 
@@ -183,12 +184,26 @@ function RouteFallback() {
 }
 
 export function AppShell() {
-  const { ready } = useBackendReady()
+  const isDesktopShell = getDesktopBridge() !== null
+  const { ready: backendReady } = useBackendReady()
+  const ready = backendReady || !isDesktopShell
   const location = useLocation()
   const chrome = useChrome()
   const offlineSession = useAuthStore(st => st.offlineSession)
   const revalidateOfflineSession = useAuthStore(st => st.revalidateOfflineSession)
-  const { sidebarCollapsed, asideOpen, setAsideOpen, mobileNavOpen, setMobileNav, immersive, settingsOpen, onboardingOpen, conflictsOpen } = useShell()
+  const {
+    sidebarCollapsed,
+    asideOpen,
+    setAsideOpen,
+    mobileNavOpen,
+    setMobileNav,
+    immersive,
+    quickNotePinned,
+    commandOpen,
+    settingsOpen,
+    onboardingOpen,
+    conflictsOpen,
+  } = useShell()
   const bgImage = useThemeStore(st => st.bgImage)
   const bgOpacity = useThemeStore(st => st.bgOpacity)
   const [mobile, setMobile] = useState(() => window.innerWidth <= 820)
@@ -227,6 +242,11 @@ export function AppShell() {
   useCoachNudges(ready)
   useEffect(() => {
     if (!ready) return
+    const id = window.setTimeout(prefetchHighFrequencyRoutes, 2500)
+    return () => window.clearTimeout(id)
+  }, [ready])
+  useEffect(() => {
+    if (!ready) return
     const id = window.setTimeout(clearChunkReloadGuard, 15_000)
     return () => window.clearTimeout(id)
   }, [ready])
@@ -242,7 +262,11 @@ export function AppShell() {
     if (!chrome.aside && asideOpen) setAsideOpen(false)
   }, [chrome.aside, asideOpen, setAsideOpen])
 
-  const hasAside = Boolean(chrome.aside)
+  const lessonFocus = /^\/lesson\/\d+\/\d+/.test(location.pathname)
+  const hasAside = Boolean(chrome.aside) && !lessonFocus
+  const showRightRail = !mobile && !immersive && !lessonFocus
+  const coachChapterMatch = /^\/lesson\/\d+\/(\d+)/.exec(location.pathname)
+  const coachChapterId = coachChapterMatch ? Number(coachChapterMatch[1]) : undefined
   return (
     <RDialog.Root open={navOpen} onOpenChange={setMobileNav}>
     <div
@@ -250,16 +274,22 @@ export function AppShell() {
       className={s.shell}
       data-sidebar={!mobile && sidebarCollapsed ? 'collapsed' : undefined}
       data-evidence={hasAside && asideOpen ? 'open' : undefined}
+      data-quick-note={showRightRail && quickNotePinned ? 'pinned' : undefined}
       data-mobile-nav={mobileNavOpen ? 'open' : undefined}
       data-immersive={immersive || undefined}
+      data-lesson-focus={lessonFocus || undefined}
     >
       {bgImage && (
         <div className={s.bgImage} aria-hidden style={{ backgroundImage: `url(${bgImage})`, opacity: bgOpacity }} />
       )}
-      {(!mobile || navOpen) && <Sidebar ready={ready} inert={!mobile && immersive} mobile={mobile} />}
+      {!lessonFocus && (!mobile || navOpen) && (
+        <Suspense fallback={null}>
+          <Sidebar ready={ready} inert={!mobile && immersive} mobile={mobile} />
+        </Suspense>
+      )}
 
       <main className={s.main} id="mx-main" data-nav-background>
-        <ChromeTopbar ready={ready} showOffline={showOfflinePill} />
+        {!lessonFocus && <ChromeTopbar ready={ready} showOffline={showOfflinePill} showRail={showRightRail} />}
         <div className={s.scroll} data-bare={chrome.bare || undefined} id="mx-scroll">
           {ready || allowOfflineRoute ? (
             <ErrorBoundary key={routeKey(location.pathname)} scope="page">
@@ -276,13 +306,26 @@ export function AppShell() {
       </main>
 
       <div className={s.companionRegion} data-nav-background>
-        <CoachOrb ready={ready} />
+        {/* 课时页与讨论课隐藏启动球（悬浮教练球会压住正文或发送按钮），但保留抽屉/通知/口型逻辑 */}
+        <CoachOrb
+          ready={ready}
+          hideLauncher={location.pathname.startsWith('/lesson') || location.pathname === '/recess/group'}
+          chapterId={coachChapterId}
+        />
         {ready && <DayCompletionFeedback />}
       </div>
 
-      <aside data-nav-background className={s.aside} aria-label={chrome.asideLabel ?? '上下文'} aria-hidden={!(hasAside && asideOpen)}>
-        <div className={s.asideInner}>{chrome.aside}</div>
-      </aside>
+      {!lessonFocus && (
+        <aside data-nav-background className={s.aside} aria-label={chrome.asideLabel ?? '上下文'} aria-hidden={!(hasAside && asideOpen)}>
+          <div className={s.asideInner}>{chrome.aside}</div>
+        </aside>
+      )}
+
+      {showRightRail && (
+        <Suspense fallback={null}>
+          <RightUtilityRail ready={ready} />
+        </Suspense>
+      )}
 
       <div
         className={s.scrim}
@@ -293,8 +336,8 @@ export function AppShell() {
         aria-hidden
       />
 
-      <CommandPalette />
       <Suspense fallback={null}>
+        {commandOpen && <CommandPalette />}
         {settingsOpen && <SettingsDialog />}
         {onboardingOpen && <OnboardingDialog />}
         {conflictsOpen && <ConflictDialog />}

@@ -6,7 +6,7 @@ export interface DayProgress {
   focus_minutes: number
   pomodoros: number
   reviews: { done: number; items: number; remembered: number }
-  evaluations: { id: number; task_title: string | null; score: number; verdict: string | null }[]
+  evaluations: { id: number; task_title: string | null; score: number | null; verdict: string | null }[]
   quizzes: { id: number; chapter_title: string | null; score: number }[]
   mastery_changes: { name: string; before: number; after: number }[]
   /** Concepts with direct evidence today, grouped by chapter; `new` = first time ever. */

@@ -13,6 +13,10 @@ from app.auth import get_current_user
 from app.database import get_db
 from app.models.user import User
 from app.models.coach import CoachNudge
+from app.services.chat_question_sets import (
+    DisplayQuestionRequest, SubmitQuestionSetRequest, coach_feedback_generator,
+    record_question_display, submit_question_set_answers,
+)
 from app.services.coach_action_service import coach_nudge_to_dict, list_coach_nudges, mark_coach_nudge_shown
 from app.services.coach_action_attempt_service import (
     ACTIVE_ATTEMPT_STATUSES,
@@ -38,9 +42,165 @@ from app.services.notification_service import mark_source_read
 from app.utils.error_safety import redact_sensitive_text, safe_exception_summary
 
 router = APIRouter()
+
+
+class InsightRespondRequest(BaseModel):
+    action: Literal["discuss", "dismiss", "inaccurate", "snooze"]
+    reply_text: str | None = Field(None, max_length=4000)
+    reason: str | None = Field(None, max_length=1000)
+
+
+@router.get("/insights")
+async def get_insights(
+    status: Literal["active", "all", "discussed", "dismissed"] = "active",
+    limit: int = Query(10, ge=1, le=30),
+    db: AsyncSession = Depends(get_db), current_user: User = Depends(get_current_user),
+):
+    from app.services.metacognitive_synthesis_service import list_metacognitive_insights
+    result = await list_metacognitive_insights(db, int(current_user.id), status=status, limit=limit)
+    await db.commit()
+    return result
+
+
+class BatchDeleteInsightsRequest(BaseModel):
+    ids: list[str] = Field(min_length=1, max_length=100)
+
+
+class BatchDeleteJournalsRequest(BaseModel):
+    ids: list[int] = Field(min_length=1, max_length=100)
+
+
+@router.post("/insights/refresh")
+async def refresh_insights(
+    db: AsyncSession = Depends(get_db), current_user: User = Depends(get_current_user),
+):
+    from app.services.metacognitive_synthesis_service import refresh_metacognitive_insights
+    result = await refresh_metacognitive_insights(
+        db, int(current_user.id), release_db_during_llm=True, manual=True,
+    )
+    await db.commit()
+    return result
+
+
+@router.delete("/insights/{insight_id}")
+async def delete_insight(
+    insight_id: str,
+    db: AsyncSession = Depends(get_db), current_user: User = Depends(get_current_user),
+):
+    from app.models.coach import CoachMetacognitiveInsight
+    row = await db.scalar(select(CoachMetacognitiveInsight).where(
+        CoachMetacognitiveInsight.id == insight_id,
+        CoachMetacognitiveInsight.user_id == int(current_user.id),
+    ))
+    if not row:
+        raise HTTPException(status_code=404, detail="Insight not found")
+    await db.delete(row)
+    await db.commit()
+    return {"ok": True, "deleted": True, "id": insight_id}
+
+
+@router.post("/insights/batch-delete")
+async def batch_delete_insights(
+    body: BatchDeleteInsightsRequest,
+    db: AsyncSession = Depends(get_db), current_user: User = Depends(get_current_user),
+):
+    from app.models.coach import CoachMetacognitiveInsight
+    unique_ids = list(dict.fromkeys(str(i).strip() for i in body.ids if str(i or "").strip()))
+    if not unique_ids:
+        return {"ok": True, "deleted_ids": [], "deleted_count": 0}
+    rows = list((await db.scalars(select(CoachMetacognitiveInsight).where(
+        CoachMetacognitiveInsight.user_id == int(current_user.id),
+        CoachMetacognitiveInsight.id.in_(unique_ids),
+    ))).all())
+    deleted_ids = [row.id for row in rows]
+    for row in rows:
+        await db.delete(row)
+    await db.commit()
+    return {"ok": True, "deleted_ids": deleted_ids, "deleted_count": len(deleted_ids)}
+
+
+@router.post("/insights/{insight_id}/shown")
+async def show_insight(
+    insight_id: str,
+    db: AsyncSession = Depends(get_db), current_user: User = Depends(get_current_user),
+):
+    from app.services.metacognitive_synthesis_service import mark_insight_shown
+    result = await mark_insight_shown(db, int(current_user.id), insight_id)
+    await db.commit()
+    return result
+
+
+@router.post("/insights/{insight_id}/respond")
+async def respond_insight(
+    insight_id: str, body: InsightRespondRequest,
+    db: AsyncSession = Depends(get_db), current_user: User = Depends(get_current_user),
+):
+    from app.services.metacognitive_synthesis_service import respond_to_insight
+    result = await respond_to_insight(db, int(current_user.id), insight_id, **body.model_dump())
+    await db.commit()
+    return result
 from app.routers.coach_personas import router as persona_import_router
 router.include_router(persona_import_router)
 logger = logging.getLogger(__name__)
+
+class FrictionActionRequest(BaseModel):
+    commitment_id: str = Field(..., min_length=1, max_length=120)
+    action: Literal["escape_used", "opt_out", "confirm_obstacle"]
+    goal_id: int | None = Field(None, gt=0)
+    mode: Literal["1min", "alt"] | None = None
+    reason: str | None = None
+
+
+@router.post("/friction/action")
+async def friction_action(body: FrictionActionRequest,
+                          db: AsyncSession = Depends(get_db),
+                          current_user: User = Depends(get_current_user)):
+    from app.services.learning_friction_service import record_friction_action
+    try:
+        result = await record_friction_action(db, int(current_user.id), **body.model_dump())
+        await db.commit()
+        return result
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.get("/learning/calibration")
+async def learning_calibration(days: int = Query(30, ge=7, le=90),
+                               db: AsyncSession = Depends(get_db),
+                               current_user: User = Depends(get_current_user)):
+    from app.services.coach_learning_service import build_proactive_calibration_report
+    return await build_proactive_calibration_report(db, int(current_user.id), days=days)
+
+
+class OpeningProbeAnswerRequest(BaseModel):
+    hook_id: str = Field(..., min_length=1, max_length=120)
+    conversation_id: int
+    turn_id: str = Field(..., min_length=1, max_length=64)
+    user_answer: str = Field(..., min_length=1, max_length=20000)
+    role: str = "check"
+    concept_id: int | None = None
+    commitment_id: str | None = None
+    nudge_id: str | None = None
+    prompt_question: str | None = None
+
+
+@router.post("/probes/answer")
+async def answer_opening_probe(body: OpeningProbeAnswerRequest,
+                              db: AsyncSession = Depends(get_db),
+                              current_user: User = Depends(get_current_user)):
+    from app.services.coach_action_attempt_service import record_opening_probe_answer
+    try:
+        if body.hook_id.startswith("chk:note_diag:"):
+            from app.services.note_diagnosis_service import answer_note_probe
+            result = await answer_note_probe(db, current_user.id, hook_id=body.hook_id,
+                conversation_id=body.conversation_id, turn_id=body.turn_id,
+                user_answer=body.user_answer, prompt_question=body.prompt_question)
+        else:
+            result = await record_opening_probe_answer(db, current_user.id, **body.model_dump())
+        await db.commit()
+        return result
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 class CoachEventCreateRequest(BaseModel):
     event_type: str = Field(..., max_length=100)
@@ -81,6 +241,9 @@ class CoachPreferencePatch(BaseModel):
     persona_id: str | None = Field(None, max_length=40)
     enabled: bool | None = None
     proactive_enabled: bool | None = None
+    silent_reflection_enabled: bool | None = None
+    memory_compaction_mode: Literal["semi_auto", "manual", "off"] | None = None
+    cross_domain_transfer_enabled: bool | None = None
     proactivity_level: Literal["quiet", "medium", "active"] | None = None
     ai_judgement_enabled: bool | None = None
     sleep_consolidation_enabled: bool | None = None
@@ -261,12 +424,7 @@ async def get_next_coach_action(
         raise HTTPException(404, "学习目标或任务不存在") from exc
 
     primary = focus["primary_focus"]
-    result = {key: primary[key] for key in ("kind", "reason", "label", "route")}
-    # Keep the legacy inspector's failed-assessment destination. The new focus
-    # API (and MCP) expose the exact first-party practice deep link.
-    if primary["kind"] == "review_failed_retest" and primary["goal_id"]:
-        result["route"] = f"/roadmap?view=goal:{primary['goal_id']}"
-    return result
+    return {key: primary[key] for key in ("kind", "reason", "label", "route", "action_id")}
 
 
 @router.get("/focus")
@@ -290,7 +448,10 @@ async def get_nudges(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    return await list_coach_nudges(db, int(current_user.id), status=status, limit=limit)
+    from app.services.coach_intervention_service import visible_nudges
+    from app.utils.utc import utc_now_db
+    rows = await list_coach_nudges(db, int(current_user.id), status=status, limit=limit)
+    return await visible_nudges(db, int(current_user.id), rows, utc_now_db())
 
 
 @router.get("/learning/stats")
@@ -532,6 +693,7 @@ async def acknowledge_dependency(
     return {"show": await acknowledge_dependency_notice(db, int(current_user.id))}
 
 
+@router.put("/preferences")
 @router.patch("/preferences")
 async def patch_preferences(
     body: CoachPreferencePatch,
@@ -656,3 +818,91 @@ async def delete_journal_entry(
     await db.delete(row)
     await db.commit()
     return {"deleted": True}
+
+
+@router.post("/journal/batch-delete")
+async def batch_delete_journal_entries(
+    body: BatchDeleteJournalsRequest,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    from app.models.coach_sleep import CoachJournalEntry
+    unique_ids = list(dict.fromkeys(int(i) for i in body.ids if int(i) > 0))
+    if not unique_ids:
+        return {"ok": True, "deleted_ids": [], "deleted_count": 0}
+    rows = list((await db.scalars(select(CoachJournalEntry).where(
+        CoachJournalEntry.user_id == int(current_user.id),
+        CoachJournalEntry.id.in_(unique_ids),
+    ))).all())
+    deleted_ids = [int(row.id) for row in rows]
+    for row in rows:
+        await db.delete(row)
+    await db.commit()
+    return {"ok": True, "deleted_ids": deleted_ids, "deleted_count": len(deleted_ids)}
+
+
+@router.post("/question-sets/display")
+async def display_coach_question(
+    body: DisplayQuestionRequest,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    return await record_question_display(db, int(current_user.id), body)
+
+
+@router.post("/question-sets/submit")
+async def submit_coach_question_set(
+    body: SubmitQuestionSetRequest,
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Versioned one-click inline QuestionSet submission (G5 D17/D19/C25)."""
+    uid = int(current_user.id)
+    from app.i18n import request_locale
+    locale = request_locale(request)
+    return await submit_question_set_answers(db, uid, body, locale=locale,
+        feedback_generator=coach_feedback_generator(db, uid, locale))
+
+
+class StuckHintsRequest(BaseModel):
+    chapter_id: int = Field(gt=0)
+    situation: str = Field(default="", max_length=300)
+
+
+class StuckHintOut(BaseModel):
+    title: str
+    why: str
+    starter: str
+
+
+class StuckHintsResponse(BaseModel):
+    chapter_id: int
+    hints: list[StuckHintOut]
+
+
+@router.post("/stuck-hints", response_model=StuckHintsResponse)
+async def create_stuck_hints(
+    body: StuckHintsRequest,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """卡住时给三条可执行的主意：为什么这样判断 + 一句话开头半句。"""
+    from app.services.coach_hints_service import generate_hints, payload_to_json
+    from app.services.lesson_wrapup_service import owned_chapter
+
+    try:
+        await owned_chapter(db, current_user.id, body.chapter_id)
+    except Exception as exc:  # 越权/不存在统一 404，不暴露其它章节是否存在
+        raise HTTPException(status_code=404, detail="章节不存在") from exc
+
+    try:
+        payload = await generate_hints(db, current_user.id, body.chapter_id, body.situation)
+    except ValueError as exc:
+        raise HTTPException(status_code=502, detail="锦囊生成失败，请再点一次") from exc
+    except Exception as exc:
+        logger.warning("stuck hints failed: %s", safe_exception_summary(exc))
+        raise HTTPException(status_code=502, detail="锦囊生成失败，请再点一次") from exc
+
+    data = payload_to_json(payload)
+    return StuckHintsResponse(chapter_id=body.chapter_id, hints=data["hints"])

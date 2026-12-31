@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { addDays, dayDiff, deadlineLabel, dueLabel, formatFullDay, formatMonth, formatMonthDay, formatNumber, formatStamp, formatWeekday, fromLocalDay, localDay, minutesSince, parseServerTime, shortDate, toLocalDay } from './dates'
+import { addDays, dayDiff, deadlineLabel, dueLabel, epochDate, epochIso, formatFullDay, formatMonth, formatMonthDay, formatNumber, formatStamp, formatWeekday, fromLocalDay, localDay, minutesSince, parseServerTime, shortDate, toLocalDay } from './dates'
 import { useLocaleStore } from '../i18n'
 
 function inTimezone(zone: string, test: () => void) {
@@ -9,6 +9,12 @@ function inTimezone(zone: string, test: () => void) {
 }
 
 describe('date helpers', () => {
+  it('preserves numeric timer epochs and their UTC serialization', () => {
+    const milliseconds = Date.UTC(2026, 11, 7, 12, 34, 56, 789)
+    expect(epochDate(milliseconds).getTime()).toBe(milliseconds)
+    expect(epochIso(milliseconds)).toBe('2026-12-07T12:34:56.789Z')
+  })
+
   it('renders complete dates by locale instead of translating Hanzi fragments', () => {
     useLocaleStore.getState().setLocale('zh-CN')
     expect(formatFullDay('2026-10-13')).toBe('10月13日 星期二')

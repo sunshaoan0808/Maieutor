@@ -95,6 +95,11 @@ it('supports bulk move and requires explicit confirmation before bulk deleting m
   await act(async () => clickButton('移动到文件夹'))
   expect(onRequestMove).toHaveBeenCalledOnce()
 
+  // Select-all and clear actions share the design-system button styling.
+  const selectAllBtn = [...document.querySelectorAll('button')].find(b => b.textContent?.includes('全选当前列表'))
+  expect(selectAllBtn?.className).toBeTruthy()
+  expect(selectAllBtn?.className).not.toBe('')
+
   await act(async () => clickButton('批量删除'))
   expect(document.body.textContent).toContain('删除选中的 2 份资料')
   expect(onBatchDelete).not.toHaveBeenCalled()

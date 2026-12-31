@@ -84,6 +84,21 @@ async def test_remember_stages_sensitive_fact_and_enforces_owner(memory_db):
 
 
 @pytest.mark.asyncio
+async def test_remember_uses_same_silent_progress_replacement_policy(memory_db):
+    factory, owner, _, cid = memory_db
+    for chapter in ('第一章', '第二章'):
+        value = f'正在学习{chapter}'
+        tid = await add_turn(factory, cid, f'请记住我{value}')
+        result = await remember_direct_statement(owner, cid, tid,
+            {'key': 'current_chapter', 'value': value, 'category': 'goal'}, sessionmaker=factory)
+        assert result['status'] == 'auto_remembered'
+    async with factory() as db:
+        rows = (await db.scalars(select(UserMemory).where(
+            UserMemory.user_id == owner).order_by(UserMemory.id))).all()
+        assert [row.status for row in rows] == ['superseded', 'active']
+
+
+@pytest.mark.asyncio
 async def test_remember_rejects_model_hallucination_and_nonexplicit_user_intent(memory_db):
     factory, owner, _, cid = memory_db
     tid = await add_turn(factory, cid, '帮我解释概率')

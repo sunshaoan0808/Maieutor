@@ -10,6 +10,7 @@ const authApiMock = vi.hoisted(() => ({
 
 const apiClientMock = vi.hoisted(() => ({
   clearToken: vi.fn(),
+  isNetworkOnline: vi.fn(() => true),
 }))
 
 const desktopAuthMock = vi.hoisted(() => ({

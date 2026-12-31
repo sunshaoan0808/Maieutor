@@ -96,6 +96,9 @@
   cursor: grab;
   outline: none;
 }
+.canvas:active {
+  cursor: grabbing;
+}
 .canvas:focus-visible {
   box-shadow: inset 0 0 0 2px var(--mx-focus-color);
 }
@@ -111,11 +114,12 @@
   max-width: min(18rem, calc(100% - 1rem));
   overflow-wrap: anywhere;
   padding: 0.4375rem 0.625rem;
-  border: 1px solid var(--mx-border);
+  border: 1px solid var(--mx-glass-rim);
   border-radius: var(--mx-r-control);
-  background: color-mix(in oklch, var(--mx-raised) 92%, transparent);
-  box-shadow: var(--mx-shadow-md);
-  backdrop-filter: blur(12px);
+  background: var(--mx-glass-strong);
+  box-shadow: inset 0 1px 0 var(--mx-bezel-top), var(--mx-shadow-md);
+  backdrop-filter: var(--mx-glass-blur);
+  -webkit-backdrop-filter: var(--mx-glass-blur);
   pointer-events: none;
   font-size: var(--mx-type-caption);
   line-height: 1.45;
@@ -141,19 +145,19 @@
 .hint,
 .results,
 .inspector {
-  border: 1px solid color-mix(in oklch, var(--mx-border) 80%, transparent);
+  border: 1px solid var(--mx-glass-rim);
   border-radius: var(--mx-r-card);
-  background: color-mix(in oklch, var(--mx-surface) 84%, transparent);
-  box-shadow: var(--mx-shadow-md);
-  backdrop-filter: blur(16px) saturate(1.25);
-  -webkit-backdrop-filter: blur(16px) saturate(1.25);
+  background: var(--mx-glass);
+  box-shadow: inset 0 1px 0 var(--mx-bezel-top), var(--mx-glass-shadow);
+  backdrop-filter: var(--mx-glass-blur);
+  -webkit-backdrop-filter: var(--mx-glass-blur);
 }
 
 .topLeft,
 .topRight,
 .legend,
 .zoom {
-  animation: sheetIn var(--mx-t-reveal) var(--mx-ease) both;
+  animation: sheetIn var(--mx-t-spring-soft) var(--mx-spring-soft) both;
 }
 .topRight {
   animation-delay: 60ms;
@@ -165,7 +169,7 @@
 @keyframes sheetIn {
   from {
     opacity: 0;
-    transform: translateY(-4px);
+    transform: translateY(-6px) scale(0.985);
   }
 }
 
@@ -302,11 +306,19 @@
   font-size: var(--mx-type-xs);
   font-weight: 560;
   cursor: pointer;
-  transition: background var(--mx-t-fast) var(--mx-ease), color var(--mx-t-fast) var(--mx-ease), border-color var(--mx-t-fast) var(--mx-ease);
+  transition:
+    background var(--mx-t-fast) var(--mx-ease),
+    color var(--mx-t-fast) var(--mx-ease),
+    border-color var(--mx-t-fast) var(--mx-ease),
+    transform var(--mx-t-spring-snap) var(--mx-spring-snap);
 }
 .focusChip:hover:not(:disabled) {
   background: var(--mx-hover);
   border-color: var(--mx-border-strong);
+  transform: translateY(-1px);
+}
+.focusChip:active:not(:disabled) {
+  transform: scale(var(--mx-press-scale-sm));
 }
 .focusChip:disabled {
   opacity: 0.4;
@@ -542,7 +554,22 @@
   flex-direction: column;
   gap: 2px;
   padding: 0.25rem;
-  transition: right var(--mx-t-slow) var(--mx-ease);
+  transition: right var(--mx-t-spring-soft) var(--mx-ease-apple);
+}
+.zoom button,
+.topRight button {
+  transition:
+    background-color var(--mx-t-fast) var(--mx-ease),
+    color var(--mx-t-fast) var(--mx-ease),
+    transform var(--mx-t-spring-snap) var(--mx-spring-snap);
+}
+.zoom button:hover:not(:disabled),
+.topRight button:hover:not(:disabled) {
+  transform: scale(1.04);
+}
+.zoom button:active:not(:disabled),
+.topRight button:active:not(:disabled) {
+  transform: scale(var(--mx-press-scale-sm));
 }
 .stage[data-panel] .zoom {
   right: 24.5rem;
@@ -581,12 +608,12 @@
   align-items: flex-start;
   width: 22.5rem;
   pointer-events: none;
-  animation: panelIn var(--mx-t-slow) var(--mx-ease);
+  animation: panelIn var(--mx-t-spring-soft) var(--mx-spring-soft);
 }
 @keyframes panelIn {
   from {
     opacity: 0;
-    transform: translateX(14px);
+    transform: translateX(22px) scale(0.975);
   }
 }
 .inspector {
@@ -596,8 +623,8 @@
   max-height: 100%;
   overflow: hidden;
   pointer-events: auto;
-  background: color-mix(in oklch, var(--mx-surface) 90%, transparent);
-  box-shadow: var(--mx-shadow-lg);
+  background: var(--mx-glass-strong);
+  box-shadow: inset 0 1px 0 var(--mx-bezel-top), var(--mx-glass-shadow);
 }
 .inspHead {
   position: relative;
@@ -861,7 +888,7 @@
   display: none;
 }
 .evidenceBox summary svg {
-  transition: transform var(--mx-t-fast) var(--mx-ease);
+  transition: transform var(--mx-t-spring-snap) var(--mx-spring);
 }
 .evidenceBox[open] summary svg {
   transform: rotate(180deg);
@@ -975,7 +1002,19 @@
   .panel {
     animation: none;
   }
-  .zoom {
+  .zoom,
+  .zoom button,
+  .topRight button,
+  .focusChip,
+  .evidenceBox summary svg {
     transition: none;
+  }
+  .zoom button:hover:not(:disabled),
+  .zoom button:active:not(:disabled),
+  .topRight button:hover:not(:disabled),
+  .topRight button:active:not(:disabled),
+  .focusChip:hover:not(:disabled),
+  .focusChip:active:not(:disabled) {
+    transform: none;
   }
 }

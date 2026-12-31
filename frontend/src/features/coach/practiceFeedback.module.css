@@ -14,15 +14,19 @@
   border-left: 3px solid var(--tone);
   border-radius: var(--mx-r-control);
   background: var(--mx-surface);
+  box-shadow: inset 0 1px 0 var(--mx-bezel-top), var(--mx-shadow-xs);
   font-size: var(--mx-type-meta);
-  animation: pfIn var(--mx-t-reveal) var(--mx-ease) both;
-  transition: opacity var(--mx-t-slow) var(--mx-ease), border-color var(--mx-t-slow) var(--mx-ease);
+  animation: pfIn var(--mx-t-spring-soft) var(--mx-spring-soft) both;
+  transition:
+    opacity var(--mx-t-slow) var(--mx-ease-apple),
+    border-color var(--mx-t-slow) var(--mx-ease-apple),
+    box-shadow var(--mx-t-base) var(--mx-ease-apple);
 }
 .card[data-verdict='partial'] { --tone: var(--mx-evidence); --tone-soft: var(--mx-evidence-soft); }
 .card[data-verdict='wrong'] { --tone: var(--mx-warning); --tone-soft: var(--mx-warning-soft); }
-.card[data-revoked='true'] { --tone: var(--mx-border-strong); opacity: 0.78; }
+.card[data-revoked='true'] { --tone: var(--mx-border-strong); opacity: 0.78; box-shadow: none; }
 @keyframes pfIn {
-  from { opacity: 0; transform: translateY(4px); }
+  from { opacity: 0; transform: translateY(6px) scale(0.99); }
 }
 
 .head {
@@ -64,4 +68,11 @@
 .error {
   margin: 0;
   color: var(--mx-danger);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .card {
+    animation: none !important;
+    transition: none !important;
+  }
 }

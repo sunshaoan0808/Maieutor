@@ -12,7 +12,7 @@ interface EntryLike {
   createReader?: () => { readEntries: (cb: (entries: EntryLike[]) => void, err?: (e: unknown) => void) => void }
 }
 
-const MAX_DROPPED_FILES = 300
+export const MAX_DROPPED_FILES = 1000
 export const FOLDER_SEP = ' / '
 
 export function isIgnoredPath(pathOrName: string): boolean {
@@ -161,6 +161,169 @@ export function buildFolderListing<T extends { title: string }>(
   return { breadcrumbs, subfolders, files, allFolders }
 }
 
+export interface MaterialTreeNode<T> {
+  name: string
+  path: string
+  totalCount: number
+  isCustom: boolean
+  children: MaterialTreeNode<T>[]
+  files: T[]
+}
+
+export interface MaterialTreeResult<T> {
+  folders: MaterialTreeNode<T>[]
+  files: T[]
+  allFolders: string[]
+}
+
+interface MutableTreeNode<T> {
+  name: string
+  path: string
+  childrenMap: Map<string, MutableTreeNode<T>>
+  files: T[]
+}
+
+/**
+ * Build a recursive Obsidian-style folder tree from flat material titles ("Folder / Sub / file.md")
+ * while keeping the incoming material order for leaf files.
+ */
+export function buildMaterialTree<T extends { id: number; title: string }>(
+  materials: T[],
+  customFolders: string[] = [],
+): MaterialTreeResult<T> {
+  const rootChildren = new Map<string, MutableTreeNode<T>>()
+  const rootFiles: T[] = []
+  const customSet = new Set<string>()
+  const allFolderSet = new Set<string>()
+
+  const ensureFolder = (segments: string[]): MutableTreeNode<T> => {
+    let siblings = rootChildren
+    let currentPath = ''
+    let node!: MutableTreeNode<T>
+    for (const seg of segments) {
+      currentPath = currentPath ? `${currentPath}${FOLDER_SEP}${seg}` : seg
+      allFolderSet.add(currentPath)
+      let existing = siblings.get(seg)
+      if (!existing) {
+        existing = { name: seg, path: currentPath, childrenMap: new Map(), files: [] }
+        siblings.set(seg, existing)
+      }
+      node = existing
+      siblings = existing.childrenMap
+    }
+    return node
+  }
+
+  for (const cf of customFolders) {
+    const normalized = normalizeFolderPath(cf)
+    if (!normalized) continue
+    customSet.add(normalized)
+    ensureFolder(normalized.split(FOLDER_SEP))
+  }
+
+  for (const m of materials) {
+    const parsed = parseMaterialPath(m.title)
+    if (parsed.segments.length === 0) {
+      rootFiles.push(m)
+      continue
+    }
+    const target = ensureFolder(parsed.segments)
+    target.files.push(m)
+  }
+
+  const finalize = (map: Map<string, MutableTreeNode<T>>): MaterialTreeNode<T>[] =>
+    [...map.values()]
+      .sort((a, b) => a.name.localeCompare(b.name, 'zh-CN', { numeric: true }))
+      .map(raw => {
+        const children = finalize(raw.childrenMap)
+        const totalCount =
+          raw.files.length + children.reduce((acc, child) => acc + child.totalCount, 0)
+        return {
+          name: raw.name,
+          path: raw.path,
+          totalCount,
+          isCustom: totalCount === 0 && customSet.has(raw.path),
+          children,
+          files: raw.files,
+        }
+      })
+
+  const folders = finalize(rootChildren)
+  const allFolders = [...allFolderSet].sort((a, b) => a.localeCompare(b, 'zh-CN', { numeric: true }))
+  return { folders, files: rootFiles, allFolders }
+}
+
+/**
+ * Build an identical recursive Obsidian-style folder tree for personal Notes
+ * backed by ``folder_path`` ("Folder / Sub"), reusing the exact same tree shape
+ * as ``buildMaterialTree`` so Materials & Notes share one unified file tree.
+ */
+export function buildNoteTree<T extends { _localId: string; title: string; folder_path?: string | null }>(
+  notes: T[],
+  customFolders: string[] = [],
+): MaterialTreeResult<T> {
+  const rootChildren = new Map<string, MutableTreeNode<T>>()
+  const rootFiles: T[] = []
+  const customSet = new Set<string>()
+  const allFolderSet = new Set<string>()
+
+  const ensureFolder = (segments: string[]): MutableTreeNode<T> => {
+    let siblings = rootChildren
+    let currentPath = ''
+    let node!: MutableTreeNode<T>
+    for (const seg of segments) {
+      currentPath = currentPath ? `${currentPath}${FOLDER_SEP}${seg}` : seg
+      allFolderSet.add(currentPath)
+      let existing = siblings.get(seg)
+      if (!existing) {
+        existing = { name: seg, path: currentPath, childrenMap: new Map(), files: [] }
+        siblings.set(seg, existing)
+      }
+      node = existing
+      siblings = existing.childrenMap
+    }
+    return node
+  }
+
+  for (const cf of customFolders) {
+    const normalized = normalizeFolderPath(cf)
+    if (!normalized) continue
+    customSet.add(normalized)
+    ensureFolder(normalized.split(FOLDER_SEP))
+  }
+
+  for (const n of notes) {
+    const normalized = normalizeFolderPath(n.folder_path ?? '')
+    if (!normalized) {
+      rootFiles.push(n)
+      continue
+    }
+    const target = ensureFolder(normalized.split(FOLDER_SEP))
+    target.files.push(n)
+  }
+
+  const finalize = (map: Map<string, MutableTreeNode<T>>): MaterialTreeNode<T>[] =>
+    [...map.values()]
+      .sort((a, b) => a.name.localeCompare(b.name, 'zh-CN', { numeric: true }))
+      .map(raw => {
+        const children = finalize(raw.childrenMap)
+        const totalCount =
+          raw.files.length + children.reduce((acc, child) => acc + child.totalCount, 0)
+        return {
+          name: raw.name,
+          path: raw.path,
+          totalCount,
+          isCustom: totalCount === 0 && customSet.has(raw.path),
+          children,
+          files: raw.files,
+        }
+      })
+
+  const folders = finalize(rootChildren)
+  const allFolders = [...allFolderSet].sort((a, b) => a.localeCompare(b, 'zh-CN', { numeric: true }))
+  return { folders, files: rootFiles, allFolders }
+}
+
 function readAllDirectoryEntries(
   reader: NonNullable<EntryLike['createReader']> extends () => infer R ? R : never,
 ): Promise<EntryLike[]> {
@@ -183,29 +346,38 @@ function readAllDirectoryEntries(
   })
 }
 
-async function traverseEntry(entry: EntryLike, prefix: string, out: CollectedUploadFile[]): Promise<void> {
-  if (out.length >= MAX_DROPPED_FILES) return
+interface TraverseState {
+  out: CollectedUploadFile[]
+  truncatedCount: number
+}
+
+async function traverseEntry(entry: EntryLike, prefix: string, state: TraverseState): Promise<void> {
   const rel = prefix ? `${prefix}/${entry.name}` : entry.name
   if (isIgnoredPath(rel)) return
 
   if (entry.isFile && entry.file) {
+    if (state.out.length >= MAX_DROPPED_FILES) {
+      state.truncatedCount += 1
+      return
+    }
     const file = await new Promise<File | null>(resolve => {
       entry.file!(f => resolve(f), () => resolve(null))
     })
-    if (file) out.push({ file, relativePath: rel })
+    if (file) state.out.push({ file, relativePath: rel })
     return
   }
 
   if (entry.isDirectory && entry.createReader) {
     const children = await readAllDirectoryEntries(entry.createReader())
     for (const child of children) {
-      if (out.length >= MAX_DROPPED_FILES) break
-      await traverseEntry(child, rel, out)
+      await traverseEntry(child, rel, state)
     }
   }
 }
 
-export async function extractDroppedFiles(dataTransfer: DataTransfer): Promise<CollectedUploadFile[]> {
+export async function extractDroppedFilesWithMeta(
+  dataTransfer: DataTransfer,
+): Promise<{ files: CollectedUploadFile[]; truncatedCount: number }> {
   const items = Array.from(dataTransfer.items ?? [])
   const entries: EntryLike[] = []
   for (const item of items) {
@@ -217,19 +389,23 @@ export async function extractDroppedFiles(dataTransfer: DataTransfer): Promise<C
   }
 
   if (entries.length > 0) {
-    const collected: CollectedUploadFile[] = []
+    const state: TraverseState = { out: [], truncatedCount: 0 }
     for (const entry of entries) {
-      if (collected.length >= MAX_DROPPED_FILES) break
-      await traverseEntry(entry, '', collected)
+      await traverseEntry(entry, '', state)
     }
-    return collected
+    return { files: state.out, truncatedCount: state.truncatedCount }
   }
 
-  return Array.from(dataTransfer.files ?? [])
-    .filter(f => !isIgnoredPath(f.name))
-    .slice(0, MAX_DROPPED_FILES)
-    .map(file => ({
-      file,
-      relativePath: (file as File & { webkitRelativePath?: string }).webkitRelativePath || file.name,
-    }))
+  const allFiles = Array.from(dataTransfer.files ?? []).filter(f => !isIgnoredPath(f.name))
+  const truncatedCount = Math.max(0, allFiles.length - MAX_DROPPED_FILES)
+  const files = allFiles.slice(0, MAX_DROPPED_FILES).map(file => ({
+    file,
+    relativePath: (file as File & { webkitRelativePath?: string }).webkitRelativePath || file.name,
+  }))
+  return { files, truncatedCount }
+}
+
+export async function extractDroppedFiles(dataTransfer: DataTransfer): Promise<CollectedUploadFile[]> {
+  const { files } = await extractDroppedFilesWithMeta(dataTransfer)
+  return files
 }

@@ -1,0 +1,179 @@
+.card {
+  display: grid;
+  gap: 1.05rem;
+  padding: 1.25rem 1.35rem;
+  border-radius: 18px;
+  background: var(--mx-raised);
+  border: 0.5px solid var(--mx-border);
+  box-shadow: inset 0 1px 0 0 var(--mx-sheen), var(--mx-shadow-lg);
+}
+
+.head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.6rem;
+}
+
+.titleWrap {
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+}
+
+.kicker {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  font-size: 0.72rem;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  color: var(--mx-live);
+}
+
+.title {
+  margin: 0;
+  font-size: 1rem;
+  font-weight: 650;
+  color: var(--mx-text);
+}
+
+.quoteBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 0.38rem 0.75rem;
+  border-radius: 999px;
+  border: 0.5px solid var(--mx-border);
+  background: var(--mx-surface);
+  color: var(--mx-text);
+  font-size: 0.78rem;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 160ms ease, border-color 160ms ease, transform 140ms ease;
+}
+
+.quoteBtn:hover {
+  background: var(--mx-surface-2);
+  border-color: var(--mx-border-strong);
+}
+
+.quoteBtn:active {
+  transform: scale(0.97);
+}
+
+.sliders {
+  display: grid;
+  gap: 0.78rem;
+}
+
+.field {
+  display: grid;
+  gap: 0.32rem;
+}
+
+.fieldTop {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  font-size: 0.82rem;
+  color: var(--mx-text-2);
+}
+
+.fieldTop strong {
+  font-family: 'JetBrains Mono', ui-monospace, monospace;
+  font-size: 0.86rem;
+  color: var(--mx-text);
+}
+
+.range {
+  width: 100%;
+  accent-color: var(--mx-live);
+  cursor: pointer;
+}
+
+.metrics {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.65rem;
+}
+
+.metric {
+  padding: 0.72rem 0.85rem;
+  border-radius: 12px;
+  background: var(--mx-surface);
+  border: 0.5px solid var(--mx-hairline);
+  display: grid;
+  gap: 0.16rem;
+}
+
+.metric span {
+  font-size: 0.76rem;
+  color: var(--mx-text-3);
+}
+
+.metric strong {
+  font-family: 'JetBrains Mono', ui-monospace, monospace;
+  font-size: 1.08rem;
+  color: var(--mx-success);
+}
+
+.metric[data-negative='true'] strong {
+  color: var(--mx-danger);
+}
+
+.barWrap {
+  display: grid;
+  gap: 0.45rem;
+}
+
+.bar {
+  height: 11px;
+  border-radius: 999px;
+  overflow: hidden;
+  display: flex;
+  background: var(--mx-surface-2);
+}
+
+.segCost {
+  background: var(--mx-text-4);
+  transition: width 160ms ease;
+}
+
+.segExpense {
+  background: var(--mx-evidence);
+  transition: width 160ms ease;
+}
+
+.segProfit {
+  background: var(--mx-m5);
+  transition: width 160ms ease;
+}
+
+.legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.85rem;
+  font-size: 0.75rem;
+  color: var(--mx-text-3);
+}
+
+.legend span {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+}
+
+.dotCost,
+.dotExpense,
+.dotProfit {
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  display: inline-block;
+}
+
+.dotCost { background: var(--mx-text-4); }
+.dotExpense { background: var(--mx-evidence); }
+.dotProfit { background: var(--mx-m5); }

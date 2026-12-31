@@ -18,7 +18,8 @@ FAILURES: list[str] = []
 
 
 def free_port():
-    s = socket.socket(); s.bind(("127.0.0.1", 0)); p = s.getsockname()[1]; s.close(); return p
+    from port_alloc import allocate_port
+    return allocate_port()
 
 
 def sse(chunks):
@@ -82,7 +83,7 @@ async def read_sse(resp):
         if payload == "[DONE]":
             events.append({"type": "DONE"}); continue
         obj = json.loads(payload)
-        if "content" in obj and "type" not in obj:
+        if "content" in obj and obj.get("type") in (None, "text_delta"):
             text.append(obj["content"])
         else:
             events.append(obj)
@@ -135,7 +136,13 @@ async def main(api, llm_port):
         check("client-supplied history ignored", "INJECTED-CLIENT-HISTORY" not in sent)
         check("first request max_tokens", True, str(BODIES[0].get("max_tokens") if BODIES else None))
         tools_sent = [t["function"]["name"] for t in (BODIES[0].get("tools") or [])] if BODIES else []
-        check("tools offered to model", len(tools_sent) >= 15, f"{len(tools_sent)}: {tools_sent}")
+        load_tools = next((t["function"] for t in (BODIES[0].get("tools") or [])
+                           if t.get("function", {}).get("name") == "load_tools"), {}) if BODIES else {}
+        deferred_catalog = load_tools.get("description", "")
+        check("tools offered to model", 0 < len(tools_sent) <= 10 and "load_tools" in tools_sent
+              and "search_wrong_questions" in (set(tools_sent) | {deferred_catalog})
+              and "create_note" in deferred_catalog,
+              f"{len(tools_sent)}: {tools_sent}")
 
         # Reload: process restored from DB
         await asyncio.sleep(1.0)
@@ -188,7 +195,9 @@ if __name__ == "__main__":
     llm_port, api_port = free_port(), free_port()
     server = uvicorn.Server(uvicorn.Config(fake, host="127.0.0.1", port=llm_port, log_level="error"))
     threading.Thread(target=server.run, daemon=True).start()
-    env = dict(os.environ, ENVIRONMENT="development", DATABASE_URL=f"sqlite+aiosqlite:///{WORK}/e2e.db",
+    from e2e_env import child_env
+
+    env = child_env(ENVIRONMENT="development", DATABASE_URL=f"sqlite+aiosqlite:///{WORK}/e2e.db",
                MNEMOX_DATA_DIR=f"{WORK}/data", SECRET_KEY=secrets.token_urlsafe(40),
                AI_KEY_ENCRYPTION_SECRET=secrets.token_urlsafe(40), MCP_ENABLED="false",
                COACH_IDLE_DIGEST_ENABLED="false", RATE_LIMIT_ENABLED="false")

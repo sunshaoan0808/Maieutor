@@ -16,7 +16,9 @@ import {
 import {
   importObsidianNote,
   resolveObsidianVaultConflict,
+  syncKnowledgeWikiVault,
   syncObsidianVault,
+  type KnowledgeWikiVaultSyncResult,
   type ObsidianVaultSyncResult,
 } from '../../services/obsidianImportApi'
 import type { OfflineNoteItem } from '../../hooks/useOfflineNotes'
@@ -35,11 +37,15 @@ const AI_ACTIONS: Array<{ value: NoteAIAssistAction; label: string; desc: string
 export function NoteContextPanel({
   note,
   dirty,
+  saveError,
+  onEnsureSaved,
   editorRef,
   onApply,
 }: {
   note: OfflineNoteItem | null
   dirty: boolean
+  saveError?: string | null
+  onEnsureSaved?: () => Promise<boolean>
   editorRef: RefObject<MarkdownLiveEditorHandle | null>
   onApply: (mode: 'append' | 'replace', text: string) => void
 }) {
@@ -53,12 +59,32 @@ export function NoteContextPanel({
   const [result, setResult] = useState<NoteActionDraftResult | AskAgentFromNoteResult | null>(null)
 
   const serverId = note?._serverId ?? null
-  const ready = Boolean(note && serverId && note._syncStatus === 'synced' && !dirty)
+  const ready = Boolean(note && serverId && !saveError && (note._syncStatus === 'synced' || dirty))
   const selection = () => (editorRef.current?.getSelectedText() || '').trim().slice(0, 3000)
+
+  const ensureSyncedBeforeAction = async (): Promise<boolean> => {
+    if (!note) return false
+    if (dirty && onEnsureSaved) {
+      const ok = await onEnsureSaved()
+      if (!ok) {
+        toast.error('最新修改尚未保存成功，请先重试保存')
+        return false
+      }
+      await syncEngine.syncAll()
+    } else if (note._syncStatus !== 'synced') {
+      await syncEngine.syncAll()
+    }
+    return true
+  }
 
   const runAI = async () => {
     if (!serverId) return
     setBusy('ai')
+    const synced = await ensureSyncedBeforeAction()
+    if (!synced) {
+      setBusy(null)
+      return
+    }
     const r = await assistNoteWithAI(serverId, { action: aiAction, instruction: instruction.trim() || undefined, selected_text: selection() || undefined })
     setBusy(null)
     if (!r || !r.ok) {
@@ -76,6 +102,11 @@ export function NoteContextPanel({
       return
     }
     setBusy(kind)
+    const synced = await ensureSyncedBeforeAction()
+    if (!synced) {
+      setBusy(null)
+      return
+    }
     const r =
       kind === 'review'
         ? await draftNoteReviewPrompt(serverId)
@@ -102,9 +133,22 @@ export function NoteContextPanel({
       <div className={s.panelBody}>
         {!note ? (
           <p className={s.panelHint}>选择一篇笔记后，可以让 AI 帮你续写、查漏，或者把一段内容变成任务。</p>
+        ) : saveError ? (
+          <Notice
+            tone="danger"
+            actions={
+              onEnsureSaved ? (
+                <Button size="sm" variant="secondary" onClick={() => void onEnsureSaved()}>
+                  重试保存
+                </Button>
+              ) : undefined
+            }
+          >
+            {saveError}
+          </Notice>
         ) : !ready ? (
           <Notice tone="evidence">
-            {dirty ? '有未保存的修改。先保存，AI 才能基于最新内容工作。' : '这篇笔记还在同步。同步完成后就能使用 AI 与教练动作。'}
+            这篇笔记还在同步。同步完成后就能使用 AI 与教练动作。
           </Notice>
         ) : null}
 
@@ -139,7 +183,7 @@ export function NoteContextPanel({
                   <Copy />
                 </IconButton>
               </div>
-              <p className={s.panelHint}>应用后不会自动保存，确认无误再保存。</p>
+              <p className={s.panelHint}>应用后将自动保存。</p>
             </>
           )}
         </section>
@@ -286,6 +330,9 @@ export function VaultDialog({ open, onOpenChange, manualSupported = true, schedu
   const [busy, setBusy] = useState(false)
   const [res, setRes] = useState<ObsidianVaultSyncResult | null>(null)
   const [resolving, setResolving] = useState<number | null>(null)
+  const [wikiSubdir, setWikiSubdir] = useState('Maieutor-Wiki')
+  const [wikiBusy, setWikiBusy] = useState<'preview' | 'write' | null>(null)
+  const [wikiRes, setWikiRes] = useState<KnowledgeWikiVaultSyncResult | null>(null)
   const run = async () => {
     if (!path.trim()) return
     setBusy(true)
@@ -313,6 +360,22 @@ export function VaultDialog({ open, onOpenChange, manualSupported = true, schedu
     await syncEngine.syncAll()
     toast.success(strategy === 'keep_local' ? '已保留启问里的内容' : '已采用 Vault 版本')
   }
+  const runWiki = async (dryRun: boolean) => {
+    const vaultPath = path.trim()
+    if (!vaultPath || wikiBusy) return
+    setWikiBusy(dryRun ? 'preview' : 'write')
+    const subdir = wikiSubdir.trim()
+    const r = await syncKnowledgeWikiVault({ vault_path: vaultPath, ...(subdir ? { subdir } : {}), dry_run: dryRun })
+    setWikiBusy(null)
+    if (!r) {
+      if (dryRun) toast.error('预览回写失败，请检查路径和后端连接')
+      else toast.error('回写失败，请检查路径和后端连接')
+      return
+    }
+    setWikiRes(r)
+    if (dryRun) toast.success(`预览完成：新增 ${r.created}，更新 ${r.updated}，跳过 ${r.skipped}`)
+    else toast.success(`知识 Wiki 已回写：新增 ${r.created}，更新 ${r.updated}，跳过 ${r.skipped}`)
+  }
   return (
     <Dialog
       open={open}
@@ -336,6 +399,40 @@ export function VaultDialog({ open, onOpenChange, manualSupported = true, schedu
         {manualSupported && <Field label="Vault 路径" htmlFor="vault-path" hint="本机上的绝对路径，例如 D:\Notes\MyVault">
           <Input id="vault-path" value={path} onChange={e => setPath(e.target.value)} placeholder="D:\Notes\MyVault" />
         </Field>}
+        {manualSupported && (
+          <section style={{ display: 'flex', flexDirection: 'column', gap: 10, paddingTop: 12, borderTop: '1px solid var(--mx-border)' }}>
+            <div>
+              <div style={{ fontWeight: 600, marginBottom: 2 }}>回写知识 Wiki</div>
+              <p className={s.panelHint}>把知识 Wiki 增量写入 Vault 子目录，不会改动其他笔记。</p>
+            </div>
+            <Field label="Wiki 子目录" htmlFor="vault-wiki-subdir" optional hint="留空则使用默认目录 Maieutor-Wiki">
+              <Input id="vault-wiki-subdir" value={wikiSubdir} onChange={e => setWikiSubdir(e.target.value)} placeholder="Maieutor-Wiki" />
+            </Field>
+            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+              <Button icon={<FolderSync />} loading={wikiBusy === 'preview'} disabled={!path.trim() || wikiBusy !== null} onClick={() => void runWiki(true)}>
+                预览回写
+              </Button>
+              <Button variant="primary" icon={<Upload />} loading={wikiBusy === 'write'} disabled={!path.trim() || wikiBusy !== null} onClick={() => void runWiki(false)}>
+                回写到 Vault
+              </Button>
+            </div>
+            {wikiRes && (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                <div style={{ fontSize: 'var(--mx-type-meta)', color: 'var(--mx-text-2)', wordBreak: 'break-all' }}>
+                  {wikiRes.dry_run ? '预览结果（尚未写入）' : '已回写到 Vault'}
+                  {' · '}
+                  {wikiRes.vault_dir}
+                </div>
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+                  <Badge tone="success">新增 {wikiRes.created}</Badge>
+                  <Badge tone="ink">更新 {wikiRes.updated}</Badge>
+                  <Badge>跳过 {wikiRes.skipped}</Badge>
+                  <Badge tone={wikiRes.stale > 0 ? 'warning' : 'neutral'}>未关联旧文件 {wikiRes.stale}</Badge>
+                </div>
+              </div>
+            )}
+          </section>
+        )}
         {res && (
           <>
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>

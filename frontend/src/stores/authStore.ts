@@ -1,10 +1,10 @@
 import { create, type StoreApi, type UseBoundStore } from 'zustand'
-import { getMe, isAuthUnreachableError, login as apiLogin, logoutSession, updateUserLocale, type UserInfo } from '../services/authApi'
+import { getMe, isAuthUnreachableError, login as apiLogin, register, logoutSession, updateUserLocale, type UserInfo } from '../services/authApi'
 import { getLocale, type Locale } from '../i18n'
 import { clearToken } from '../services/apiClient'
 import { clearSavedLogin, getSavedLogin, saveLoginIfAvailable } from '../services/desktopAuth'
-import { closeStudyDatabase, openStudyDatabase } from '../db/studyDb'
-import { syncEngine } from '../sync/SyncEngine'
+import { closeStudyDatabaseLazy, openStudyDatabaseLazy } from '../db/studyDbLoader'
+import { requestSyncAll, requestSyncStop } from '../sync/syncBridge'
 import { announceSessionChange, SESSION_INVALIDATED_EVENT, setApiSessionUser } from '../services/sessionScope'
 import { clearChatSessionSelections } from '../services/chatSession'
 import { switchPomodoroAccount } from './pomodoroStore'
@@ -15,6 +15,7 @@ import { resetShellSession } from '../app/shell/shellStore'
 export const OFFLINE_SESSION_SNAPSHOT_KEY = 'mnemox.offline-session-user'
 
 interface LoginOptions {
+  signup?: { email: string; invite: string; onCreated: () => void }
   rememberPassword?: boolean
   autoLogin?: boolean
 }
@@ -71,6 +72,51 @@ export function clearOfflineUserSnapshot(): void {
   }
 }
 
+function parseOfflineUserSnapshot(raw: string): UserInfo | null {
+  let parsed: Record<string, unknown> | null
+  try {
+    parsed = JSON.parse(raw) as Record<string, unknown> | null
+  } catch {
+    return null
+  }
+  if (!parsed || typeof parsed !== 'object') return null
+  const { id, username, email, created_at, is_active, locale, is_admin } = parsed
+  if (
+    typeof id !== 'number'
+    || !Number.isSafeInteger(id)
+    || id <= 0
+    || typeof username !== 'string'
+    || !username
+    || typeof email !== 'string'
+    || typeof created_at !== 'string'
+    || !created_at
+    || is_active === false
+  ) {
+    return null
+  }
+  return {
+    id,
+    username,
+    email,
+    is_active: true,
+    created_at,
+    ...(isValidLocale(locale) ? { locale } : {}),
+    ...(typeof is_admin === 'boolean' ? { is_admin } : {}),
+  }
+}
+
+/** Read-only, validated snapshot lookup for startup gates; never mutates storage. */
+export function readValidOfflineUserSnapshot(): UserInfo | null {
+  let raw: string | null = null
+  try {
+    raw = localStorage.getItem(OFFLINE_SESSION_SNAPSHOT_KEY)
+  } catch {
+    return null
+  }
+  if (!raw) return null
+  return parseOfflineUserSnapshot(raw)
+}
+
 function readOfflineUserSnapshot(): UserInfo | null {
   let raw: string | null = null
   try {
@@ -79,40 +125,9 @@ function readOfflineUserSnapshot(): UserInfo | null {
     return null
   }
   if (!raw) return null
-  try {
-    const parsed = JSON.parse(raw) as Record<string, unknown> | null
-    if (!parsed || typeof parsed !== 'object') {
-      clearOfflineUserSnapshot()
-      return null
-    }
-    const { id, username, email, created_at, is_active, locale, is_admin } = parsed
-    if (
-      typeof id !== 'number'
-      || !Number.isSafeInteger(id)
-      || id <= 0
-      || typeof username !== 'string'
-      || !username
-      || typeof email !== 'string'
-      || typeof created_at !== 'string'
-      || !created_at
-      || is_active === false
-    ) {
-      clearOfflineUserSnapshot()
-      return null
-    }
-    return {
-      id,
-      username,
-      email,
-      is_active: true,
-      created_at,
-      ...(isValidLocale(locale) ? { locale } : {}),
-      ...(typeof is_admin === 'boolean' ? { is_admin } : {}),
-    }
-  } catch {
-    clearOfflineUserSnapshot()
-    return null
-  }
+  const snapshot = parseOfflineUserSnapshot(raw)
+  if (!snapshot) clearOfflineUserSnapshot()
+  return snapshot
 }
 
 let generation = 0
@@ -153,10 +168,11 @@ function suspendAccount(): number {
   setApiSessionUser(null)
   clearChatSessionSelections()
   resetShellSession()
-  queryClient.clear()
+  queryClient.removeQueries({ predicate: query => !(query.queryKey[0] === 'system' && query.queryKey[1] === 'public-config') })
+  queryClient.getMutationCache().clear()
   void switchPomodoroAccount(null)
-  syncEngine.stop()
-  closeStudyDatabase()
+  requestSyncStop()
+  closeStudyDatabaseLazy()
   return generation
 }
 
@@ -175,21 +191,28 @@ export const useAuthStore: UseBoundStore<StoreApi<AuthState>> = create<AuthState
     announceSessionChange()
     set({ user: null, isAuthenticated: false, isLoading: true, offlineSession: false })
     try {
-      await mutateCookie(async () => {
+      const created = await mutateCookie(async () => {
         assertGeneration(current)
+        if (options.signup) {
+          const result = await register(username, options.signup.email, password, options.signup.invite)
+          assertGeneration(current)
+          options.signup.onCreated()
+          void queryClient.invalidateQueries({ queryKey: ['system', 'public-config'] })
+          return result
+        }
         await apiLogin(username, password)
       })
       assertGeneration(current)
       const user = await getMe()
       assertGeneration(current)
-      if (!user) throw new Error('登录成功但获取用户信息失败，请重试')
+      if (!user || (created && created.id !== user.id)) throw new Error('登录成功但获取用户信息失败，请重试')
       if (options.rememberPassword) {
         await saveLoginIfAvailable({ username, password, autoLogin: options.autoLogin === true })
       } else if (options.rememberPassword === false) {
         await clearSavedLogin()
       }
       assertGeneration(current)
-      await openStudyDatabase(user)
+      await openStudyDatabaseLazy(user)
       assertGeneration(current)
       setApiSessionUser(user.id)
       await switchPomodoroAccount(user.id, user.created_at)
@@ -233,7 +256,7 @@ export const useAuthStore: UseBoundStore<StoreApi<AuthState>> = create<AuthState
       const user = await getMe()
       assertGeneration(current)
       if (user) {
-        await openStudyDatabase(user)
+        await openStudyDatabaseLazy(user)
         assertGeneration(current)
         setApiSessionUser(user.id)
         await switchPomodoroAccount(user.id, user.created_at)
@@ -266,7 +289,7 @@ export const useAuthStore: UseBoundStore<StoreApi<AuthState>> = create<AuthState
         const cachedUser = readOfflineUserSnapshot()
         if (cachedUser) {
           try {
-            await openStudyDatabase(cachedUser)
+            await openStudyDatabaseLazy(cachedUser)
             assertGeneration(current)
             setApiSessionUser(cachedUser.id)
             await switchPomodoroAccount(cachedUser.id, cachedUser.created_at)
@@ -306,7 +329,7 @@ export const useAuthStore: UseBoundStore<StoreApi<AuthState>> = create<AuthState
       set({ user: fresh, isAuthenticated: true, isLoading: false, offlineSession: false })
       void syncBrowserTimeZone(fresh.id)
       syncSavedUserLocale(fresh)
-      void syncEngine.syncAll()
+      requestSyncAll()
       return true
     } catch (error) {
       if (generation !== current) return false

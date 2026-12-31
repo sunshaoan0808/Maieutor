@@ -18,7 +18,7 @@ from app.models.goal import Goal
 from app.models.learner_model import LearnerEvidence
 from app.models.material import Chapter, Material
 from app.models.learning_event import LearningEvent
-from app.models.question import ReviewSchedule
+from app.models.question import ReviewSchedule, WrongQuestion
 from app.models.user import User
 from app.routers.learner_model import LearnerEvidenceRequest, add_concept_evidence, learning_recommendations
 from app.routers.wrong_questions import (
@@ -38,6 +38,8 @@ from app.services.learner_model_service import record_evidence
 from app.services.learning_event_service import record_learning_event
 from app.services.learning_recommendation_service import list_learning_recommendations
 from app.services.projection_outbox_service import process_outbox
+from app.services.review_due_count import count_due_reviews
+from app.utils.utc import to_utc_iso, utc_now_db
 
 
 class LearningRecommendationTests(unittest.IsolatedAsyncioTestCase):
@@ -305,7 +307,9 @@ class LearningRecommendationTests(unittest.IsolatedAsyncioTestCase):
             )
             self.assertTrue(first["created"])
             self.assertFalse(second["created"])
-            self.assertEqual(second["state"]["attempt_count"], 1)
+            self.assertEqual(second["state"]["attempt_count"], 0)
+            self.assertEqual(first["evidence"]["id"], second["evidence"]["id"])
+            self.assertEqual(first["evidence"]["payload"]["verification"], "self_rated")
             with self.assertRaises(HTTPException) as denied:
                 await add_concept_evidence(int(concept.id), request, db=session, current_user=self.other)
             self.assertEqual(denied.exception.status_code, 404)
@@ -314,6 +318,34 @@ class LearningRecommendationTests(unittest.IsolatedAsyncioTestCase):
                 limit=10, as_of=self.now, db=session, current_user=self.other,
             )
             self.assertEqual(result["items"], [])
+
+    async def test_new_wrong_question_first_review_is_one_day_later(self):
+        async with self.sessions() as session:
+            before = utc_now_db()
+            created = await create_wrong_question(
+                WrongQuestionCreate(content="A newly added mistake"),
+                db=session, current_user=self.owner,
+            )
+            after = utc_now_db()
+            wrong = await session.get(WrongQuestion, int(created["id"]))
+            schedule = await session.scalar(select(ReviewSchedule).where(
+                ReviewSchedule.user_id == self.owner.id,
+                ReviewSchedule.item_type == "question",
+                ReviewSchedule.item_id == wrong.id,
+            ))
+            self.assertGreaterEqual(wrong.next_review_at, before + timedelta(days=1))
+            self.assertLessEqual(wrong.next_review_at, after + timedelta(days=1))
+            self.assertEqual(schedule.scheduled_date, wrong.next_review_at)
+            self.assertEqual(created["next_review_at"], to_utc_iso(wrong.next_review_at))
+            self.assertEqual(wrong.review_count, 0)
+            self.assertEqual(schedule.interval_days, 1)
+            self.assertEqual(await count_due_reviews(session, self.owner.id, after), 0)
+            self.assertEqual(await count_due_reviews(
+                session, self.owner.id, wrong.next_review_at - timedelta(microseconds=1),
+            ), 0)
+            self.assertEqual(await count_due_reviews(
+                session, self.owner.id, wrong.next_review_at,
+            ), 1)
 
     async def test_wrong_question_and_review_backfill_concept_and_learning_evidence(self):
         async with self.sessions() as session:
@@ -344,6 +376,9 @@ class LearningRecommendationTests(unittest.IsolatedAsyncioTestCase):
                 )
             ).scalars().all())
             self.assertEqual(evidence_types, {"answer", "review_result"})
+            rows = (await session.scalars(select(LearnerEvidence).where(
+                LearnerEvidence.concept_id == concept_id))).all()
+            self.assertTrue(all(row.evidence_category == "indirect" and row.reliability == 0 for row in rows))
 
             await delete_wrong_question(int(created["id"]), db=session, current_user=self.owner)
             residue = await session.scalar(

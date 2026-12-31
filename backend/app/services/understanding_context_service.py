@@ -3,7 +3,7 @@ import json
 from app.config import settings
 from app.models.understanding import UnderstandingPreference
 from app.services.experience_service import live_experiences
-from app.services.graphiti_episode_service import search_episode_memory
+from app.services.episode_recall_service import search_episode_memory
 from app.services.hypothesis_context_service import select_hypothesis_context
 from app.services.context_policy import request_for_user
 from app.utils.prompt_safety import wrap_untrusted_context
@@ -74,6 +74,9 @@ async def understanding_prompt(db, user_id, query='上次学习的卡点、尝�
     context = await understanding_context(db, user_id, query)
     if not context:
         return ''
+    # `selection` describes the scanner, not the learner. Keep it on the
+    # server for ContextBuilder diagnostics, never in the model projection.
+    context = {key: value for key, value in context.items() if key != 'selection'}
     return '\n\n' + wrap_untrusted_context('阶段性理解与连续经历（估计，不是永久特性）',
         json.dumps(learner_context_view(context),
                    ensure_ascii=False), source='understanding_records', max_chars=12000)

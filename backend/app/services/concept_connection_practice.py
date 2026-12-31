@@ -154,6 +154,7 @@ async def _judge_by_model(
     """Model is opt-in; invalid/unavailable output never becomes a grade."""
     from app.ai.factory import AIProviderFactory
 
+    provider = None
     try:
         provider = await AIProviderFactory.create_provider(
             db=db, user_id=user_id, scenario="coach",
@@ -198,6 +199,10 @@ async def _judge_by_model(
         log.info("connection practice model unavailable user_id=%s error=%s",
                  user_id, type(exc).__name__)
         return None
+    finally:
+        from app.ai.base import close_provider_safely
+
+        await close_provider_safely(provider)
 
 
 async def submit_connection_answer(

@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { formatStamp, shortDate } from '../lib/dates'
-import { tr, trf, useLocaleStore } from '.'
+import { tr, trf, useLocaleStore, ensureLocaleLoaded, registerEnCatalog } from '.'
 import { setApiSessionUser } from '../services/sessionScope'
 import { ALL_NAV, PAGE_DESTINATIONS, EXTRA_DESTINATIONS } from '../app/nav'
 import localeSource from './index.ts?raw'
@@ -84,6 +84,15 @@ describe('global locale', () => {
     expect(JSON.parse(fetchMock.mock.calls[1][1].body)).toEqual({ locale: 'zh-CN' })
   })
 
+  it('lazily loads en-US catalog on demand and notifies subscribers when ready', async () => {
+    registerEnCatalog(null)
+    const beforeVersion = useLocaleStore.getState().catalogVersion
+    useLocaleStore.getState().setLocale('en-US')
+    await ensureLocaleLoaded('en-US')
+    expect(useLocaleStore.getState().catalogVersion).toBeGreaterThan(beforeVersion)
+    expect(tr('今天')).toBe('Today')
+  })
+
   it('ignores failed preference writes from an invalidated login session', async () => {
     setApiSessionUser(42)
     let rejectFirst!: (error: Error) => void
@@ -95,5 +104,55 @@ describe('global locale', () => {
     await Promise.resolve()
     await Promise.resolve()
     expect(useLocaleStore.getState().localeSyncFailed).toBe(false)
+  })
+
+  it('translates onboarding advanced fields and preserves original task title in English continue-task template', () => {
+    useLocaleStore.getState().setLocale('en-US')
+    expect(tr('高级：中转 Base URL / 供应商 / 手填模型 ID')).toBe('Advanced: custom Base URL / provider / manual model ID')
+    expect(tr('模型 ID')).toBe('Model ID')
+    expect(tr('模型 ID（可选，列表为空或无 /models 接口时填写，如 gpt-4o-mini）')).toContain('gpt-4o-mini')
+    expect(trf('继续学习任务「{0}」', ['复习高数导数 · 第1章'])).toBe('Continue studying task “复习高数导数 · 第1章”')
+    expect(trf('请带我学习「{0}」', ['闭包里的变量'])).toBe('Help me study “闭包里的变量”')
+
+    useLocaleStore.getState().setLocale('zh-CN')
+    expect(trf('继续学习任务「{0}」', ['复习高数导数'])).toBe('继续学习任务「复习高数导数」')
+  })
+
+  it('skips only the Chinese fallback branch of locale === en-US conditionals in i18n audit transform', async () => {
+    const transformPath = '../../scripts/uiI18nTransform.mjs'
+    const { collectUiStrings } = await import(/* @vite-ignore */ transformPath) as {
+      collectUiStrings: (code: string, id?: string) => Set<string>
+    }
+    const sample = `
+      export function Demo({ locale }: { locale: string }) {
+        return (
+          <div>
+            <h1>{locale === 'en-US' ? <>I get every step.<mark>step one</mark></> : <>看答案，步步都懂。<mark>第一步</mark>呢？</>}</h1>
+            <p>其他界面文案</p>
+          </div>
+        )
+      }
+    `
+    const strings = collectUiStrings(sample, 'Demo.tsx')
+    expect(strings.has('看答案，步步都懂。')).toBe(false)
+    expect(strings.has('第一步')).toBe(false)
+    expect(strings.has('呢？')).toBe(false)
+    expect(strings.has('其他界面文案')).toBe(true)
+  })
+
+  it('syncs document.title with locale switches while preserving transient custom titles', () => {
+    document.title = '启问 Maieutor · AI 学习教练'
+    useLocaleStore.getState().setLocale('en-US')
+    expect(document.documentElement.lang).toBe('en-US')
+    expect(document.title).toBe('Maieutor · AI Learning Coach')
+
+    useLocaleStore.getState().setLocale('zh-CN')
+    expect(document.documentElement.lang).toBe('zh-CN')
+    expect(document.title).toBe('启问 Maieutor · AI 学习教练')
+
+    document.title = '✓ 专注完成 · 启问'
+    useLocaleStore.getState().setLocale('en-US')
+    expect(document.title).toBe('✓ 专注完成 · 启问')
+    document.title = '启问 Maieutor · AI 学习教练'
   })
 })

@@ -18,7 +18,7 @@ export function PersonalTokensSection() {
   const qc = useQueryClient()
   const scope = captureApiSession()
   const query = useQuery({ queryKey: [...KEY, scope.userId], queryFn: () => listPersonalTokens(scope), retry: false })
-  const [name, setName] = useState('DSH')
+  const [name, setName] = useState('MCP Client')
   const [life, setLife] = useState<'0' | '30' | '90'>('90')
   const [read, setRead] = useState(true)
   const [sync, setSync] = useState(true)
@@ -69,10 +69,10 @@ export function PersonalTokensSection() {
 
   return (
     <Group title={en ? 'Connection tokens (MCP clients)' : '连接令牌（通用 MCP 客户端）'}
-      desc={en ? 'For DSH and other clients that accept an Authorization header. The full token is shown only once. Revoke it at any time.' : '适用于 DSH 等支持 Authorization 请求头的 MCP 客户端。完整令牌只显示一次，可随时撤销。'}>
+      desc={en ? 'For MCP clients that accept an Authorization header. The full token is shown only once. Revoke it at any time.' : '适用于支持 Authorization 请求头的通用 MCP 客户端。完整令牌只显示一次，可随时撤销。'}>
       <div className={c.tokenForm}>
         <label htmlFor="mx-personal-name">{en ? 'Label' : '备注'}</label>
-        <Input id="mx-personal-name" value={name} maxLength={100} onChange={e => setName(e.target.value)} placeholder="Desktop DSH" />
+        <Input id="mx-personal-name" value={name} maxLength={100} onChange={e => setName(e.target.value)} placeholder="MCP Client" />
         <span className={c.tokenLabel}>{en ? 'Permissions' : '权限范围'}</span>
         <div className={c.tokenChoices} role="group" aria-label={en ? 'Permissions' : '权限范围'}>
           <label><input type="checkbox" checked={read} onChange={e => setRead(e.target.checked)} />{en ? 'Read learning status' : '读取学习状态'}</label>
@@ -99,7 +99,7 @@ export function PersonalTokensSection() {
           </div>
         </li>)}
       </ul>}
-      <div className={c.tokenHelp}>{en ? 'Setup: deploy Mnemox; create and save the token; configure your DSH plugin with the MCP URL above. Disable conversation sync in the DSH plugin when you do not want future conversations uploaded.' : '三步接入：部署启问 → 创建并保存令牌 → 在 DSH 插件配置上方 MCP 地址。若不希望上传后续对话，请关闭 DSH 插件内的对话同步选项。'}</div>
+      <div className={c.tokenHelp}>{en ? 'Setup: deploy Maieutor; create and save the token; configure your MCP client with the MCP URL above. Disable conversation sync in your client when you do not want future conversations uploaded.' : '三步接入：部署启问 → 创建并保存令牌 → 在 MCP 客户端配置上方地址。若不希望上传后续对话，请关闭客户端内的对话同步选项。'}</div>
       <Dialog open={secret !== null} onOpenChange={() => { /* Explicit acknowledgement only; avoid losing a once-only secret by accident. */ }} title={en ? 'Save your token now' : '请立即保存连接令牌'}
         description={en ? 'This token cannot be viewed again after you confirm. Never share it.' : '确认后无法再次查看完整令牌。请勿向他人泄露。'}
         footer={<><Button icon={<Copy />} disabled={copied} onClick={() => void copyOnce()}>{copied ? (en ? 'Copied' : '已复制') : (en ? 'Copy once' : '复制一次')}</Button><Button variant="primary" onClick={() => { setSecret(null); setCopied(false) }}>{en ? "I've saved it" : '已保存'}</Button></>}>

@@ -14,7 +14,7 @@ from app.models.material import Chapter, Material
 from app.models.concept import Concept, ConceptLink
 from app.models.learner_model import LearnerEvidence, UserConceptState
 from app.models.learning_event import LearningEvent
-from app.services.learner_model_service import LEARNER_MODEL_VERSION
+from app.services.learner_model_service import LEARNER_MODEL_VERSION, counts_as_ability
 from app.utils.utc import to_utc_iso, utc_now_db
 
 CHAPTER_MASTERY_MODEL_VERSION = "chapter-evidence-v1-calibration-pending"
@@ -94,7 +94,7 @@ async def get_chapter_masteries(db, user_id: int, chapter_ids=None, *, include_c
         )).all()
         for evidence, event in pairs:
             payload = event.event_data or {}
-            if not payload.get("revoked") and not payload.get("retracted"):
+            if counts_as_ability(evidence) and _active(payload):
                 evidence_by_concept[evidence.concept_id].append(evidence)
         states = {state.concept_id: state for state in (await db.scalars(select(UserConceptState).where(
             UserConceptState.user_id == user_id, UserConceptState.concept_id.in_(all_concepts),
@@ -108,7 +108,13 @@ async def get_chapter_masteries(db, user_id: int, chapter_ids=None, *, include_c
         sources = {key: set() for key in ("quiz", "review", "application", "explanation")}
         observed = {cid for cid in concept_ids if evidence_by_concept[cid]}
         latest = None
+        recent_missed = 0
         for cid in observed:
+            latest_for_concept = max(
+                evidence_by_concept[cid], key=lambda item: (item.observed_at, item.id)
+            )
+            if float(latest_for_concept.score) < _MISSED_BELOW:
+                recent_missed += 1
             for evidence in evidence_by_concept[cid]:
                 # Multiple concept rows from one attempt are still one source.
                 sources[_SOURCE_GROUPS[evidence.evidence_type]].add(evidence.source_event_id)
@@ -128,6 +134,7 @@ async def get_chapter_masteries(db, user_id: int, chapter_ids=None, *, include_c
             "confidence": round(sum(float(s.confidence) for s in current_states) / len(current_states), 4) if current_states else 0.0,
             "coverage": round(len(observed) / len(concept_ids), 4) if concept_ids else 0.0,
             "observed_concepts": len(observed), "total_concepts": len(concept_ids),
+            "recent_missed_concepts": recent_missed,
             "forgetting_risk": round(sum(float(s.forgetting_risk) for s in current_states) / len(current_states), 4) if current_states else None,
             "source_counts": {key: len(ids) for key, ids in sources.items()},
             "model_version": CHAPTER_MASTERY_MODEL_VERSION,
@@ -162,7 +169,7 @@ def _active(event_data) -> bool:
 
 
 def _direct_evidence(user_id: int):
-    return select(LearnerEvidence.concept_id, LearningEvent.event_data).join(
+    return select(LearnerEvidence, LearningEvent.event_data).join(
         LearningEvent, LearningEvent.id == LearnerEvidence.source_event_id
     ).where(
         LearnerEvidence.user_id == user_id, LearningEvent.user_id == user_id,
@@ -181,11 +188,12 @@ async def concepts_lit_between(db, user_id: int, start, end, *, limit: int = 40)
     """
     window = (await db.execute(_direct_evidence(user_id).where(
         LearnerEvidence.observed_at >= start, LearnerEvidence.observed_at < end))).all()
-    lit = {concept_id for concept_id, data in window if _active(data)}
+    lit = {row.concept_id for row, data in window if counts_as_ability(row) and _active(data)}
     if not lit:
         return []
-    earlier = {concept_id for concept_id, data in (await db.execute(_direct_evidence(user_id).where(
-        LearnerEvidence.concept_id.in_(lit), LearnerEvidence.observed_at < start))).all() if _active(data)}
+    earlier = {row.concept_id for row, data in (await db.execute(_direct_evidence(user_id).where(
+        LearnerEvidence.concept_id.in_(lit), LearnerEvidence.observed_at < start))).all()
+        if counts_as_ability(row) and _active(data)}
     links = (await db.execute(
         select(ConceptLink.concept_id, Chapter.id, Chapter.title, Concept.name)
         .join(Concept, Concept.id == ConceptLink.concept_id)

@@ -14,9 +14,7 @@ from app.models.user import User
 from app.routers.goals import list_daily_tasks
 from scripts.activate_learning_route_v2 import execute
 
-DATA = json.loads((Path(__file__).resolve().parents[2] /
-    "docs/learning/2026-11-15_ai-application-engineering-route-v2-structured.json")
-    .read_text(encoding="utf-8"))
+from roadmap_v2_fixture import DATA
 
 @pytest.mark.asyncio
 async def test_today_resumes_missed_roadmap_tasks_before_new_work_without_database_changes(tmp_path):

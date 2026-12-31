@@ -1,0 +1,15 @@
+Noto Sans SC
+============
+
+File: NotoSansSC.ttf (variable font, weight axis 100-900)
+Source: https://github.com/google/fonts/tree/main/ofl/notosanssc
+Direct download: https://raw.githubusercontent.com/google/fonts/main/ofl/notosanssc/NotoSansSC%5Bwght%5D.ttf
+Retrieved: 2026-12-12
+
+License: SIL Open Font License, Version 1.1 (OFL-1.1)
+License text: https://scripts.sil.org/OFL
+Copyright 2014-2021 Adobe (http://www.adobe.com/), with Reserved Font Name 'Source'.
+
+Used by app/services/poster_service.py to render Chinese text into 1080x1440
+knowledge posters server-side (Pillow ImageFont). Redistribution is allowed under
+OFL-1.1 as long as this notice is kept and the font is not sold by itself.

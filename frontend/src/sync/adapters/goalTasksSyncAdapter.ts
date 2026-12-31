@@ -8,6 +8,7 @@ export const goalTasksSyncAdapter = createCrudAdapter({
   updateBody: payload => pick(payload, ['title', 'description', 'task_type', 'planned_date', 'parent_task_id', 'status']),
   mapServer: server => ({
     ...pick(server, ['goal_id', 'parent_task_id', 'chapter_id', 'chapter_title', 'title', 'description', 'task_type', 'planned_date', 'status']),
+    source_ref: server.source_ref == null ? null : JSON.stringify(server.source_ref),
     completed_at: utcTimestamp(server.completed_at), created_at: utcTimestamp(server.created_at),
   }),
   async list(fetch, db) {

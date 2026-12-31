@@ -51,7 +51,7 @@ export function RoadmapSetupPanel({
   const [draft, setDraft] = useState<RoadmapDraft | null>(null)
   const [autoShift, setAutoShift] = useState(false)
   const [directionAck, setDirectionAck] = useState(false)
-  const [selectedDirection, setSelectedDirection] = useState<'ai_application' | 'english' | 'general'>(roadmap.direction.key)
+  const [selectedDirection, setSelectedDirection] = useState<'ai_application' | 'english' | 'solder_reliability' | 'general'>(roadmap.direction.key)
   const goal = roadmap.goal
 
   const resetQuestion = () => {
@@ -219,6 +219,7 @@ export function RoadmapSetupPanel({
                 >
                   <option value="ai_application">{tr('AI 应用开发 / Agent / RAG')}</option>
                   <option value="english">{tr('英语学习与表达')}</option>
+                  <option value="solder_reliability">{tr('焊点可靠性寿命预测（试点）')}</option>
                   <option value="general">{tr('通用自定义学习目标')}</option>
                 </select>
               </label>

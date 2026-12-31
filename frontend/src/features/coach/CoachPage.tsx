@@ -1,21 +1,21 @@
-import { apiFetch } from '../../services/apiClient'
+import { ApiRequestError, apiFetch, getApiErrorMessage } from '../../services/apiClient'
 import type { CoachPracticeFeedback } from './PracticeFeedback'
-import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { qk } from '../../app/queryClient'
 import { ConnectAIPanel } from '../onboarding/ConnectAIPanel'
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom'
-import { BookOpen, BookOpenCheck, Brain, Compass, Lightbulb, MessagesSquare, X } from 'lucide-react'
-import { BrandMark, Button, Dialog, Field, IconButton, Input, Skeleton, Textarea, toast, useSoftReveal } from '../../ui'
+import { BookOpen, Brain, Compass, Lightbulb, MessagesSquare, X } from 'lucide-react'
+import { BrandMark, Button, Dialog, Field, Input, Skeleton, Textarea, toast, useSoftReveal } from '../../ui'
 import { parseConversationRouteId, getConversationPath } from '../../services/conversationRoute'
-import { listProjects, type ChatProject } from '../../services/conversationApi'
+import { getConversation, listProjects, type ChatProject } from '../../services/conversationApi'
 import { getLearningFocus, type LearningFocusHook } from '../../services/coachApi'
 import { createNote, suggestNoteMetadata } from '../../services/noteApi'
 import { mergeQuoteMetadata, type QuoteDraft } from './quoteMetadata'
 import { formatMonthDay, localDay } from '../../lib/dates'
-import { getLocale, tr, trf } from '../../i18n'
+import { tr, trf } from '../../i18n'
 import { getCurrentStudySession } from '../../services/studySessionApi'
-import { usePageChrome } from '../../app/shell/shellStore'
+import { usePageChrome, useRightRailObstruction } from '../../app/shell/shellStore'
 import { useAuthStore } from '../../stores/authStore'
 import { CoachPersonaGreeting, CoachPersonaName } from './CoachPersona'
 import { CoachBreakNotice } from './CoachBreakNotice'
@@ -31,7 +31,9 @@ import { createSideThread, type SideThreadItem } from '../../services/sideThread
 import { useCompanion } from '../companion/companionStore'
 import { displayTitle } from '../materials/materialModel'
 import { WriteDraftDialog } from './WriteDraftDialog'
+import { PendingActionsBanner } from './PendingActionsBanner'
 import { useChatController } from './useChatController'
+import { getStoredChatModelSelection, readStoredChatWebSearch, readStoredReasoningEffort } from './chatModelOptions'
 import s from './coach.module.css'
 
 interface EphemeralOpeningProbe {
@@ -41,7 +43,21 @@ interface EphemeralOpeningProbe {
   title: string
   question: string
   evidenceLabel?: string
+  conceptId?: number | null
   conceptName?: string | null
+  commitmentId?: string | null
+  nudgeId?: string | null
+}
+
+function readActiveConversationId(): number | null {
+  try {
+    const raw = localStorage.getItem('chat_activeConversationId')
+    if (!raw) return null
+    const id = Number(raw)
+    return Number.isSafeInteger(id) && id > 0 ? id : null
+  } catch {
+    return null
+  }
 }
 
 function selectBalancedHooks(hooks: LearningFocusHook[] | undefined): LearningFocusHook[] {
@@ -57,6 +73,13 @@ export function CoachPage() {
   const navigate = useNavigate()
   const qc = useQueryClient()
   const routeId = parseConversationRouteId(params.conversationId)
+  const resumeAttemptedRef = useRef(false)
+  const resumeSuppressedRef = useRef(false)
+  const mountedRef = useRef(true)
+  useEffect(() => {
+    mountedRef.current = true
+    return () => { mountedRef.current = false }
+  }, [])
   const practice = useQuery({
     queryKey: ['coach', 'practice-feedback', routeId],
     queryFn: () => apiFetch<CoachPracticeFeedback[]>(`/api/learner-model/practice-feedback?conversation_id=${routeId}`),
@@ -77,6 +100,7 @@ export function CoachPage() {
   })
   const heroRef = useRef<HTMLDivElement | null>(null)
   const [readerOpen, setReaderOpen] = useState(false)
+  useRightRailObstruction(readerOpen)
   const [readerMaterialId, setReaderMaterialId] = useState<number | null>(null)
   const [readerPageTarget, setReaderPageTarget] = useState<{ page: number; key: number } | null>(null)
   const [readerWidthPct, setReaderWidthPct] = useState(() => {
@@ -138,6 +162,45 @@ export function CoachPage() {
     if (params.conversationId !== undefined && routeId === null) navigate('/', { replace: true })
   }, [navigate, params.conversationId, routeId])
 
+  // Reopening the coach (or returning from another tab) resumes the last active
+  // conversation instead of showing an empty new chat. Explicit new-chat and
+  // context-seeded launches carry params and stay on a fresh conversation.
+  useEffect(() => {
+    if (routeId !== null) {
+      resumeAttemptedRef.current = false
+      resumeSuppressedRef.current = false
+      return
+    }
+    if (params.conversationId !== undefined) return
+    // Any launch query (new chat, project, seeded draft/ask/probe) defines a
+    // fresh context. Suppress resume for the whole entry, including after the
+    // query is consumed and stripped from the URL.
+    if (Array.from(searchParams.keys()).length > 0) {
+      resumeSuppressedRef.current = true
+      return
+    }
+    if (resumeSuppressedRef.current || resumeAttemptedRef.current) return
+    resumeAttemptedRef.current = true
+    const savedId = readActiveConversationId()
+    if (savedId === null) return
+    void getConversation(savedId)
+      .then(conv => {
+        if (!mountedRef.current || conv.is_archived) return
+        navigate(getConversationPath(conv.id), { replace: true })
+      })
+      .catch(error => {
+        if (error instanceof ApiRequestError && error.status === 404) {
+          try {
+            if (localStorage.getItem('chat_activeConversationId') === String(savedId)) {
+              localStorage.removeItem('chat_activeConversationId')
+            }
+          } catch {
+            /* ignore */
+          }
+        }
+      })
+  }, [navigate, params.conversationId, routeId, searchParams])
+
   useEffect(() => {
     setReplyQuotes([])
     setFocusQuote(null)
@@ -196,11 +259,11 @@ export function CoachPage() {
   }, [projectId])
   useEffect(() => localStorage.setItem('mx_chat_reader_width_pct', String(readerWidthPct)), [readerWidthPct])
 
-  const openReaderWithMaterial = (matId?: number | null, page?: number | null) => {
+  const openReaderWithMaterial = useCallback((matId?: number | null, page?: number | null) => {
     if (matId && matId > 0) setReaderMaterialId(matId)
     if (page && page >= 1) setReaderPageTarget({ page, key: Date.now() })
     setReaderOpen(true)
-  }
+  }, [])
 
   const startResizeReader = (startX: number) => {
     const container = rootRef.current
@@ -208,21 +271,54 @@ export function CoachPage() {
     const totalWidth = container.getBoundingClientRect().width
     if (totalWidth <= 0) return
     const startPct = readerWidthPct
-    const onMove = (e: MouseEvent) => {
-      const deltaPct = ((startX - e.clientX) / totalWidth) * 100
-      setReaderWidthPct(Math.round(Math.max(30, Math.min(62, startPct + deltaPct))))
+    let latestPct = startPct
+    let rafId = 0
+
+    container.dataset.resizing = 'true'
+    const prevCursor = document.body.style.cursor
+    document.body.style.cursor = 'col-resize'
+
+    const applyWidth = () => {
+      rafId = 0
+      container.style.setProperty('--mx-reader-width', `${latestPct.toFixed(2)}%`)
     }
+
+    const onMove = (e: PointerEvent | MouseEvent) => {
+      const deltaPct = ((startX - e.clientX) / totalWidth) * 100
+      latestPct = Math.max(28, Math.min(64, startPct + deltaPct))
+      if (!rafId) {
+        rafId = window.requestAnimationFrame(applyWidth)
+      }
+    }
+
     const onUp = () => {
+      window.removeEventListener('pointermove', onMove)
+      window.removeEventListener('pointerup', onUp)
+      window.removeEventListener('pointercancel', onUp)
       window.removeEventListener('mousemove', onMove)
       window.removeEventListener('mouseup', onUp)
+      if (rafId) {
+        window.cancelAnimationFrame(rafId)
+        rafId = 0
+      }
+      delete container.dataset.resizing
+      document.body.style.cursor = prevCursor
+      const committed = Number(latestPct.toFixed(1))
+      container.style.setProperty('--mx-reader-width', `${committed}%`)
+      setReaderWidthPct(committed)
     }
+
+    window.addEventListener('pointermove', onMove)
+    window.addEventListener('pointerup', onUp)
+    window.addEventListener('pointercancel', onUp)
     window.addEventListener('mousemove', onMove)
     window.addEventListener('mouseup', onUp)
   }
 
   // A new chat launched from a sidebar project must use that project's ID.
   // Clear the navigation hint after applying it so future plain chats do not
-  // accidentally inherit a previously selected project.
+  // accidentally inherit a previously selected project. Keep a `new=1` marker
+  // for explicit new chats so a reload/remount never resumes the previous one.
   useEffect(() => {
     const value = searchParams.get('project_id')
     if (value === null || routeId !== null) return
@@ -231,6 +327,7 @@ export function CoachPage() {
     setSearchParams(prev => {
       const next = new URLSearchParams(prev)
       next.delete('project_id')
+      if (value === 'none') next.set('new', '1')
       return next
     }, { replace: true })
   }, [routeId, searchParams, setSearchParams])
@@ -270,20 +367,33 @@ export function CoachPage() {
       setProjectId(null)
       return
     }
+    const hookId = searchParams.get('probe_hook_id') || undefined
     const title = searchParams.get('probe_title') || ''
     const badge = searchParams.get('probe_badge') || tr('1 分钟回想')
     const role = searchParams.get('probe_role') === 'explore' ? 'explore' : 'check'
     const evidenceLabel = searchParams.get('probe_evidence') || undefined
+    const commitmentId = searchParams.get('probe_commitment_id') || null
     const ctx = searchParams.get('context')
-    setActiveProbe({ role, badge, title, question: probe, evidenceLabel, conceptName: ctx })
+    setActiveProbe({
+      hookId,
+      role,
+      badge,
+      title,
+      question: probe,
+      evidenceLabel,
+      conceptName: ctx,
+      commitmentId,
+    })
     if (ctx) setContext(ctx)
     setSearchParams(prev => {
       const next = new URLSearchParams(prev)
       next.delete('probe')
+      next.delete('probe_hook_id')
       next.delete('probe_title')
       next.delete('probe_badge')
       next.delete('probe_role')
       next.delete('probe_evidence')
+      next.delete('probe_commitment_id')
       next.delete('context')
       next.delete('coach_attempt')
       next.delete('coach_nudge')
@@ -305,7 +415,8 @@ export function CoachPage() {
       return
     }
     const ctx = searchParams.get('context')
-    const askKey = `${ask}\0${ctx ?? ''}\0${searchParams.get('coach_nudge') ?? ''}\0${searchParams.get('material_id') ?? ''}`
+    const hasCaptureImg = searchParams.get('capture_img') === '1'
+    const askKey = `${ask}\0${ctx ?? ''}\0${searchParams.get('coach_nudge') ?? ''}\0${searchParams.get('material_id') ?? ''}\0${hasCaptureImg ? '1' : ''}`
     if (lastHandledAsk.current === askKey) return
     lastHandledAsk.current = askKey
     const sourceId = Number(searchParams.get('material_id'))
@@ -313,16 +424,33 @@ export function CoachPage() {
       openReaderWithMaterial(sourceId)
     }
     if (ctx) setContext(ctx)
+    let handoffImages: string[] = []
+    if (hasCaptureImg) {
+      try {
+        const raw = sessionStorage.getItem('mx_pending_coach_images')
+        sessionStorage.removeItem('mx_pending_coach_images')
+        const parsed = raw ? JSON.parse(raw) : []
+        if (Array.isArray(parsed)) {
+          handoffImages = parsed.filter((u): u is string => typeof u === 'string' && u.startsWith('data:image/'))
+        }
+      } catch {
+        // ignore storage errors
+      }
+    }
     setSearchParams(prev => {
       const next = new URLSearchParams(prev)
       next.delete('ask')
       next.delete('context')
       next.delete('material_id')
       next.delete('reader')
+      next.delete('capture_img')
       next.delete('coach_attempt')
       next.delete('coach_nudge')
       return next
     }, { replace: true })
+    if (handoffImages.length) {
+      composerRef.current?.attachImages?.(handoffImages)
+    }
     composerRef.current?.fill(ask)
     composerRef.current?.focus()
   }, [projectId, searchParams, setSearchParams])
@@ -332,20 +460,22 @@ export function CoachPage() {
       ? chat.conversationTitle
       : null
 
+  const toggleReader = useCallback(() => {
+    if (readerOpen) setReaderOpen(false)
+    else openReaderWithMaterial()
+  }, [readerOpen, openReaderWithMaterial])
+
   usePageChrome({
     title: threadTitle ?? activeProject?.name ?? '教练对话',
     bare: true,
-    titleActions: (
-      <>
-      <CoachPersonaName />
-      <IconButton
-        label={readerOpen ? '关闭精读原文' : '打开精读原文'}
-        onClick={() => (readerOpen ? setReaderOpen(false) : openReaderWithMaterial())}
-      >
-        <BookOpen />
-      </IconButton>
-      </>
-    ),
+    titleActions: <CoachPersonaName />,
+    railAction: {
+      id: 'source-reader',
+      label: readerOpen ? tr('收起原文') : tr('对照原文'),
+      icon: <BookOpen />,
+      active: readerOpen,
+      onToggle: toggleReader,
+    },
   })
 
   // Stick to bottom while streaming unless the learner scrolled up.
@@ -392,7 +522,10 @@ export function CoachPage() {
       title: hook.title,
       question: hook.prompt_question,
       evidenceLabel: hook.evidence_label,
+      conceptId: hook.concept_id ?? null,
       conceptName: hook.concept_name,
+      commitmentId: hook.commitment_id ?? null,
+      nudgeId: hook.nudge_id ?? null,
     })
     if (hook.concept_name) setContext(hook.concept_name)
     composerRef.current?.focus()
@@ -449,6 +582,7 @@ export function CoachPage() {
     images: v.images,
     providerName: v.providerName,
     model: v.model,
+    reasoningEffort: v.reasoningEffort,
     webSearch: v.webSearch,
     skillId: v.skillId,
     projectId: effectiveProjectId,
@@ -485,10 +619,26 @@ export function CoachPage() {
     onRemoveQuote: (id: string) => setReplyQuotes(prev => prev.filter(item => item.id !== id)),
     onClearQuotes: () => setReplyQuotes([]),
     context: context ? { label: context, onRemove: () => setContext(null) } : null,
+    showFooterHint: empty,
     onDraftChange: setDraftHasText,
     onImportRoadmap: (text: string) => navigate('/roadmap', { state: { roadmapOutline: text } }),
     onSubmit: async (v: ComposerSubmit) => {
-      const ok = await chat.sendDraft(formatOutgoingWithQuote(v.text), buildSendOptions(v))
+      const openingProbe =
+        activeProbe && chat.messages.length === 0 && v.text.trim()
+          ? {
+              hook_id: activeProbe.hookId || `probe:${activeProbe.role}:${activeProbe.commitmentId || 'adhoc'}`,
+              role: activeProbe.role,
+              user_answer: v.text.trim(),
+              concept_id: activeProbe.conceptId ?? null,
+              commitment_id: activeProbe.commitmentId ?? null,
+              nudge_id: activeProbe.nudgeId ?? null,
+              prompt_question: activeProbe.question,
+            }
+          : undefined
+      const ok = await chat.sendDraft(formatOutgoingWithQuote(v.text), {
+        ...buildSendOptions(v),
+        openingProbe,
+      })
       if (ok) {
         if (replyQuotes.length > 0) setReplyQuotes([])
         if (activeProbe) setActiveProbe(null)
@@ -576,7 +726,15 @@ export function CoachPage() {
             <div ref={streamRef} className={s.stream} aria-live="polite" aria-busy={chat.busy}>
               {chat.messages.map((m, i) =>
                 m.role === 'user' ? (
-                  <UserTurn key={i} message={m} disabled={chat.busy} onEdit={next => void chat.editAndResend(i, next)} />
+                  <UserTurn
+                    key={i}
+                    message={m}
+                    disabled={chat.busy}
+                    onEdit={next => void chat.editAndResend(i, next, {
+                      excludeStudySession: detached,
+                      materialIds: readerOpen && readerMaterialId ? [readerMaterialId] : undefined,
+                    })}
+                  />
                 ) : (
                   <CoachTurn
                     key={m.id ?? i}
@@ -629,11 +787,14 @@ export function CoachPage() {
                       }
                       return isLatest ? chat.turn : undefined
                     })()}
-                    onRegenerate={chat.busy ? undefined : () => void chat.regenerate(i)}
+                    onRegenerate={chat.busy ? undefined : () => void chat.regenerate(i, {
+                      excludeStudySession: detached,
+                      materialIds: readerOpen && readerMaterialId ? [readerMaterialId] : undefined,
+                    })}
                     onBranch={chat.busy ? undefined : () => void chat.branchAt(i)}
                     onQuote={() => beginQuote(m.content, chat.messages.slice(0, i).reverse().find(turn => turn.role === 'user')?.content)}
                     onSideAsk={(term, excerpt) => void launchSideThread(term, excerpt)}
-                    onOpenMaterial={(matId, page) => openReaderWithMaterial(matId, page)}
+                    onOpenMaterial={openReaderWithMaterial}
                     onImportRoadmap={() => navigate('/roadmap', { state: { roadmapOutline: m.content } })}
                     onOpenRoadmapDraft={path => navigate(path)}
                     onConnectAI={() => setConnectAI(true)}
@@ -643,6 +804,9 @@ export function CoachPage() {
               {chat.busy && <CoachTurn content={chat.streaming} streaming context={chat.turn}
                 runId={chat.turn.execution?.runId} conversationId={routeId}
                 drafts={chat.turn.drafts} />}
+              {routeId !== null && (
+                <PendingActionsBanner conversationId={routeId} refreshKey={chat.messages.length} />
+              )}
               <SelectionPopover
                 target={selectionTarget}
                 onComment={(_term, excerpt) => appendReplyQuote(excerpt)}
@@ -661,23 +825,30 @@ export function CoachPage() {
         </div>
 
         {sessionId && !detached && (
-          <div role="status" style={{ display: 'flex', alignItems: 'center', gap: 8,
-            padding: '7px 15px', fontSize: 12, borderTop: '1px solid var(--mx-border)' }}>
-            <BookOpenCheck size={15} aria-hidden />
-            <span>{getLocale() === 'en-US'
-              ? `Studying: ${activeStudy.data?.task?.title ?? ''} · ${Math.floor((activeStudy.data?.elapsed_seconds ?? 0) / 60)} min`
-              : `正在学：${activeStudy.data?.task?.title ?? ''} · ${Math.floor((activeStudy.data?.elapsed_seconds ?? 0) / 60)} 分钟`}</span>
-            <button type="button" aria-label={getLocale() === 'en-US'
-              ? "Don't count this chat toward the session" : '这次对话不计入这段学习'}
-              title={getLocale() === 'en-US'
-                ? "Don't count this chat toward the session" : '这次对话不计入这段学习'}
-              onClick={() => {
-                if (!detachKey) return
-                if (routeId !== null) sessionStorage.setItem(detachKey, '1')
-                setDetachedKey(detachKey)
-              }} style={{ marginLeft: 'auto' }}>
-              <span aria-hidden>×</span>
-            </button>
+          <div className={s.studyCapsuleWrap}>
+            <div className={s.studyCapsule} role="status">
+              <span className={s.studyCapsuleDot} aria-hidden="true" />
+              <span className={s.studyCapsuleText}>
+                {trf('计入「{0}」· {1} 分钟', [
+                  activeStudy.data?.task?.title ?? '',
+                  Math.floor((activeStudy.data?.elapsed_seconds ?? 0) / 60),
+                ])}
+              </span>
+              <Button
+                size="sm"
+                variant="editorial"
+                className={s.studyCapsuleDetach}
+                aria-label={tr('这次对话不计入这段学习')}
+                title={tr('这次对话不计入这段学习')}
+                onClick={() => {
+                  if (!detachKey) return
+                  if (routeId !== null) sessionStorage.setItem(detachKey, '1')
+                  setDetachedKey(detachKey)
+                }}
+              >
+                {tr('暂不计入')}
+              </Button>
+            </div>
           </div>
         )}
         {routeId && chat.questionSetsAvailable && !chat.busy && !chat.writeBusy && (
@@ -729,7 +900,7 @@ export function CoachPage() {
         onSaved={(saved, isNew) => {
           if (isNew) {
             setProjectId(saved.id)
-            if (routeId !== null) navigate('/')
+            if (routeId !== null) navigate('/coach')
           }
         }}
       />
@@ -751,11 +922,16 @@ export function CoachPage() {
               composerRef.current?.focus()
             }}
             onDeepReadSelection={payload => {
+              const currentModel = getStoredChatModelSelection()
               void chat.send(`${formatSelectionPrefix(payload)}请带我精读这段原文，拆解核心论点、隐含前提和关键术语。`, {
                 projectId,
                 materialIds: [payload.material.id],
                 skillId: 'deepread',
                 excludeStudySession: detached,
+                webSearch: readStoredChatWebSearch(),
+                reasoningEffort: readStoredReasoningEffort(),
+                providerName: currentModel.providerName,
+                model: currentModel.model,
               })
             }}
             onQuoteSelection={payload => {
@@ -766,8 +942,34 @@ export function CoachPage() {
               const term = payload.text.length <= 48 ? payload.text : payload.text.slice(0, 48)
               void launchSideThread(term, payload.text, payload.material.id)
             }}
+            onAskPdfPage={async payload => {
+              const title = displayTitle(payload.material.title)
+              try {
+                const dataUrl = await new Promise<string>((resolve, reject) => {
+                  const reader = new FileReader()
+                  reader.onload = () => resolve(String(reader.result || ''))
+                  reader.onerror = () => reject(new Error(tr('读取当前页截图失败')))
+                  reader.readAsDataURL(payload.blob)
+                })
+                const currentModel = getStoredChatModelSelection()
+                const prompt = `帮我精讲《${title}》第 ${payload.page} 页的核心内容`
+                await chat.send(prompt, {
+                  images: [dataUrl],
+                  projectId,
+                  materialIds: [payload.material.id],
+                  excludeStudySession: detached,
+                  webSearch: readStoredChatWebSearch(),
+                  reasoningEffort: readStoredReasoningEffort(),
+                  providerName: currentModel.providerName,
+                  model: currentModel.model,
+                })
+              } catch (err) {
+                toast.error(getApiErrorMessage(err, tr('当前页截图发送失败，请稍后重试')))
+              }
+            }}
             onQuickSkill={(skillId, material) => {
               const title = displayTitle(material.title)
+              const currentModel = getStoredChatModelSelection()
               const prompt = skillId === 'mindmap'
                 ? `请为《${title}》生成一份结构化的核心知识思维导图，并标出最关键的阅读主干。`
                 : `请带我精读《${title}》，先梳理核心问题与论证框架，再逐层深入。`
@@ -776,6 +978,10 @@ export function CoachPage() {
                 materialIds: [material.id],
                 skillId,
                 excludeStudySession: detached,
+                webSearch: readStoredChatWebSearch(),
+                reasoningEffort: readStoredReasoningEffort(),
+                providerName: currentModel.providerName,
+                model: currentModel.model,
               })
             }}
             onResizeStart={startResizeReader}

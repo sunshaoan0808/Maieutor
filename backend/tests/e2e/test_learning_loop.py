@@ -12,7 +12,7 @@ from types import SimpleNamespace
 from uuid import uuid4
 
 import httpx
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from starlette.applications import Starlette
 from starlette.responses import JSONResponse
@@ -44,6 +44,8 @@ async def _learning_loop(tmp_path, monkeypatch):
     async with engine.begin() as connection:
         await connection.run_sync(Base.metadata.create_all)
     factory = async_sessionmaker(engine, expire_on_commit=False)
+    from app.services import chapter_quiz_service as quiz_service
+    quiz_service.set_background_session_factory(factory)
     async def database():
         async with factory() as db:
             try:
@@ -116,7 +118,7 @@ async def _learning_loop(tmp_path, monkeypatch):
             return response.json()
         async def post(path, body):
             response = await client.post(path, headers=headers, json=body)
-            assert response.status_code == 200, response.text
+            assert response.status_code in (200, 202), response.text
             return response.json()
 
         baseline = await get("/api/learning/day-progress")
@@ -132,6 +134,9 @@ async def _learning_loop(tmp_path, monkeypatch):
         # F3 start/answer/refresh/submit is separate from formal interval review.
         quiz = await post(f"/api/quiz/chapters/{chapter_id}/start",
                           {"attempt_id": str(uuid4()), "study_session_id": session_id})
+        assert quiz["status"] == "generating"
+        await quiz_service.wait_generation_background_tasks()
+        quiz = await get(f"/api/quiz/attempts/{quiz['id']}")
         assert quiz["status"] == "ready" and len(quiz["questions"]) == 3
         assert (await get(f"/api/quiz/attempts/{quiz['id']}"))["questions"] == quiz["questions"]
         denied = await client.get(f"/api/quiz/attempts/{quiz['id']}", headers=foreign)
@@ -141,13 +146,19 @@ async def _learning_loop(tmp_path, monkeypatch):
         assert scored["score"] == 50
         assert scored["result"]["mastery_after"] is None
         assert len(scored["result"]["items"]) == 3
-        # F6: the dots animate from the pre-answer snapshot to the post-answer one.
+        # AI-authored questions and grades provide feedback, not verified mastery.
+        assert scored["result"]["verification"] == "unverified"
+        assert scored["result"]["mastery_reason"] == "ai_feedback_only"
         assert scored["result"]["progress_before"]["concepts"][0]["ways"] == []
-        assert scored["result"]["progress_after"]["concepts"][0]["ways"] == ["quiz"]
+        assert scored["result"]["progress_after"] == scored["result"]["progress_before"]
         assert await post(f"/api/quiz/attempts/{quiz['id']}/submit", {"answers": answers}) == scored
         assert (await get("/api/review/due-count"))["due_count"] == 0
-        async with factory() as db:
-            assert await db.scalar(select(func.count(ReviewSchedule.id))) == 0
+        async with factory.begin() as db:
+            # 错题自动回访（0442333）：判分即给 2 道非全对题落 question 排期（次日 06:00 CST），
+            # 正式章节复习队列不受影响。本用例只验章节复习闭环，先把 question 排期清掉，
+            # 后面的 due/complete 断言才不被错题回访混入。
+            assert await db.scalar(select(func.count(ReviewSchedule.id)).where(ReviewSchedule.item_type == "chapter")) == 0
+            await db.execute(delete(ReviewSchedule).where(ReviewSchedule.item_type == "question"))
 
         # A02 completion is one transaction: saved output, task, session, events and LP1 schedule.
         evaluation_body = {"task_id": task_id, "attempt_id": str(uuid4()),
@@ -168,8 +179,7 @@ async def _learning_loop(tmp_path, monkeypatch):
         assert progress["reviews"]["done"] == 0
         assert progress["tomorrow_reviews"] == 1
         assert progress["mastery_changes"] == []
-        assert [c["name"] for c in progress["concepts_lit"][0]["concepts"]] == ["Vector"]
-        assert progress["concepts_lit"][0]["concepts"][0]["new"] is True
+        assert progress["concepts_lit"] == []
         async with factory() as db:
             schedule = await db.scalar(select(ReviewSchedule).where(ReviewSchedule.user_id == uid))
             review_id, scheduled_date = schedule.id, schedule.scheduled_date
@@ -178,7 +188,10 @@ async def _learning_loop(tmp_path, monkeypatch):
             assert (await db.get(Chapter, chapter_id)).mastery_level == 12
             assert await db.scalar(select(func.count(OutputEvaluation.id))) == 1
             assert await db.scalar(select(func.count(ChapterQuizAttempt.id))) == 1
-            assert await db.scalar(select(func.count(LearnerEvidence.id))) == 2
+            feedback = (await db.scalars(select(LearnerEvidence))).one()
+            assert feedback.source_type == "task_evaluation"
+            assert feedback.evidence_category == "indirect"
+            assert feedback.payload["verification"] == "unverified"
 
         # Advance the test clock, not the persisted due date, to tomorrow's review.
         tomorrow = scheduled_date + timedelta(minutes=1)
@@ -209,6 +222,8 @@ async def _learning_loop(tmp_path, monkeypatch):
         # One generation, one grading, one evaluation despite all lost-response replays.
         assert len(calls) == 3
     finally:
+        await quiz_service.wait_generation_background_tasks(timeout=5)
+        quiz_service.set_background_session_factory(None)
         if previous is None:
             app.dependency_overrides.pop(get_db, None)
         else:

@@ -1,5 +1,6 @@
 import { QueryClient } from '@tanstack/react-query'
 import { ApiRequestError } from '../services/apiClient'
+import { installQueryPersistence } from './queryPersist'
 
 /**
  * Server-state cache for rebuilt screens. Offline-first modules (notes, goals,
@@ -8,9 +9,13 @@ import { ApiRequestError } from '../services/apiClient'
 export const queryClient = new QueryClient({
   defaultOptions: {
     queries: {
-      staleTime: 30_000,
-      gcTime: 10 * 60_000,
-      refetchOnWindowFocus: true,
+      staleTime: 60_000,
+      gcTime: 15 * 60_000,
+      // Hydrated snapshots stay on screen and are revalidated on their own
+      // stale schedule; focusing the window is not a reason to refetch the
+      // whole first screen. Queries that truly need focus refresh opt in
+      // explicitly at their call site.
+      refetchOnWindowFocus: false,
       retry: (count, error) => {
         if (error instanceof ApiRequestError && error.status && error.status < 500) return false
         return count < 2
@@ -22,6 +27,13 @@ export const queryClient = new QueryClient({
   },
 })
 
+// Keep the production app's cache warm across reloads. Tests import this module
+// for `qk`; installing listeners there would leak storage writes between cases,
+// so tests opt in by calling `installQueryPersistence` with their own client.
+if (import.meta.env.MODE !== 'test') {
+  installQueryPersistence(queryClient)
+}
+
 /** Query keys shared across screens so invalidation stays consistent. */
 export const qk = {
   dayProgress: ['day-progress'] as const,
@@ -30,6 +42,11 @@ export const qk = {
   brief: (llm = false) => ['agent', 'brief', llm] as const,
   dailyTasks: (day: string) => ['goals', 'daily', day] as const,
   goals: ['goals'] as const,
+  courses: ['courses'] as const,
+  lesson: (chapterId: number) => ['lesson', chapterId] as const,
+  lessonTutor: (chapterId: number) => ['lesson', 'tutor', chapterId] as const,
+  latestQuiz: (chapterId: number) => ['lesson', 'latest-quiz', chapterId] as const,
+  nextAction: ['next-action'] as const,
   currentStudySession: ['study-sessions', 'current'] as const,
   reviewDue: ['review', 'due-count'] as const,
   reviewTasks: (scope: string, type: string) => ['review', 'tasks', scope, type] as const,
@@ -37,8 +54,10 @@ export const qk = {
   memoryCandidates: ['agent', 'memory', 'candidates'] as const,
   memories: ['memory', 'list'] as const,
   memoryConflicts: ['memory', 'conflicts'] as const,
+  memoryCompaction: ['memory', 'compaction'] as const,
   coreProfile: ['agent', 'memory', 'core-profile'] as const,
   coachNudges: ['coach', 'nudges'] as const,
+  coachInsights: (status: string = 'active') => ['coach', 'insights', status] as const,
   coachPreferences: ['coach', 'preferences'] as const,
   coachPersonas: ['coach', 'personas'] as const,
   conversations: (search = '', projectId?: number) => ['conversations', search, projectId ?? 'all'] as const,
@@ -59,6 +78,6 @@ export const qk = {
 export function invalidateToday(client: QueryClient = queryClient) {
   return Promise.all([
     ['learning'], ['goals'], ['agent', 'goal-context'], ['day-progress'],
-    ['review'], ['study-sessions'], ['pomodoro'],
+    ['review'], ['study-sessions'], ['pomodoro'], ['courses'], ['next-action'],
   ].map(queryKey => client.invalidateQueries({ queryKey })))
 }

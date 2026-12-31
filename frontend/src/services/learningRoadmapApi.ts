@@ -27,7 +27,16 @@ export interface RoadmapNode {
   why: string
   status_reason: string
   assessment_criteria: string
+  evidence_title?: string
+  source_ref?: { material_id: number; chapter_id: number; version: string }
+  source_current?: boolean
   action: { label: string; path: string }
+  material_chapter?: {
+    material_id: number
+    material_title: string
+    chapter_id: number
+    chapter_title: string
+  } | null
   suggested_prerequisites: string[]
   confirmed_prerequisites: string[]
   blocked: boolean
@@ -71,9 +80,9 @@ export interface LearningRoadmap {
   template_version: string
   generated_at: string
   direction: {
-    key: 'ai_application' | 'english' | 'general'
+    key: 'ai_application' | 'english' | 'solder_reliability' | 'general'
     title: string
-    kind: 'curated_pilot' | 'conservative_fallback'
+    kind: 'curated_pilot' | 'conservative_fallback' | 'skill_chain' | 'material_outline' | 'coach_curriculum' | 'confirmed'
     is_preview: boolean
     reason: string
   }
@@ -122,7 +131,7 @@ export interface RoadmapDiagnostic {
   goal_title: string | null
   conversation_id: number | null
   status: 'active' | 'completed' | 'cancelled'
-  direction_key: 'ai_application' | 'english' | 'general'
+  direction_key: 'ai_application' | 'english' | 'solder_reliability' | 'general'
   coverage: Record<string, unknown>
   progress: { answered: number; asked: number; total: number }
   revision: number
@@ -194,7 +203,7 @@ export interface RoadmapDraft {
 
 export async function startRoadmapDiagnostic(
   goalId: number,
-  directionKey: 'auto' | 'ai_application' | 'english' | 'general' = 'auto',
+  directionKey: 'auto' | 'ai_application' | 'english' | 'solder_reliability' | 'general' = 'auto',
 ): Promise<RoadmapDiagnostic> {
   return apiFetch<RoadmapDiagnostic>('/api/learning-roadmaps/diagnostics', {
     method: 'POST',
@@ -227,7 +236,7 @@ export async function completeRoadmapDiagnostic(runId: number): Promise<RoadmapD
 export async function createRoadmapDraft(payload: {
   goal_id: number
   diagnostic_run_id?: number | null
-  direction_key?: 'auto' | 'ai_application' | 'english' | 'general'
+  direction_key?: 'auto' | 'ai_application' | 'english' | 'solder_reliability' | 'general'
   use_ai_summary?: boolean
 }): Promise<RoadmapDraft> {
   return apiFetch<RoadmapDraft>('/api/learning-roadmaps/drafts', {
@@ -268,7 +277,7 @@ export type RoadmapCanvasOperation =
 
 export async function importRoadmapCanvas(
   goalId: number, outline: string,
-  directionKey: 'auto' | 'ai_application' | 'english' | 'general' = 'auto',
+  directionKey: 'auto' | 'ai_application' | 'english' | 'solder_reliability' | 'general' = 'auto',
   useAiParse = false,
 ): Promise<RoadmapDraft> {
   return apiFetch<RoadmapDraft>('/api/learning-roadmaps/drafts/import', {
@@ -277,9 +286,16 @@ export async function importRoadmapCanvas(
   })
 }
 
+export type RoadmapNodeSuggestion = {
+  draft_id: number; revision: number; node_key: string; reason: string; applied: false
+} & (
+  | { status: 'suggested'; suggested: Pick<RoadmapNode, 'title' | 'why' | 'assessment_criteria'> }
+  | { status: 'not_generated' | 'unchanged'; suggested: null }
+)
+
 export async function suggestRoadmapNodeEdit(
   draftId: number, revision: number, nodeKey: string, instruction: string,
-): Promise<{ draft_id: number; revision: number; node_key: string; suggested: { title: string; why: string; assessment_criteria: string }; reason: string; applied: false }> {
+): Promise<RoadmapNodeSuggestion> {
   return apiFetch('/api/learning-roadmaps/drafts/' + draftId + '/suggest-node', {
     method: 'POST', body: JSON.stringify({ expected_revision: revision, node_key: nodeKey, instruction }),
   })

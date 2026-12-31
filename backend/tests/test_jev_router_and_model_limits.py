@@ -235,12 +235,12 @@ class RouterFallbackTests(unittest.IsolatedAsyncioTestCase):
             with self.subTest(invalid=invalid), self.assertRaises(ValueError):
                 parse_router_response(invalid)
 
-    async def _run(self, responses, enabled=True):
+    async def _run(self, responses, enabled=True, message='请解释关系型数据库事务隔离级别，说明原理和实际使用场景'):
         config = AIToolRouterSetting(user_id=8, enabled=enabled, provider_name='gateway', model='jev-latest')
         db = SimpleNamespace(scalar=AsyncMock(return_value=config))
         provider = SimpleNamespace(chat=AsyncMock(side_effect=responses))
         with patch('app.services.ai_tool_router.AIProviderFactory.create_provider', new=AsyncMock(return_value=provider)) as create:
-            decision = await should_use_primary_tool_loop(db, user_id=8, user_message='请你解释这个复杂的技术概念，说明原理和实际使用场景', tool_names=['get_goals', 'search_notes'])
+            decision = await should_use_primary_tool_loop(db, user_id=8, user_message=message, tool_names=['get_goals', 'search_notes'])
         return decision, provider.chat.call_count, create.call_count
 
     async def test_jev_classifies_only_and_retries_before_falling_back(self):
@@ -258,6 +258,14 @@ class RouterFallbackTests(unittest.IsolatedAsyncioTestCase):
         decision, calls, created = await self._run([], enabled=False)
         self.assertTrue(decision)
         self.assertEqual((calls, created), (0, 0))
+
+    async def test_ambiguous_follow_up_keeps_tools_despite_direct_classifier(self):
+        decision, calls, created = await self._run(
+            ['{"route":"direct","confidence":0.99}'],
+            message='请你解释这个复杂的技术概念，说明原理和实际使用场景',
+        )
+        self.assertTrue(decision)
+        self.assertEqual((calls, created), (1, 1))
 
 if __name__ == "__main__":
     unittest.main()

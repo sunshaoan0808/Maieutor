@@ -1,11 +1,25 @@
 """Locale-aware report exports. Calculations use stable, untranslated column IDs."""
 from __future__ import annotations
 
+import io
 from typing import Any, Iterable
 
 import pandas as pd
 
 from app.i18n import normalize_locale
+
+_FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
+
+
+def sanitize_spreadsheet_cell(value: Any) -> str:
+    """Neutralize leading spreadsheet formula triggers (CSV/Excel injection)."""
+    text = "" if value is None else str(value)
+    if not text:
+        return ""
+    stripped = text.lstrip(" ")
+    if text[0] in _FORMULA_PREFIXES or (stripped and stripped[0] in _FORMULA_PREFIXES):
+        return "'" + text
+    return text
 
 FOCUS_FIELDS = ("date", "started", "minutes", "completed", "stop_reason", "task")
 MISTAKE_FIELDS = ("question", "concept", "mistakes", "reviews", "recall", "mastery", "status")
@@ -47,7 +61,7 @@ def build_export_tables(pomodoros: Iterable[Any], wrong_questions: Iterable[Any]
             "minutes": float(p.duration) if p.duration else 0.0,
             "completed": bool(p.completed),
             "stop_reason": p.stop_reason or ("completed" if p.completed else ""),
-            "task": p.task_name or "",
+            "task": sanitize_spreadsheet_cell(p.task_name or ""),
         })
     focus_df = pd.DataFrame(focus, columns=FOCUS_FIELDS)
     if not focus_df.empty:
@@ -67,17 +81,19 @@ def build_export_tables(pomodoros: Iterable[Any], wrong_questions: Iterable[Any]
                 ("是" if value else "否") if locale == "zh-CN" else ("Yes" if value else "No")
             ) for value in focus_df["completed"]
         ]
-        # Map status codes to labels; the task field is user-authored and untouched.
+        # Map status codes to labels; user-authored/unknown values stay neutralized.
         reasons = FOCUS_REASONS[locale]
-        focus_df["stop_reason"] = focus_df["stop_reason"].map(lambda code: reasons.get(code, code))
+        focus_df["stop_reason"] = focus_df["stop_reason"].map(
+            lambda code: reasons[code] if code in reasons else sanitize_spreadsheet_cell(code)
+        )
     focus_df.columns = FOCUS_LABELS[locale]
 
     mistakes = []
     for wq in wrong_questions:
         question = wq.question
         mistakes.append({
-            "question": question.content if question else "",
-            "concept": wq.knowledge_point or "",
+            "question": sanitize_spreadsheet_cell(question.content if question else ""),
+            "concept": sanitize_spreadsheet_cell(wq.knowledge_point or ""),
             "mistakes": wq.wrong_count or 0,
             "reviews": wq.review_count or 0,
             "recall": RECALL_LABELS[locale].get(wq.recall_difficulty or "unknown", RECALL_LABELS[locale]["unknown"]),
@@ -87,3 +103,23 @@ def build_export_tables(pomodoros: Iterable[Any], wrong_questions: Iterable[Any]
     mistake_df = pd.DataFrame(mistakes, columns=MISTAKE_FIELDS)
     mistake_df.columns = MISTAKE_LABELS[locale]
     return focus_df, mistake_df
+
+
+def render_study_report_bytes(
+    pomodoros: Iterable[Any],
+    wrong_questions: Iterable[Any],
+    locale: str,
+    fmt: str,
+) -> bytes:
+    """Build DataFrames and encode Excel/CSV bytes synchronously (for worker thread use)."""
+    norm_locale = normalize_locale(locale)
+    df, wq_df = build_export_tables(pomodoros, wrong_questions, norm_locale)
+    if fmt == "excel":
+        buffer = io.BytesIO()
+        with pd.ExcelWriter(buffer, engine="openpyxl") as writer:
+            df.to_excel(writer, sheet_name=SHEET_NAMES[norm_locale][0], index=False)
+            wq_df.to_excel(writer, sheet_name=SHEET_NAMES[norm_locale][1], index=False)
+        return buffer.getvalue()
+    csv_buf = io.StringIO()
+    df.to_csv(csv_buf, index=False, encoding="utf-8-sig")
+    return csv_buf.getvalue().encode("utf-8-sig")

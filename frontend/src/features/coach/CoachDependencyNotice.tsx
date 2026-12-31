@@ -21,7 +21,7 @@ export function CoachDependencyNotice({ userId }: { userId?: number }) {
   const qc = useQueryClient()
   const navigate = useNavigate()
   const preferences = useQuery({ queryKey: qk.coachPreferences, queryFn: getCoachPreferences,
-    enabled: userId !== undefined, staleTime: 30_000, refetchOnMount: 'always' })
+    enabled: userId !== undefined, staleTime: 60_000 })
   const due = !!preferences.data?.dependency_notice_due
   const [openFor, setOpenFor] = useState<number | null>(null)
   const [error, setError] = useState(false)

@@ -1,7 +1,7 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { Button } from '../../ui'
 import { getGoalOutcomePolicy, createBoundedRemediation, type BoundedRemediationResult, type GoalOutcomePolicy } from '../../services/outcomeApi'
-import { tr } from '../../i18n'
+import { getLocale, tr } from '../../i18n'
 
 export function OutcomeRemediationActions({
   goalId, evaluationId, suggestions,
@@ -11,21 +11,30 @@ export function OutcomeRemediationActions({
   suggestions: string[]
 }) {
   const [policy, setPolicy] = useState<GoalOutcomePolicy | null>(null)
-  const [selected, setSelected] = useState<string[]>(suggestions.slice(0, 2))
+  // Match the bounded scheduler's normalized task labels. Keep the full
+  // feedback available above, including suggestions too short to schedule.
+  const options = useMemo(() => Array.from(new Set(suggestions.map(action =>
+    Array.from(action.trim().replace(/\s+/g, ' ')).slice(0, 180).join('')
+  ).filter(action => Array.from(action).length >= 3))).slice(0, 5), [suggestions])
+  const [selected, setSelected] = useState<string[]>(options.slice(0, 2))
   const [plan, setPlan] = useState<BoundedRemediationResult | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  const en = getLocale() === 'en-US'
+  const unavailable = en ? 'Could not load the schedule. You can keep studying.' : '暂时无法读取补学安排，可以继续学习。'
 
   useEffect(() => {
     let active = true
-    setSelected(suggestions.slice(0, 2))
+    setPolicy(null)
+    if (!options.length) return
+    setSelected(options.slice(0, 2))
     setPlan(null)
     setError('')
     getGoalOutcomePolicy(goalId).then(value => {
       if (active) setPolicy(value)
-    }).catch(() => { if (active) setError('无法读取当前目标的验收配置。') })
+    }).catch(() => { if (active) setError(unavailable) })
     return () => { active = false }
-  }, [goalId, evaluationId, suggestions])
+  }, [goalId, evaluationId, options, unavailable])
 
   const toggle = (action: string) => {
     setSelected(previous => previous.includes(action) ? previous.filter(item => item !== action)
@@ -40,19 +49,20 @@ export function OutcomeRemediationActions({
       const answer = await createBoundedRemediation(evaluationId, selected)
       setPlan(answer)
     } catch {
-      setError('安排补学失败，请确认目标验收配置已保存，然后重试。')
+      setError(en ? 'Could not confirm the schedule. Please retry.' : '补学安排未确认，请重试。')
     } finally {
       setBusy(false)
     }
   }
 
-  if (!policy?.configured && !error) return null
-  if (!policy?.configured) return <p role="status">{tr('请先在学习路线中设置本目标的验收方式，再安排补学。')}</p>
+  if (!policy) return error ? <p role="status">{error}</p> : null
+  const summary = en
+    ? `Optional: add ${selected.length || '1–2'} selected tasks and one retest ${policy.retest_delay_days} days after the last task.`
+    : `可选：添加选中的 ${selected.length || '1～2'} 项补学任务，并在最后一项之后 ${policy.retest_delay_days} 天安排一次复测。`
 
   return (
     <section aria-label={tr('少量补学安排')} style={{ display: 'grid', gap: 8, marginTop: 8 }}>
       <strong>{tr('少量补学安排')}</strong>
-      <p>{tr('只对本目标添加一到两项小任务，避开繁忙日期；未做完就顺延，不覆盖长期路线。')}</p>
       {plan ? (
         <div role="status">
           {plan.reason === 'assessment_passed' ? tr('本次已通过，无需新增补学任务。') : (
@@ -67,9 +77,10 @@ export function OutcomeRemediationActions({
         </div>
       ) : (
         <>
-          {suggestions.slice(0, 5).map((action, index) => (
+          <p>{summary}</p>
+          {options.map((action, index) => (
             <label key={index} style={{ display: 'flex', alignItems: 'flex-start', gap: 8 }}>
-              <input type="checkbox" checked={selected.includes(action)} onChange={() => toggle(action)} />
+              <input type="checkbox" disabled={busy} checked={selected.includes(action)} onChange={() => toggle(action)} />
               <span>{action}</span>
             </label>
           ))}
@@ -77,7 +88,6 @@ export function OutcomeRemediationActions({
             onClick={() => void schedule()}>
             {busy ? tr('安排中…') : tr('将选中项加入补学日程')}
           </Button>
-          {policy.auto_schedule && <p>{tr('该目标已开启自动补学；重复确认不会重复创建任务。')}</p>}
         </>
       )}
       {error && <p role="alert">{tr(error)}</p>}

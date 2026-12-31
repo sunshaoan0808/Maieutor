@@ -1,5 +1,5 @@
 """Per-user model limits and optional, explicit tool-intent router preference."""
-from sqlalchemy import Boolean, Column, ForeignKey, Integer, String, UniqueConstraint
+from sqlalchemy import Boolean, Column, DateTime, ForeignKey, Integer, String, UniqueConstraint
 from app.database import Base
 
 
@@ -13,6 +13,9 @@ class AIModelPreference(Base):
     model = Column(String(255), nullable=False)
     max_context_tokens = Column(Integer, nullable=True)
     max_output_tokens = Column(Integer, nullable=True)
+    availability_status = Column(String(20), nullable=True)
+    availability_reason = Column(String(80), nullable=True)
+    availability_checked_at = Column(DateTime, nullable=True)
 
 
 class AIToolRouterSetting(Base):

@@ -1,5 +1,5 @@
 """学习目标相关模型"""
-from sqlalchemy import Boolean, Column, Date, DateTime, ForeignKey, Index, Integer, String, Text, text
+from sqlalchemy import Boolean, Column, Date, DateTime, ForeignKey, Index, Integer, String, Text, JSON, text
 from sqlalchemy.orm import relationship
 from sqlalchemy.sql import func
 from app.database import Base
@@ -12,6 +12,7 @@ class Goal(Base):
     id = Column(Integer, primary_key=True, autoincrement=True)
     user_id = Column(Integer, ForeignKey("users.id"), nullable=False, index=True, comment="所属用户")
     material_id = Column(Integer, ForeignKey("materials.id"), comment="关联资料")
+    folder_path = Column(String(300), nullable=True, index=True, comment="关联资料文件夹路径")
     title = Column(String(200), nullable=False, comment="目标标题")
     description = Column(Text, comment="目标描述")
     target_level = Column(String(50), comment="目标掌握程度")
@@ -26,6 +27,7 @@ class Goal(Base):
     plan_per_session = Column(Integer, comment="每个学习日的章节数")
     plan_start_date = Column(Date, comment="计划开始日期")
     plan_last_generated_week = Column(Date, comment="最后生成任务的周起始日期")
+    course_outcomes = Column(JSON, nullable=True, comment="课程级学习目标（3–5 条，含对应课时）")
 
     created_at = Column(DateTime, server_default=func.now(), comment="创建时间")
     updated_at = Column(DateTime, server_default=func.now(), onupdate=func.now(), comment="更新时间")
@@ -43,6 +45,7 @@ class Task(Base):
     __tablename__ = "tasks"
     __table_args__ = (
         Index("uq_tasks_goal_planning_key", "goal_id", "planning_idempotency_key", unique=True),
+        Index("ix_tasks_goal_status", "goal_id", "status"),
     )
 
     id = Column(Integer, primary_key=True, autoincrement=True)
@@ -62,6 +65,7 @@ class Task(Base):
     planning_idempotency_key = Column(String(120), nullable=True)
     status = Column(String(20), default="pending", index=True, comment="状态: pending, in_progress, completed")
     completed_at = Column(DateTime, comment="完成时间")
+    source_ref = Column(JSON, nullable=True, comment="来源证据快照")
     created_at = Column(DateTime, server_default=func.now(), comment="创建时间")
     updated_at = Column(DateTime, server_default=func.now(), onupdate=func.now(), comment="更新时间")
     sync_version = Column(Integer, nullable=False, server_default=text("1"), default=1, comment="离线同步版本")

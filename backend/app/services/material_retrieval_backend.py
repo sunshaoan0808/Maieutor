@@ -17,7 +17,7 @@ from collections import Counter, OrderedDict, defaultdict
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Protocol, Sequence
 
-from sqlalchemy import or_, select
+from sqlalchemy import exists, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.ai.emrank_backup import is_retryable_embedding_error
@@ -55,6 +55,15 @@ _CJK_STOPWORDS = frozenset({
 _CJK_PARTICLE_CHARS = frozenset("的了是在和与吗呢啊把被让给从对为以中上下请我你他这那么什")
 
 
+def _optional_page(value: Any) -> Optional[int]:
+    """Normalize a chunk/vector page field without inventing a page number."""
+    try:
+        number = int(value)
+    except (TypeError, ValueError):
+        return None
+    return number if 1 <= number <= 20000 else None
+
+
 @dataclass(frozen=True)
 class MaterialSearchScope:
     """Database-backed scope for material retrieval.
@@ -81,6 +90,8 @@ class MaterialChunkHit:
     backend: str
     file_type: str = ""
     project_id: Optional[int] = None
+    page_start: Optional[int] = None
+    page_end: Optional[int] = None
     backend_scores: Dict[str, float] = field(default_factory=dict)
     backend_ranks: Dict[str, int] = field(default_factory=dict)
 
@@ -99,6 +110,8 @@ class MaterialChunkHit:
             "backend": self.backend,
             "file_type": self.file_type,
             "project_id": self.project_id,
+            "page_start": self.page_start,
+            "page_end": self.page_end,
             "backend_scores": dict(self.backend_scores),
             "backend_ranks": dict(self.backend_ranks),
         }
@@ -246,6 +259,12 @@ class ChromaMaterialRetrievalBackend:
                 chunk_index = int(meta.get("chunk_index", 0) or 0)
                 project_raw = meta.get("project_id")
                 project_id = int(project_raw) if str(project_raw or "").isdigit() else None
+                page_start = _optional_page(
+                    meta.get("page_start", meta.get("page_from", meta.get("page")))
+                )
+                page_end = _optional_page(
+                    meta.get("page_end", meta.get("page_to", page_start))
+                )
                 hit = MaterialChunkHit(
                     text=str(doc or ""),
                     score=semantic_score,
@@ -256,6 +275,8 @@ class ChromaMaterialRetrievalBackend:
                     backend=self.name,
                     file_type=str(meta.get("file_type", "") or ""),
                     project_id=project_id,
+                    page_start=page_start,
+                    page_end=page_end,
                     backend_scores={self.name: semantic_score},
                 )
                 if hit.chunk_key in seen_chunks:
@@ -321,7 +342,11 @@ class ChromaMaterialRetrievalBackend:
                         safe_hits.append(hit)
                 return safe_hits
         except Exception as exc:
-            if self.rag._looks_like_dimension_mismatch(exc):
+            if (
+                hasattr(self.rag, "_looks_like_dimension_mismatch")
+                and self.rag._looks_like_dimension_mismatch(exc)
+                and hasattr(self.rag, "mark_vector_incompatible")
+            ):
                 # The collection is shared: pause and let the lifecycle handler
                 # reset it once, rather than wiping every user's vectors here.
                 self.rag.mark_vector_incompatible(exc, user_id=scope.user_id)
@@ -474,11 +499,11 @@ def _prefilter_terms(
     return [token for _, token in fallback[:max_terms]]
 
 
-def _chunk_material_text(content: str) -> List[str]:
+def _chunk_material_text(content: str, *, user_id: Optional[int] = None) -> List[str]:
     """Use the same Markdown/sentence-aware chunking settings as Chroma indexing."""
     if not content:
         return []
-    cfg = load_rag_settings()
+    cfg = load_rag_settings(user_id=user_id)
     chunk_size = int(cfg.get("chunk_size") or settings.RAG_CHUNK_SIZE)
     chunk_overlap = int(cfg.get("chunk_overlap") or settings.RAG_CHUNK_OVERLAP)
     return split_text_into_chunks(
@@ -601,7 +626,12 @@ class KeywordMaterialRetrievalBackend:
         ]
         if not predicates:
             return []
-        result = await self.db.execute(
+        # Keep the DB-side prefilter fair across selected materials. The global
+        # LIMIT alone is ordered by source_id and starves later materials (for a
+        # five-book scope the later books could contribute zero candidates), so
+        # union it with a per-material floor of early lexical matches. The base
+        # pool preserves the historical depth for the dominant book.
+        base_result = await self.db.execute(
             select(RetrievalProjectionChunk.id)
             .join(
                 RetrievalProjection,
@@ -625,7 +655,57 @@ class KeywordMaterialRetrievalBackend:
             )
             .limit(int(limit))
         )
-        return [int(row[0]) for row in result.all()]
+        allowed = [int(row[0]) for row in base_result.all()]
+        if len(material_ids) <= 1:
+            return allowed
+        per_material = min(
+            int(limit),
+            max(24, int(limit) // max(1, len(material_ids))),
+        )
+        ranked = (
+            select(
+                RetrievalProjectionChunk.id.label("chunk_id"),
+                RetrievalProjectionChunk.source_id.label("source_id"),
+                RetrievalProjectionChunk.chunk_index.label("chunk_index"),
+                func.row_number()
+                .over(
+                    partition_by=RetrievalProjectionChunk.source_id,
+                    order_by=(
+                        RetrievalProjectionChunk.chunk_index,
+                        RetrievalProjectionChunk.id,
+                    ),
+                )
+                .label("rn"),
+            )
+            .join(
+                RetrievalProjection,
+                RetrievalProjection.id == RetrievalProjectionChunk.projection_id,
+            )
+            .where(
+                RetrievalProjectionChunk.user_id == int(user_id),
+                RetrievalProjectionChunk.source_type == "material",
+                RetrievalProjectionChunk.source_id.in_(list(material_ids)),
+                RetrievalProjection.user_id == int(user_id),
+                RetrievalProjection.source_id == RetrievalProjectionChunk.source_id,
+                RetrievalProjection.source_version == RetrievalProjectionChunk.source_version,
+                RetrievalProjection.status.in_(("indexing", "ready", "degraded", "failed")),
+                RetrievalProjection.last_operation != "forget",
+                or_(*predicates),
+            )
+            .subquery()
+        )
+        fair_result = await self.db.execute(
+            select(ranked.c.chunk_id)
+            .where(ranked.c.rn <= per_material)
+            .order_by(ranked.c.source_id, ranked.c.chunk_index, ranked.c.chunk_id)
+        )
+        seen = set(allowed)
+        for row in fair_result.all():
+            chunk_id = int(row[0])
+            if chunk_id not in seen:
+                allowed.append(chunk_id)
+                seen.add(chunk_id)
+        return allowed
 
     async def _chunk_texts(self, user_id: int, chunk_ids: Sequence[int]) -> Dict[int, str]:
         texts: Dict[int, str] = {}
@@ -661,7 +741,17 @@ class KeywordMaterialRetrievalBackend:
                     select(Material.id, Material.title, Material.file_type, Material.content_hash).where(
                         Material.user_id == scope.user_id,
                         Material.id.in_(material_ids),
-                        Material.content.is_not(None),
+                        or_(
+                            Material.content.is_not(None),
+                            exists(
+                                select(RetrievalProjectionChunk.id).where(
+                                    RetrievalProjectionChunk.user_id == scope.user_id,
+                                    RetrievalProjectionChunk.source_type == "material",
+                                    RetrievalProjectionChunk.source_id == Material.id,
+                                    RetrievalProjectionChunk.chapter_id.is_not(None),
+                                )
+                            ),
+                        ),
                     )
                 )
             ).all()
@@ -675,6 +765,8 @@ class KeywordMaterialRetrievalBackend:
                 RetrievalProjectionChunk.chunk_index,
                 RetrievalProjectionChunk.chunk_hash,
                 RetrievalProjection.content_hash,
+                RetrievalProjectionChunk.page_start,
+                RetrievalProjectionChunk.page_end,
             )
             .join(
                 RetrievalProjection,
@@ -694,9 +786,22 @@ class KeywordMaterialRetrievalBackend:
         )
         persisted_chunks: Dict[int, List[tuple[int, int, str]]] = defaultdict(list)
         projected_digests: Dict[int, Optional[str]] = {}
-        for chunk_id, source_id, chunk_index, chunk_hash, projected_hash in manifests_result.all():
+        chunk_pages: Dict[int, tuple[Optional[int], Optional[int]]] = {}
+        for (
+            chunk_id,
+            source_id,
+            chunk_index,
+            chunk_hash,
+            projected_hash,
+            page_start,
+            page_end,
+        ) in manifests_result.all():
             persisted_chunks[int(source_id)].append((int(chunk_id), int(chunk_index), str(chunk_hash)))
             projected_digests[int(source_id)] = projected_hash
+            chunk_pages[int(chunk_id)] = (
+                _optional_page(page_start),
+                _optional_page(page_end),
+            )
         current, bodies = await _settle_projection_currency(
             self.db,
             scope.user_id,
@@ -756,7 +861,7 @@ class KeywordMaterialRetrievalBackend:
                     docs.append((material_id, chunk_index, chunk_id, texts.get(chunk_id), stats))
         # Materials without a current manifest are chunked from canonical text.
         for material_id, body in bodies.items():
-            for chunk_index, chunk in enumerate(_chunk_material_text(body)):
+            for chunk_index, chunk in enumerate(_chunk_material_text(body, user_id=scope.user_id)):
                 stats = _chunk_token_stats(chunk)
                 if stats[1]:
                     docs.append((material_id, chunk_index, None, chunk, stats))
@@ -793,7 +898,26 @@ class KeywordMaterialRetrievalBackend:
             scored.append((score, material_id, chunk_index, chunk_id, text))
 
         scored.sort(key=lambda item: (-item[0], item[1], item[2]))
-        top = scored[: int(top_k)]
+        if len({item[1] for item in scored}) > 1 and int(top_k) > 0:
+            # Across multiple selected materials, reserve the first slot of
+            # every matching material before filling remaining slots by global
+            # score. Otherwise one verbose textbook can occupy every slot and
+            # the other explicitly selected books are never shown to the model.
+            best_by_material = {}
+            for item in scored:
+                best_by_material.setdefault(item[1], item)
+            guaranteed = list(best_by_material.values())
+            if len(guaranteed) >= int(top_k):
+                top = guaranteed[: int(top_k)]
+            else:
+                guaranteed_keys = {(item[1], item[2]) for item in guaranteed}
+                remainder = [
+                    item for item in scored if (item[1], item[2]) not in guaranteed_keys
+                ]
+                top = guaranteed + remainder[: int(top_k) - len(guaranteed)]
+                top.sort(key=lambda item: (-item[0], item[1], item[2]))
+        else:
+            top = scored[: int(top_k)]
         unread = [chunk_id for _, _, _, chunk_id, text in top if text is None and chunk_id is not None]
         if unread:
             texts.update(await self._chunk_texts(scope.user_id, unread))
@@ -805,6 +929,7 @@ class KeywordMaterialRetrievalBackend:
                 if text is None:
                     continue  # Replaced by a concurrent re-index; the next query sees it.
             head = heads[material_id]
+            page_start, page_end = chunk_pages.get(int(chunk_id), (None, None)) if chunk_id is not None else (None, None)
             hits.append(
                 MaterialChunkHit(
                     text=text,
@@ -815,6 +940,8 @@ class KeywordMaterialRetrievalBackend:
                     source=f"material:{material_id}#chunk:{chunk_index}",
                     backend=self.name,
                     file_type=str(head.file_type or ""),
+                    page_start=page_start,
+                    page_end=page_end,
                     backend_scores={self.name: score},
                 )
             )
@@ -898,20 +1025,16 @@ def create_material_retrieval_backend(
     mode: str = "hybrid",
     rag: Optional[RAGService] = None,
 ) -> MaterialRetrievalBackend:
+    del rag
     normalized = (mode or "hybrid").strip().lower()
-    semantic = ChromaMaterialRetrievalBackend(db, rag=rag)
     keyword = KeywordMaterialRetrievalBackend(db)
-    if normalized in {"chroma", "semantic"}:
-        return semantic
-    if normalized in {"keyword", "bm25", "sparse"}:
+    if normalized in {"hybrid", "keyword", "bm25", "sparse", "sql", "chroma", "semantic"}:
         return keyword
-    if normalized == "hybrid":
-        return HybridMaterialRetrievalBackend(semantic, keyword)
     raise ValueError(f"Unsupported material retrieval backend: {mode}")
 
 
 class MaterialIndexRebuilder:
-    """User-scoped one-click Chroma rebuild without clearing other users' chunks."""
+    """User-scoped SQL retrieval projection rebuilder (ChromaDB removed)."""
 
     def __init__(self, db: AsyncSession, rag: Optional[RAGService] = None) -> None:
         self.db = db
@@ -922,10 +1045,8 @@ class MaterialIndexRebuilder:
         get_runtime = getattr(self.rag, "get_retrieval_runtime", None)
         runtime = await get_runtime(user_id) if get_runtime is not None else None
         if runtime is None:
-            # Legacy/global RAG configuration has no per-user runtime.
-            collection = getattr(self.rag, "_collection", None)
-            if collection is not None:
-                await asyncio.to_thread(collection.delete, where={"user_id": str(user_id)})
+            # Legacy/global RAG configuration has no per-user runtime. ChromaDB
+            # was removed in SQL-native mode; never delete from a legacy collection.
             return
 
         def _delete() -> None:

@@ -1,6 +1,7 @@
 """Canonical SQL concept identity, review, provenance and prerequisite gaps."""
 from __future__ import annotations
 
+import asyncio
 import re
 from typing import Any
 
@@ -378,7 +379,7 @@ async def sync_material_concepts(db: AsyncSession, user_id: int, material: Mater
     if source_rows:
         await forget_material_concepts(db, user_id, int(material.id))
 
-    candidates, aliases, relations = _extract_candidates(str(material.content or ""))
+    candidates, aliases, relations = await asyncio.to_thread(_extract_candidates, str(material.content or ""))
     by_name: dict[str, Concept] = {}
     for name, excerpt in candidates:
         concept = await upsert_concept(
@@ -625,10 +626,6 @@ async def create_concept_relation(
         ).scalars().all():
             row.review_status = "confirmed"
         await db.flush()
-        if settings.KNOWLEDGE_V2_ENABLED:
-            from app.services.knowledge_projection_service import enqueue_neo4j_user_rebuild
-
-            await enqueue_neo4j_user_rebuild(db, user_id=int(user_id), force=True)
         restored = True
     else:
         created = await add_edge(
@@ -683,14 +680,6 @@ async def review_concept_relation(
         db, user_id, int(edge.to_concept_id), "relation_reviewed",
         payload={"edge_id": int(edge.id), "review_status": review_status},
     )
-    if settings.KNOWLEDGE_V2_ENABLED:
-        from app.services.knowledge_projection_service import enqueue_neo4j_user_rebuild
-
-        await enqueue_neo4j_user_rebuild(
-            db,
-            user_id=int(user_id),
-            force=True,
-        )
     return {"id": int(edge.id), "review_status": edge.review_status}
 
 

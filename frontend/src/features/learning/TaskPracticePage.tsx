@@ -2,22 +2,27 @@ import { useRef, useState } from 'react'
 import { Link, Navigate, useParams, useSearchParams } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { usePageChrome } from '../../app/shell/shellStore'
-import { tr } from '../../i18n'
+import { getLocale, tr, trf } from '../../i18n'
 import { getApiErrorMessage } from '../../services/apiClient'
 import { createBoundedRemediation, getTaskPractice, submitPractice, type TaskPractice } from '../../services/outcomeApi'
 import { useAuthStore } from '../../stores/authStore'
 import { Button } from '../../ui'
-import { RetestItem } from '../roadmap/GoalOutcomePanel'
-import { PracticeBankImport } from './PracticeBankImport'
+import { DirectRetest, RetestItem } from '../roadmap/GoalOutcomePanel'
 import { PracticeAnswer } from './PracticeAnswer'
+import { useQuestionDisplay } from './useQuestionDisplay'
+import { TaskArtifacts } from './TaskArtifacts'
+import { MethodPractice } from './MethodPractice'
 import s from '../roadmap/goalOutcome.module.css'
 
 export function TaskPracticePage() {
   usePageChrome({ title: '学习练习' })
+  const owner = useAuthStore(state => state.user?.id)
   const { taskId } = useParams()
+  const [params] = useSearchParams()
+  if (params.has('retest_id')) return <DirectRetest key={`${owner}:${taskId}?${params}`} taskId={taskId} params={params} />
   const id = Number(taskId)
   if (!Number.isSafeInteger(id) || id < 1) return <p role="alert">{tr('练习任务不存在。')}</p>
-  return <TaskPracticeForm key={id} taskId={id} />
+  return <TaskPracticeForm key={`${owner}:${id}`} taskId={id} />
 }
 
 function TaskPracticeForm({ taskId }: { taskId: number }) {
@@ -27,15 +32,28 @@ function TaskPracticeForm({ taskId }: { taskId: number }) {
   const evaluation = Number(params.get('evaluation')) || undefined
   const [afterId, setAfterId] = useState(0)
   const key = ['task-practice', owner, taskId, afterId, evaluation]
-  const query = useQuery({ queryKey: key, queryFn: () => getTaskPractice(taskId, afterId, evaluation), retry: false, staleTime: 0 })
   const [chosen, setChosen] = useState<number | null>(null)
+  const query = useQuery({ queryKey: key, queryFn: () => getTaskPractice(taskId, afterId, evaluation), retry: false, staleTime: 0,
+    refetchInterval: q => chosen == null && !q.state.error && q.state.data?.latest_attempt?.coaching_pending ? 2000 : false,
+  })
+  const [discriminate, setDiscriminate] = useState(false)
   const [answer, setAnswer] = useState('')
-  const [withoutHints, setWithoutHints] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const inFlight = useRef(false)
   const request = useRef({ identity: '', id: '' })
   const data = query.data
+  const saved = data?.latest_attempt
+  const resume = saved && Number(params.get('after_attempt')) === saved.evaluation_id && !data?.retest
+  const nextId = data?.followup?.question_id ?? (data?.exercise ? -1 : null)
+  const selection = chosen ?? (resume ? nextId : null)
+  const receipt = selection == null ? saved : null
+  const bankQuestion = selection === -1 ? null : data?.questions.find(q => q.question_id === selection)
+    ?? data?.questions.find(q => q.has_answer_key) ?? data?.questions[0]
+  const question = bankQuestion ?? data?.exercise
+  const display = useQuestionDisplay(taskId, receipt ? null : bankQuestion?.question_id, bankQuestion?.revision)
+  const feedback = useQuestionDisplay(taskId, !discriminate && data?.feedback ? receipt?.source_ref?.question_id : null,
+    receipt?.source_ref?.revision, undefined, receipt?.evaluation_id)
   if (!data) return <div className={s.practice}>
     {query.isError ? <div role="alert">{getApiErrorMessage(query.error, '练习暂时无法读取。')}
       <Button onClick={() => void query.refetch()}>{tr('重试')}</Button></div>
@@ -43,13 +61,13 @@ function TaskPracticeForm({ taskId }: { taskId: number }) {
   </div>
 
   if (data.remediation_parent_id) return <Navigate replace to={'/practice/' + data.remediation_parent_id} />
-  const saved = data.latest_attempt
-  const receipt = chosen == null ? saved : null
+  if (resume && data.followup?.route && chosen == null) return <Navigate replace to={data.followup.route} />
+  if (discriminate) return <div className={s.practice}>
+    <MethodPractice taskId={taskId} onClose={() => setDiscriminate(false)} />
+  </div>
   const retest = data.retest
-  const question = data.questions.find(q => q.question_id === chosen)
-    ?? data.questions.find(q => q.has_answer_key) ?? data.questions[0]
-  const settings = '/roadmap?view=goal:' + data.goal_id
-  const material = data.material_id ? '/materials?id=' + data.material_id : '/materials?upload=1'
+  const showArtifacts = params.get('artifacts') === '1'
+  const materialPath = data.material_id ? '/materials?id=' + data.material_id : null
 
   async function run(action: () => Promise<void>) {
     if (inFlight.current) return
@@ -71,38 +89,44 @@ function TaskPracticeForm({ taskId }: { taskId: number }) {
 
   function submit() {
     if (!question || !answer.trim()) return
-    const identity = JSON.stringify([question.question_id, question.revision, answer.trim(), withoutHints])
+    const identity = JSON.stringify([question.revision, answer.trim()])
     if (request.current.identity !== identity) request.current = { identity, id: crypto.randomUUID() }
     void run(async () => {
-      const attempt = await submitPractice(taskId, question, answer.trim(), withoutHints, request.current.id)
-      qc.setQueryData<TaskPractice>(key, prev => prev && ({ ...prev, latest_attempt: attempt, feedback: null, retest: null }))
+      const attempt = await submitPractice(taskId, question, answer.trim(), request.current.id, await display.displayId())
+      qc.setQueryData<TaskPractice>(key, prev => prev && ({ ...prev, latest_attempt: attempt, feedback: null,
+        retest: null, followup: null, exercise: null }))
+      void qc.invalidateQueries({ queryKey: ['today', 'primary-action', owner] })
+      void qc.invalidateQueries({ queryKey: ['coach', 'focus', owner] })
+      void qc.invalidateQueries({ queryKey: ['auto-daily-handoff', owner] })
+      if (resume) setParams({}, { replace: true })
       setChosen(null)
       setAnswer('')
     })
   }
 
   function another(id: number) {
-    if (evaluation) setParams({}, { replace: true })
+    if (evaluation || params.has('after_attempt')) setParams({}, { replace: true })
     request.current = { identity: '', id: '' }
     setChosen(id)
     setAnswer('')
-    setWithoutHints(false)
     setError('')
   }
   const lastIndex = data.questions.findIndex(q => q.question_id === saved?.source_ref?.question_id)
-  const next = [...data.questions.slice(lastIndex + 1), ...data.questions.slice(0, Math.max(0, lastIndex))]
-    .find(q => q.question_id !== retest?.question_id)
+  const next = data.followup ? nextId : [...data.questions.slice(lastIndex + 1), ...data.questions.slice(0, Math.max(0, lastIndex))]
+    .find(q => q.question_id !== retest?.question_id)?.question_id
 
   return <div className={s.practice}><section className={s.panel} aria-label={tr('任务练习')}>
     <header className={s.head}><h2>{data.task_title}</h2></header>
     {receipt ? <>
       <div className={s.receipt} role="status">
         <strong>{tr(receipt.score == null ? '原答已保存，待独立核验' : receipt.passed ? '本题独立答对' : '这次答案与题库依据不符')}</strong>
-        <p>{receipt.source_ref?.question_text}</p>
+        <p>{receipt.source_ref?.question_text ?? receipt.exercise?.question_text}</p>
         <p>{tr('你的首次作答')} · {receipt.output_text}</p>
-        {data.feedback && <p>{data.feedback}</p>}
+        {data.feedback && <p ref={feedback.ref}>{data.feedback}</p>}
+        {receipt.coaching_feedback && (!data.feedback || receipt.score == null) && <p>{receipt.coaching_feedback}</p>}
+        {data.followup && <p>{data.followup.guidance}</p>}
       </div>
-      {receipt.passed === false && !retest && receipt.next_actions.length > 0 && <>
+      {receipt.passed === false && !retest && !busy && !receipt.remediation?.retest && receipt.next_actions.length > 0 && <>
         <p>{tr(receipt.next_actions[0])}</p>
         <div><Button variant="primary" loading={busy} onClick={() => void run(async () => {
           await createBoundedRemediation(receipt.evaluation_id, receipt.next_actions.slice(0, 1))
@@ -114,16 +138,20 @@ function TaskPracticeForm({ taskId }: { taskId: number }) {
       }} />}
       {retest?.status === 'failed' && receipt.source_ref && <div><Button
         onClick={() => another(receipt.source_ref!.question_id)}>{tr('再练原题')}</Button></div>}
-      {next && (receipt.passed !== false || retest?.status === 'passed') && <div><Button
-        onClick={() => another(next.question_id)}>{tr('练下一题')}</Button></div>}
+      {data.followup?.route && <Link to={data.followup.route}>{tr('继续学习')}</Link>}
+      {!busy && next && (receipt.passed !== false || retest?.status === 'passed') && <div><Button
+        onClick={() => another(next)}>{tr('练下一题')}</Button></div>}
+      {receipt.source_ref?.question_type === 'fill_blank' && receipt.score != null && !retest?.readiness?.ready &&
+        <div><Button size="sm" onClick={() => setDiscriminate(true)}>
+          {getLocale() === 'en-US' ? 'Practice choosing between methods' : tr('练习辨析易混方法')}
+        </Button></div>}
     </> : question ? <>
-      <h3>{question.question_text}</h3>
-      <PracticeAnswer key={question.question_id} label="你的答案" options={question.options}
+      {'origin' in question && <small>{question.origin}</small>}
+      <h3 ref={display.ref}>{question.question_text}</h3>
+      <PracticeAnswer key={question.revision} label="你的答案" options={bankQuestion?.options}
         value={answer} onChange={setAnswer} disabled={busy} />
-      <label className={s.checkbox}><input type="checkbox" checked={withoutHints} disabled={busy}
-        onChange={e => setWithoutHints(e.target.checked)} />{tr('本次没有使用提示、答案或 AI 协助')}</label>
       <div><Button variant="primary" loading={busy} disabled={!answer.trim()} onClick={submit}>{tr('提交本次作答')}</Button></div>
-    </> : <p>{tr('这项任务还没有练习题，可以从自己的题库开始。')}</p>}
+    </> : <p>{tr('这项任务暂无现成练习题，可以直接去资料库导入题库资料，或回到主教练对话按章节出题。')}</p>}
     {error && <div className={s.actions} role="alert"><span>{error}</span>
       <Button size="sm" onClick={async () => { if (!(await query.refetch()).error) setError('') }}>{tr('刷新记录')}</Button></div>}
     {(afterId > 0 || data.next_after_id != null) && <div className={s.actions}>
@@ -132,15 +160,13 @@ function TaskPracticeForm({ taskId }: { taskId: number }) {
         setAfterId(data.next_after_id!); another(0)
       }}>{tr('下一批题目')}</Button>}
     </div>}
-    <PracticeBankImport taskId={taskId} empty={!data.questions.length} onImported={async firstId => {
-      const updated = await query.refetch()
-      if (updated.error) throw updated.error
-      if (!updated.data?.questions.some(q => q.question_id === firstId)) setAfterId(firstId - 1)
-      another(firstId)
-    }} />
+    {showArtifacts && <TaskArtifacts key={`${owner}:${taskId}`} taskId={taskId} evaluationId={receipt?.evaluation_id} />}
     <nav aria-label={tr('练习相关入口')} className={s.actions}>
-      <Link to={material}>{tr('查看题源资料')}</Link><Link to={settings}>{tr('目标验收设置')}</Link>
-      <Link to={'/goals?goal=' + data.goal_id}>{tr('返回学习目标')}</Link>
+      <Link to={`/?${new URLSearchParams({ ask: trf('继续学习任务「{0}」', [data.task_title]) }).toString()}`}>
+        {tr('回到主教练对话')}
+      </Link>
+      {materialPath && <Link to={materialPath}>{tr('查看题源资料')}</Link>}
+      <Link to="/review">{tr('前往复习中心')}</Link>
     </nav>
   </section></div>
 }

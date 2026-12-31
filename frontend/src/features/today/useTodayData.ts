@@ -14,12 +14,14 @@ import {
 } from '../../services/agentApi'
 import { getDailyStats } from '../../services/pomodoroApi'
 import { getCurrentQuote } from '../../services/motivationApi'
-import { listDailyTasks, type GoalTaskItem } from '../../services/goalApi'
+import { getCourses, getNextAction } from '../../services/courseApi'
+import { listDailyTasks, listGoalTasks, type GoalTaskItem } from '../../services/goalApi'
 import { studyTaskRoute } from '../../services/studyEntry'
 import { listReviewTasks, type ReviewTaskItem } from '../../services/reviewApi'
 import { qk } from '../../app/queryClient'
 import { formatMonthDay, parseServerTime } from '../../lib/dates'
 import { buildEvidence, citeFor, parseCoreProfile, type EvidenceSource } from './evidence'
+import { useAfterPaint } from '../../hooks/useAfterPaint'
 
 export function localDay(d = new Date()): string {
   const y = d.getFullYear()
@@ -127,18 +129,47 @@ export function useTodayData() {
     [userId],
   )
   const maxRoadmap = resolveMaxRoadmapParam(dailyLimit)
+  // Three reads decide the first meaningful Today view: the overview, today's
+  // tasks and the due-review queue. Goal context is ~32KB and only feeds
+  // focus/evidence, so it waits for the first paint instead of competing with
+  // the core batch. Everything else below waits for the same signal.
   const dashboard = useQuery({ queryKey: qk.dashboard, queryFn: getDashboard })
-  const ctx = useQuery({ queryKey: qk.goalContext(), queryFn: () => getAgentGoalContext() })
-  const brief = useQuery({ queryKey: qk.brief(false), queryFn: () => getAgentBrief(false), staleTime: 60_000 })
   const tasks = useQuery({
-    queryKey: [...qk.dailyTasks(today), dailyLimit],
+    // Keep the default key identical to RightUtilityRail so both views share
+    // one cache entry and one network read on the default "auto" limit.
+    queryKey: maxRoadmap == null ? qk.dailyTasks(today) : [...qk.dailyTasks(today), maxRoadmap],
     queryFn: () => listDailyTasks(today, maxRoadmap),
   })
   const reviews = useQuery({ queryKey: qk.reviewTasks('due', 'all'), queryFn: () => listReviewTasks('due', 'all') })
-  const week = useQuery({ queryKey: qk.pomodoroDaily(7), queryFn: () => getDailyStats(7), staleTime: 60_000 })
-  const quote = useQuery({ queryKey: qk.motivation, queryFn: () => getCurrentQuote(), staleTime: 30 * 60_000 })
-  const core = useQuery({ queryKey: qk.coreProfile, queryFn: getAgentCoreProfile, staleTime: 5 * 60_000 })
-  const candidates = useQuery({ queryKey: qk.memoryCandidates, queryFn: listAgentMemoryCandidates, staleTime: 60_000 })
+  const coreSettled = !dashboard.isLoading && !tasks.isLoading && !reviews.isLoading
+  const secondaryReady = useAfterPaint(coreSettled)
+  const ctx = useQuery({
+    queryKey: qk.goalContext(),
+    queryFn: () => getAgentGoalContext(),
+    enabled: secondaryReady,
+  })
+  const brief = useQuery({
+    queryKey: qk.brief(false),
+    queryFn: () => getAgentBrief(false),
+    enabled: secondaryReady,
+    staleTime: 60_000,
+  })
+  // Daily tasks only surface the active roadmap frontier; legacy/manual goal
+  // tasks keep their old dates and stay out of today's queue, but the Today
+  // page still needs their overdue count so the plan and Today agree.
+  const activeGoalId = ctx.data?.active_goal?.id ?? null
+  const goalTasks = useQuery({
+    queryKey: ['today', 'goalTasks', activeGoalId],
+    queryFn: () => listGoalTasks(activeGoalId as number),
+    enabled: secondaryReady && activeGoalId != null,
+    staleTime: 60_000,
+  })
+  const courses = useQuery({ queryKey: qk.courses, queryFn: getCourses, staleTime: 60_000 })
+  const nextAction = useQuery({ queryKey: qk.nextAction, queryFn: getNextAction, enabled: secondaryReady, staleTime: 60_000 })
+  const week = useQuery({ queryKey: qk.pomodoroDaily(7), queryFn: () => getDailyStats(7), enabled: secondaryReady, staleTime: 60_000 })
+  const quote = useQuery({ queryKey: qk.motivation, queryFn: () => getCurrentQuote(), enabled: secondaryReady, staleTime: 30 * 60_000 })
+  const core = useQuery({ queryKey: qk.coreProfile, queryFn: getAgentCoreProfile, enabled: secondaryReady, staleTime: 5 * 60_000 })
+  const candidates = useQuery({ queryKey: qk.memoryCandidates, queryFn: listAgentMemoryCandidates, enabled: secondaryReady, staleTime: 60_000 })
 
   const writeActions = useMemo(
     () => (brief.data?.next_actions ?? []).filter(a => WRITE_ACTIONS.includes(a.id)).slice(0, 2),
@@ -148,6 +179,7 @@ export function useTodayData() {
     queries: writeActions.map(a => ({
       queryKey: ['agent', 'action-draft', a.id, brief.data?.generated_at],
       queryFn: () => getAgentActionDraft(a.id),
+      enabled: secondaryReady,
       staleTime: 5 * 60_000,
     })),
   })
@@ -158,26 +190,42 @@ export function useTodayData() {
   )
 
   const availability = deriveTodayAvailability({ dashboard, goals: ctx, tasks, reviews })
+  // Goal context is enabled after first paint, so a still-loading context must
+  // not hide recommendations that the core three already support. A real
+  // goal-context error keeps the previous "don't guess" behavior.
+  const recommendationsReady = availability.recommendationsReady
+    || (availability.criticalStates.goals === 'loading'
+      && availability.criticalStates.dashboard === 'ready'
+      && availability.criticalStates.tasks === 'ready'
+      && availability.criticalStates.reviews === 'ready')
   const plan = useMemo<ReturnType<typeof buildToday>>(
-    () => availability.recommendationsReady
+    () => recommendationsReady
       ? buildToday(dashboard.data, ctx.data, brief.data?.next_actions ?? [], reviews.data ?? [], tasks.data ?? [], sources)
       : { candidates: [], extras: [], minimumDone: false, setup: null },
-    [availability.recommendationsReady, dashboard.data, ctx.data, brief.data, reviews.data, tasks.data, sources],
+    [recommendationsReady, dashboard.data, ctx.data, brief.data, reviews.data, tasks.data, sources],
   )
 
   const queue: QueueItem[] = useMemo(() => buildQueue(tasks.data ?? [], reviews.data ?? []), [tasks.data, reviews.data])
 
   const draftCards: DraftCard[] = useMemo(() => {
     const out: DraftCard[] = []
+    const normalizeTitle = (value: string) => value.trim().toLowerCase().replace(/\s+/g, ' ')
+    const activeTaskTitles = new Set(
+      (tasks.data ?? [])
+        .filter(t => t.status === 'pending' || t.status === 'in_progress')
+        .map(t => normalizeTitle(t.title)),
+    )
     drafts.forEach((q, i) => {
       const res = q.data
       const action = writeActions[i]
       if (!res || !action || !res.requires_confirmation || res.draft.operation !== 'create_task') return
+      const title = res.draft.title || action.title
+      if (activeTaskTitles.has(normalizeTitle(title))) return
       out.push({
         id: `${action.id}:${res.draft.title}`,
         actionId: action.id,
         kind: '任务',
-        title: res.draft.title || action.title,
+        title,
         body: sentence([
           res.draft.description,
           res.draft.estimated_minutes ? `预计 ${res.draft.estimated_minutes} 分钟` : '',
@@ -188,7 +236,7 @@ export function useTodayData() {
       })
     })
     return out
-  }, [drafts, writeActions, sources])
+  }, [drafts, writeActions, sources, tasks.data])
 
   const memories = useMemo(() => {
     const groups = parseCoreProfile(core.data)
@@ -205,7 +253,10 @@ export function useTodayData() {
     ctx,
     brief,
     tasks,
+    goalTasks,
     reviews,
+    courses,
+    nextAction,
     week,
     quote,
     candidates,
@@ -217,20 +268,23 @@ export function useTodayData() {
     memories,
     dailyLimit,
     setDailyLimit,
+    secondaryReady,
     loading,
     error,
     criticalStates: availability.criticalStates,
-    recommendationsReady: availability.recommendationsReady,
+    recommendationsReady,
     queueKnownEmpty: availability.queueKnownEmpty,
-    tasksAllDone: availability.recommendationsReady && (tasks.data?.length ?? 0) > 0
+    tasksAllDone: recommendationsReady && (tasks.data?.length ?? 0) > 0
       && tasks.data!.every(task => task.status === 'completed'),
-    reviewsDone: availability.recommendationsReady && reviews.data?.length === 0,
+    reviewsDone: recommendationsReady && reviews.data?.length === 0,
     refetchAll: () => {
       void dashboard.refetch()
       void ctx.refetch()
       void brief.refetch()
       void tasks.refetch()
       void reviews.refetch()
+      void courses.refetch()
+      void nextAction.refetch()
     },
   }
 }

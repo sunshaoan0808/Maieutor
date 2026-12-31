@@ -1,0 +1,111 @@
+.lesson {
+  --glass-top: #e5f8ef;
+  --glass-base: #65ada4;
+  --paper: #fffdf7;
+  --slice: #d9562c;
+  --wire: #154c49;
+  position: relative;
+  isolation: isolate;
+  margin: 0;
+  min-width: 0;
+  color: var(--wire);
+}
+:global([data-mx-theme='dark']) .lesson {
+  --glass-top: #3b746b;
+  --glass-base: #224842;
+  --wire: #b7e6d8;
+  --paper: #222522;
+  --slice: #ff985c;
+}
+.lesson::before {
+  content: '';
+  position: absolute;
+  inset: -18% -23%;
+  background: radial-gradient(ellipse at 43% 48%, #56b5a440, transparent 59%),
+              radial-gradient(ellipse at 77% 63%, #f7b75729, transparent 42%);
+  pointer-events: none;
+  z-index: -1;
+}
+.lesson::after {
+  content: '';
+  position: absolute;
+  inset: -10% -22%;
+  background: radial-gradient(currentColor .8px, transparent 1px) center / 18px 18px;
+  mask-image: radial-gradient(ellipse, black 22%, transparent 70%);
+  opacity: .22;
+  z-index: -1;
+  pointer-events: none;
+}
+.question {
+  position: relative;
+  text-wrap: balance;
+  margin: 0 2% -1.25rem auto;
+  width: fit-content;
+  padding: .75rem 1.2rem;
+  font-weight: 570;
+  background: #174d46;
+  color: #fffef8;
+  box-shadow: 0 10px 30px #10383222;
+  border-radius: 1.45rem 1.45rem .25rem 1.45rem;
+  font-size: clamp(.95rem, 1.25vw, 1.1rem);
+}
+.drawing {
+  display: block;
+  width: 100%;
+  touch-action: pan-y;
+  overflow: visible;
+  cursor: grab;
+  user-select: none;
+  border-radius: 20%;
+}
+.drawing:active { cursor: grabbing; }
+.drawing text { font: 550 16px var(--mx-font-sans); fill: currentColor; }
+.note {
+  position: relative;
+  width: min(89%, 29rem);
+  margin: -.6rem 0 0 3%;
+  border-radius: .35rem 1.45rem 1.45rem;
+  padding: 1.15rem 1.25rem .7rem;
+  background: color-mix(in srgb, var(--paper) 95%, transparent);
+  border: 1px solid color-mix(in srgb, currentColor 14%, transparent);
+  box-shadow: 0 20px 50px -18px #29372830, 0 3px 5px #29372809;
+}
+.note p,.controls,.controls span,.controls button,.note p span { display: flex; align-items: center; }
+.note p { gap: .8rem; color: var(--mx-text); font-weight: 520; line-height: 1.55; font-size: clamp(.92rem, 1.17vw, 1.04rem); text-wrap: balance; }
+.note p:lang(en) { min-height: 3.1em; }
+.note p span { background: #242420; color: #fff; width: 1.85rem; height: 1.85rem; flex: none; border-radius: .55rem; justify-content: center; }
+.controls { gap: .9rem; margin-top: .45rem; }
+.controls span { gap: .35rem; font-size: var(--mx-type-caption); white-space: nowrap; }
+.controls button { justify-content: center; background: transparent; color: currentColor; width: 2.25rem; height: 2.25rem; margin-left: -.2rem; border: 0; border-radius: 50%; flex: none; }
+.controls button:hover { background: var(--mx-hover); }
+.controls input {
+  --rail: linear-gradient(90deg,var(--wire) var(--progress),var(--mx-border-strong) var(--progress));
+  flex: 1;
+  min-width: 0;
+  height: 2.6rem;
+  touch-action: pan-y;
+  cursor: ew-resize;
+  appearance: none;
+  margin: 0;
+  background: transparent;
+}
+.controls input::-webkit-slider-runnable-track { height: 4px; border-radius: 4px; background: var(--rail); }
+.controls input::-moz-range-track { height: 4px; border-radius: 4px; background: var(--rail); }
+.controls input::-webkit-slider-thumb {
+  appearance: none; width: 19px; height: 19px; margin-top: -7.5px; border: 3px solid var(--paper);
+  border-radius: 50%; background: var(--slice); box-shadow: 0 0 0 1px var(--slice), 0 2px 6px #2222;
+}
+.controls input::-moz-range-thumb {
+  width: 13px; height: 13px; border: 3px solid var(--paper); border-radius: 50%; background: var(--slice);
+  box-shadow: 0 0 0 1px var(--slice), 0 2px 6px #2222;
+}
+@media (max-width: 900px) {
+  .lesson { width: min(100%, 34rem); margin-inline: auto; }
+}
+@media (max-width: 540px) {
+  .question { margin: 0 0 0 auto; padding: .62rem .95rem; font-size: .9rem; }
+  .drawing text { font-size: 21px; }
+  .note { width: 100%; margin: 0; padding: .85rem .85rem .35rem; }
+  .note p { font-size: .87rem; gap: .55rem; min-height: 3.1em; }
+  .controls { gap: .7rem; margin-top: .15rem; }
+}

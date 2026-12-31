@@ -21,8 +21,16 @@ export const accountApi = {
       method: 'POST', body: JSON.stringify({ password, confirm_username: confirmUsername }),
     }),
   listExports: () => apiFetch<AccountExportJob[]>('/api/account/export'),
-  startExport: () => apiFetch<AccountExportJob>('/api/account/export', { method: 'POST' }),
-  async downloadExport(jobId: number): Promise<void> {
+  startExport: () => apiFetch<AccountExportJob>('/api/account/export', {
+    method: 'POST', body: JSON.stringify({ kind: 'account' }),
+  }),
+  startStudyVaultExport: () => apiFetch<AccountExportJob>('/api/account/export', {
+    method: 'POST', body: JSON.stringify({ kind: 'study_vault' }),
+  }),
+  startKnowledgeWikiExport: () => apiFetch<AccountExportJob>('/api/account/export', {
+    method: 'POST', body: JSON.stringify({ kind: 'knowledge_wiki' }),
+  }),
+  async downloadExport(jobId: number, filenamePrefix = 'maieutor-export'): Promise<void> {
     const response = await fetch('/api/account/export/' + encodeURIComponent(jobId) + '/download', {
       credentials: 'include', cache: 'no-store',
     })
@@ -32,7 +40,7 @@ export const accountApi = {
     try {
       const link = document.createElement('a')
       link.href = url
-      link.download = 'maieutor-export-' + new Date().toISOString().slice(0, 10).replace(/-/g, '') + '.zip'
+      link.download = filenamePrefix + '-' + new Date().toISOString().slice(0, 10).replace(/-/g, '') + '.zip'
       document.body.appendChild(link)
       link.click()
       link.remove()

@@ -23,6 +23,16 @@ import { getApiErrorMessage } from '../../../services/apiClient'
 import { formatStamp } from '../../../lib/dates'
 import { useSourceCodeUrl } from '../../../app/useSourceCodeUrl'
 import { tr } from '../../../i18n'
+import { useAuthStore } from '../../../stores/authStore'
+import {
+  SYS_NOTIF_KEY,
+  SYS_UPDATE_AUTO_CHECK_KEY,
+  SYS_UPDATE_INTERVAL_MIN_KEY,
+  isAutoUpdateCheckEnabled,
+  isBrowserNotificationsEnabled,
+  readUpdateIntervalMinutes,
+  writeSystemPref,
+} from '../../../services/systemPreferences'
 import { Group, Row, Rows, settingsStyles as s } from '../SettingsDialog'
 
 const LAST_KEY = 'sys_update_last'
@@ -37,15 +47,22 @@ function readLast(): SystemUpdateInfo | null {
 }
 
 export function SystemSection() {
+  const userId = useAuthStore(st => st.user?.id ?? null)
   const sourceCodeUrl = useSourceCodeUrl()
   const version = useQuery({ queryKey: ['system', 'version'], queryFn: getSystemVersion, staleTime: Infinity })
   const desktop = isDesktopUpdaterAvailable()
   const [info, setInfo] = useState<SystemUpdateInfo | null>(readLast)
   const [desk, setDesk] = useState<DesktopUpdateState | null>(null)
   const [checking, setChecking] = useState(false)
-  const [autoCheck, setAutoCheck] = useState(() => localStorage.getItem('sys_update_auto_check') !== 'false')
-  const [interval, setIntervalMin] = useState(() => localStorage.getItem('sys_update_interval_min') || '360')
-  const [notif, setNotif] = useState(() => localStorage.getItem('sys_notif') !== 'false')
+  const [autoCheck, setAutoCheck] = useState(() => isAutoUpdateCheckEnabled(userId))
+  const [interval, setIntervalMin] = useState(() => String(readUpdateIntervalMinutes(userId)))
+  const [notif, setNotif] = useState(() => isBrowserNotificationsEnabled(userId))
+
+  useEffect(() => {
+    setAutoCheck(isAutoUpdateCheckEnabled(userId))
+    setIntervalMin(String(readUpdateIntervalMinutes(userId)))
+    setNotif(isBrowserNotificationsEnabled(userId))
+  }, [userId])
 
   useEffect(() => {
     if (!desktop) return
@@ -71,10 +88,10 @@ export function SystemSection() {
 
   const saveUpdatePrefs = async () => {
     const minutes = String(Math.max(5, Math.min(1440, Number(interval) || 360)))
-    localStorage.setItem('sys_update_auto_check', String(autoCheck))
-    localStorage.setItem('sys_update_interval_min', minutes)
-    localStorage.setItem('sys_notif', String(notif))
-    window.dispatchEvent(new StorageEvent('storage', { key: 'sys_update_auto_check', newValue: String(autoCheck) }))
+    const autoCheckKey = writeSystemPref(SYS_UPDATE_AUTO_CHECK_KEY, String(autoCheck), userId)
+    writeSystemPref(SYS_UPDATE_INTERVAL_MIN_KEY, minutes, userId)
+    writeSystemPref(SYS_NOTIF_KEY, String(notif), userId)
+    window.dispatchEvent(new StorageEvent('storage', { key: autoCheckKey, newValue: String(autoCheck) }))
     if (desktop) await setDesktopUpdateSettings({ autoCheck, intervalMinutes: Number(minutes) }).catch(() => undefined)
     if (notif && 'Notification' in window && Notification.permission === 'default') void Notification.requestPermission()
     toast.success('已保存')
@@ -119,7 +136,7 @@ export function SystemSection() {
                 {desk?.phase === 'downloading' ? `下载中 ${Math.round(desk.progressPercent ?? 0)}%` : '下载并安装'}
               </Button>
             ) : openUrl ? (
-              <Button size="sm" variant="primary" icon={<Download />} onClick={() => window.open(openUrl, '_blank', 'noopener')}>
+              <Button size="sm" variant="primary" icon={<Download />} onClick={() => window.open(openUrl, '_blank', 'noopener,noreferrer')}>
                 {info?.download_url ? '下载更新' : '查看更新'}
               </Button>
             ) : undefined

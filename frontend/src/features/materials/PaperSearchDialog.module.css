@@ -1,0 +1,156 @@
+.wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.searchRow {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 8px;
+  align-items: center;
+}
+
+.error {
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--mx-danger-soft, rgba(220, 38, 38, 0.1));
+  color: var(--mx-danger, #b91c1c);
+  font-size: 13px;
+}
+
+.hint {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 18px 12px;
+  color: var(--mx-text-muted, #64748b);
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+.hint svg {
+  width: 16px;
+  height: 16px;
+  flex: none;
+  margin-top: 2px;
+}
+
+.state {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 24px 12px;
+  color: var(--mx-text-muted, #64748b);
+  font-size: 13px;
+}
+
+.spin {
+  width: 16px;
+  height: 16px;
+  animation: spin 0.9s linear infinite;
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.results {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  max-height: min(52vh, 460px);
+  overflow-y: auto;
+  padding-right: 2px;
+}
+
+.item {
+  padding: 12px;
+  border: 1px solid var(--mx-border, #e2e8f0);
+  border-radius: 10px;
+  background: var(--mx-surface, transparent);
+}
+
+.itemMain {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.title {
+  color: var(--mx-text, inherit);
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.45;
+  text-decoration: none;
+}
+
+.title:hover {
+  text-decoration: underline;
+}
+
+.meta {
+  color: var(--mx-text-muted, #64748b);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.abstract {
+  margin: 0;
+  color: var(--mx-text-muted, #64748b);
+  font-size: 12.5px;
+  line-height: 1.55;
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.itemActions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 4px;
+}
+
+.noPdf {
+  color: var(--mx-text-muted, #64748b);
+  font-size: 12px;
+}
+
+.openLink {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--mx-text-muted, #64748b);
+  font-size: 12px;
+  text-decoration: none;
+}
+
+.openLink:hover {
+  color: var(--mx-text, inherit);
+  text-decoration: underline;
+}
+
+.openLink svg {
+  width: 12px;
+  height: 12px;
+}
+
+@media (max-width: 520px) {
+  .searchRow {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .results {
+    max-height: none;
+  }
+}

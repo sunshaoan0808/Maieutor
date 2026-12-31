@@ -255,7 +255,7 @@ class MemoryV2Tests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(again["upserts"], 5)
         self.assertEqual(len(index.entries), 10)
 
-    async def test_covered_history_is_not_loaded_but_remains_available(self):
+    async def test_legacy_watermark_does_not_hide_originals(self):
         from app.services.coach_chat_store import load_coach_history
         async with self.factory() as db:
             conv, first = await self.conversation(db, text="needle original")
@@ -265,7 +265,7 @@ class MemoryV2Tests(unittest.IsolatedAsyncioTestCase):
                                        covers_until_message_id=first.id))
             await db.flush()
             history = await load_coach_history(db, 1, conv.id)
-            self.assertEqual([m.id for m in history], [newer.id])
+            self.assertEqual([m.id for m in history], [first.id, newer.id])
             source = await source_documents(db, 1, ContextRequest("", now=NOW), sources=[f"message:{first.id}"])
             self.assertEqual(source[0].content["text"], "needle original")
 

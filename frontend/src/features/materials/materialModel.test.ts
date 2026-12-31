@@ -93,12 +93,15 @@ describe('length helpers', () => {
 })
 
 describe('checkUpload', () => {
-  it('accepts supported files and explains rejections', () => {
+  it('accepts supported files including txt and images, and explains rejections', () => {
     expect(checkUpload({ name: 'a.PDF', size: 10 }).ok).toBe(true)
+    expect(checkUpload({ name: 'notes.txt', size: 10 }).ok).toBe(true)
+    expect(checkUpload({ name: 'diagram.png', size: 10 }).ok).toBe(true)
     expect(checkUpload({ name: 'old.doc', size: 10 }).reason).toContain('.docx')
-    expect(checkUpload({ name: 'x.png', size: 10 }).ok).toBe(false)
+    expect(checkUpload({ name: 'app.exe', size: 10 }).ok).toBe(false)
     expect(checkUpload({ name: 'e.md', size: 0 }).reason).toContain('空文件')
     expect(checkUpload({ name: 'big.pdf', size: 201 * 1024 * 1024 }).reason).toContain('200 MB')
+    expect(checkUpload({ name: 'huge.png', size: 51 * 1024 * 1024 }).reason).toContain('50 MB')
   })
 })
 
@@ -178,5 +181,82 @@ describe('LP4 backend/frontend outline parity', () => {
     expect(outlineOf(source).map(item => item.text)).toEqual(
       ['第一部分 导论', '第二部分 理论', '第三部分 实践'],
     )
+  })
+})
+
+describe('readinessOf + 解析质检', () => {
+  const projection = { status: 'ready', chunk_count: 4, vector_chunk_count: 4, last_error: '' }
+
+  it('质检正常时只补准确率，不改标签', () => {
+    const ready = readinessOf({
+      content_status: 'extracted',
+      retrieval_projection: projection as never,
+      extraction_report: {
+        verdict: 'ok',
+        text: { han_chars: 168073, rare_hits: 43, rare_ratio: 0.00026 },
+        repair: { applied: true, rules: 72, total: 349 },
+      },
+    })
+    expect(ready.key).toBe('ready')
+    expect(ready.detail).toContain('文本准确率 99.97%')
+    expect(ready.detail).toContain('已自动修正 349 处')
+  })
+
+  it('坏字率超阈值时改标签并转警告', () => {
+    const review = readinessOf({
+      content_status: 'extracted',
+      retrieval_projection: projection as never,
+      extraction_report: { verdict: 'needs_review', text: { rare_ratio: 0.0947 } },
+    })
+    expect(review.label).toBe('解析需复核')
+    expect(review.tone).toBe('warning')
+    expect(review.detail).toContain('错字率 9.47%')
+  })
+
+  it('没有体检报告时行为与改动前一致', () => {
+    const plain = readinessOf({ content_status: 'extracted', retrieval_projection: projection as never })
+    expect(plain.detail).not.toContain('准确率')
+  })
+})
+
+describe('outlineOf PDF plain-text headings', () => {
+  it('keeps only chapter and section PDF headings, dropping paragraph numbering', () => {
+    const text = '[第 1 页]\n第 1 章 表面组装\n1.1 电子封装工程\n正文\n\n1．概述\n正文\n\n1）工艺特点\n正文\n\n（1）焊料\n正文'
+    const pdfEntries = outlineOf(text).filter(entry => entry.id)
+    expect(pdfEntries.map(entry => [entry.level, entry.text])).toEqual([
+      [1, '第 1 章 表面组装'],
+      [2, '1.1 电子封装工程'],
+    ])
+    expect(pdfEntries.every(entry => entry.headingIndex === null)).toBe(true)
+    const ids = pdfEntries.map(entry => entry.id)
+    expect(new Set(ids).size).toBe(ids.length)
+    expect(outlineOf(text).map(entry => entry.id)).toEqual(outlineOf(text).map(entry => entry.id))
+  })
+
+  it('keeps markdown headings and drops plain paragraph numbering', () => {
+    const text = '# 顶层\n\n1.2 小节\n正文\n\n## 二级\n\n1．段落枚举'
+    expect(outlineOf(text).map(entry => [entry.level, entry.text])).toEqual([
+      [1, '顶层'],
+      [2, '1.2 小节'],
+      [2, '二级'],
+    ])
+  })
+
+  it('does not duplicate a plain chapter line already detected as a text chapter', () => {
+    const text = '第一章 概览\n正文\n第二章 深入'
+    expect(outlineOf(text).map(entry => [entry.level, entry.text])).toEqual([
+      [2, '第一章 概览'],
+      [2, '第二章 深入'],
+    ])
+  })
+
+  it('truncates PDF headings with max while keeping their order', () => {
+    const text = Array.from({ length: 10 }, (_, i) => `1.${i + 1} 标题${i + 1}`).join('\n')
+    expect(outlineOf(text, 3).map(entry => entry.text)).toEqual([
+      '1.1 标题1',
+      '1.2 标题2',
+      '1.3 标题3',
+    ])
+    expect(outlineOf(text, 0)).toEqual([])
   })
 })

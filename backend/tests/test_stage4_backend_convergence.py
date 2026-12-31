@@ -125,6 +125,20 @@ async def test_alias_and_canonical_routes_use_owner_connection_and_pinned_model(
 
 
 @pytest.mark.asyncio
+async def test_stale_scenario_route_model_falls_back_to_connection_default(db):
+    db.add(AIRoutingSetting(user_id=1, scenario="chat_main", provider_name="routed",
+                            model="removed-model"))
+    db.add(AIProviderSetting(user_id=1, provider_name="routed", display_name="route",
+        api_key=encrypt_secret("synthetic-test-key"), credential_source="user", model="good-model",
+        available_models='["good-model"]', base_url="https://example.test/v1", is_active=True))
+    await db.commit()
+    with patch("app.utils.outbound_url.validate_ai_provider_url",
+               AsyncMock(return_value="https://example.test/v1")):
+        provider = await AIProviderFactory.create_provider(db=db, user_id=1, scenario="chat_main")
+    assert (provider.provider_name, provider.model) == ("routed", "good-model")
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("route_kind", ["missing", "follow_default", "disabled"])
 async def test_alias_preserves_default_and_disabled_connection_behavior(db, route_kind):
     db.add(AIProviderSetting(user_id=1, provider_name="default", display_name="default",

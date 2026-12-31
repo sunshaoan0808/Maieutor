@@ -121,10 +121,13 @@ export async function continueExecutionFromCheckpoint(
   onDone: () => void,
   onError: (message: string) => void,
   onExecutionEvent?: (event: AgentExecutionEvent) => void,
+  selection?: { providerName?: string; model?: string },
 ): Promise<void> {
   return sendMessageStream({
     message: '',
     conversationId,
+    providerName: selection?.providerName,
+    model: selection?.model,
     resumeSourceTurnId: sourceTurnId,
     callbacks: {
       onChunk,
@@ -167,7 +170,11 @@ export interface ConsultedSources {
 
 export interface ChatMessage {
   id?: number
+  retry_action?: Pick<SendMessageStreamParams, 'action' | 'skillId' | 'materialIds'>
   ui_blocks?: unknown
+  block_sync?: { state: 'pending' | 'missing'; expected: ChatBlockRef[]; error?: string }
+  question_card_available?: boolean
+  roadmap_preview_path?: string
   drafts?: ChatActionDraft[]
   memory_events?: MemoryEvent[]
   consulted?: ConsultedSources
@@ -228,10 +235,27 @@ export interface WebSearchResult {
   merged_from_providers?: string[]
 }
 
+export interface ChatStreamErrorMeta {
+  code?: string
+  upstreamStatus?: number | null
+  providerName?: string
+  model?: string
+}
+
+export interface ChatBlockRef {
+  block_id: string
+  kind: 'question_set' | 'mindmap' | 'teaching_demo'
+}
+
+export function convertMessageToQuestionCard(messageId: number): Promise<{ status: 'presented'; block_id: string }> {
+  return apiFetch(`/api/chat/messages/${messageId}/question-card`, { method: 'POST', quiet: true })
+}
+
 export interface SendMessageStreamCallbacks {
   onChunk: (chunk: string) => void
   onDone: () => void
   onError: (error: string) => void
+  onErrorDetail?: (meta: ChatStreamErrorMeta) => void
   onMaterialsDetected?: (materials: DetectedMaterial[]) => void
   onMemoryIndicators?: (memories: MemoryIndicator[]) => void
   onNoteContextIndicators?: (notes: NoteContextIndicator[]) => void
@@ -240,24 +264,33 @@ export interface SendMessageStreamCallbacks {
   onWebSearchNotice?: (notice: string) => void
   onToolProcess?: (event: ToolProcessEntry & { type: string; reason?: string }) => void
   onDraftCreated?: (draft: ChatActionDraft) => void
+  onUiBlockCreated?: (event: ChatBlockRef & { conversation_id: number; turn_id: string; message_id?: number }) => void
+  onQuestionCardAvailable?: (event: { conversation_id: number; turn_id: string; message_id: number }) => void
+  onRoadmapDraftReady?: (event: { turn_id: string; preview_path: string }) => void
+  onActionProgress?: (message: string) => void
   onMemoryCreated?: (memory: { id: number; status: string; value: string }) => void
   onStudySession?: (session: { id: number } | null) => void
   onTurnId?: (turnId: string) => void
   onExecutionEvent?: (event: AgentExecutionEvent) => void
+  onActionResult?: (result: { tool: string; status: string }) => void
   onSteerApplied?: (event: { message: string; round?: number }) => void
   onThinkingDelta?: (text: string) => void
+  onTitleUpdated?: (title: string, conversationId?: number) => void
 }
 
 export interface SendMessageStreamParams {
   message: string
+  replaceReplyId?: number
   conversationId?: number
   materialIds?: number[]
   imageData?: string[]
   studySessionId?: number
   chatMode?: string
   skillId?: string
+  action?: 'mindmap'
   providerName?: string
   model?: string
+  reasoningEffort?: 'low' | 'medium' | 'high' | 'xhigh' | 'max'
   webSearchEnabled?: boolean
   webSearchMode?: WebSearchMode
   webSearchProviderName?: string
@@ -272,14 +305,17 @@ export interface SendMessageStreamParams {
  */
 export async function sendMessageStream({
   message,
+  replaceReplyId,
   conversationId,
   materialIds,
   imageData,
   studySessionId,
   chatMode,
   skillId,
+  action,
   providerName,
   model,
+  reasoningEffort,
   webSearchEnabled,
   webSearchMode,
   webSearchProviderName,
@@ -292,6 +328,7 @@ export async function sendMessageStream({
     onChunk,
     onDone,
     onError,
+    onErrorDetail,
     onMaterialsDetected,
     onMemoryIndicators,
     onNoteContextIndicators,
@@ -304,8 +341,10 @@ export async function sendMessageStream({
     onStudySession,
     onTurnId,
     onExecutionEvent,
+    onActionResult,
     onSteerApplied,
     onThinkingDelta,
+    onTitleUpdated,
   } = callbacks
   const session = captureApiSession()
   try {
@@ -314,8 +353,10 @@ export async function sendMessageStream({
       message,
     }
     if (!resumeSourceTurnId) onTurnId?.(payload.turn_id)
+    if (replaceReplyId) payload.replace_reply_id = replaceReplyId
     if (steerRedirect) payload.steer_redirect = true
-    if (skillId) payload.skill_id = skillId
+    if (action) payload.action = action
+    else if (skillId) payload.skill_id = skillId
     if (materialIds && materialIds.length > 0) {
       payload.material_ids = materialIds
     }
@@ -337,6 +378,9 @@ export async function sendMessageStream({
     if (model) {
       payload.model = model
     }
+    if (reasoningEffort) {
+      payload.reasoning_effort = reasoningEffort
+    }
     if (typeof webSearchEnabled === 'boolean') {
       payload.web_search_enabled = webSearchEnabled
     }
@@ -353,7 +397,13 @@ export async function sendMessageStream({
       : '/api/chat/send'
     if (resumeSourceTurnId && !conversationId) throw new Error('恢复执行需要原始对话')
     const requestBody = resumeSourceTurnId
-      ? { conversation_id: conversationId, confirm_new_model_call: true }
+      ? {
+          conversation_id: conversationId,
+          confirm_new_model_call: true,
+          ...(providerName ? { provider_name: providerName } : {}),
+          ...(model ? { model } : {}),
+          ...(reasoningEffort ? { reasoning_effort: reasoningEffort } : {}),
+        }
       : payload
     const res = await fetch(endpoint, {
       method: 'POST',
@@ -389,6 +439,14 @@ export async function sendMessageStream({
         return
       }
       const code = detail?.code === 'AI_PROVIDER_NOT_CONFIGURED' ? undefined : detail?.code
+      const resolvedProvider = typeof detail?.provider_name === 'string' ? detail.provider_name : providerName
+      const resolvedModel = typeof detail?.model === 'string' ? detail.model : model
+      onErrorDetail?.({
+        code: typeof detail?.code === 'string' ? detail.code : undefined,
+        upstreamStatus: typeof detail?.upstream_status === 'number' ? detail.upstream_status : null,
+        providerName: resolvedProvider,
+        model: resolvedModel,
+      })
       onError(modelFailureMessage(code, typeof detail === 'string' ? detail : detail?.message, detail?.upstream_status))
       return
     }
@@ -455,12 +513,40 @@ export async function sendMessageStream({
           onDraftCreated?.(parsed.draft as ChatActionDraft)
           return null
         }
+        if (parsed.type === 'ui_block_created') {
+          if ((parsed.kind === 'question_set' || parsed.kind === 'mindmap' || parsed.kind === 'teaching_demo') && typeof parsed.block_id === 'string' && parsed.block_id) {
+            callbacks.onUiBlockCreated?.(parsed)
+          }
+          return null
+        }
+        if (parsed.type === 'question_card_available') {
+          if (Number.isSafeInteger(parsed.message_id) && parsed.message_id > 0) callbacks.onQuestionCardAvailable?.(parsed)
+          return null
+        }
+        if (parsed.type === 'roadmap_draft_ready') {
+          if (typeof parsed.preview_path === 'string') callbacks.onRoadmapDraftReady?.(parsed)
+          return null
+        }
+        if (parsed.type === 'action_progress') {
+          if (typeof parsed.message === 'string' && parsed.message.trim()) callbacks.onActionProgress?.(parsed.message.trim())
+          return null
+        }
+        if (parsed.type === 'action_result') {
+          if (typeof parsed.tool === 'string' && typeof parsed.status === 'string') {
+            onActionResult?.({ tool: parsed.tool, status: parsed.status })
+          }
+          return null
+        }
         if (['run_started', 'phase_started', 'run_completed', 'run_failed', 'run_cancelled', 'confirmation_required'].includes(parsed.type)) {
           onExecutionEvent?.(parsed as AgentExecutionEvent)
           return null
         }
         if (parsed.type === 'thinking_delta' && typeof parsed.text === 'string') {
           if (parsed.text) onThinkingDelta?.(parsed.text)
+          return null
+        }
+        if (parsed.type === 'conversation_title' && typeof parsed.title === 'string' && parsed.title.trim()) {
+          onTitleUpdated?.(parsed.title.trim(), typeof parsed.conversation_id === 'number' ? parsed.conversation_id : undefined)
           return null
         }
         if (parsed.type === 'steer_applied') {
@@ -474,9 +560,23 @@ export async function sendMessageStream({
         if (parsed.error || parsed.type === 'error') {
           const detail = typeof parsed.error === 'object' ? parsed.error : parsed
           const message = typeof parsed.error === 'string' ? parsed.error : detail?.message
+          const code = detail?.code ?? parsed.code
+          const upstreamStatus = detail?.upstream_status ?? parsed.upstream_status
+          const resolvedProvider = typeof detail?.provider_name === 'string'
+            ? detail.provider_name
+            : (typeof parsed.provider_name === 'string' ? parsed.provider_name : providerName)
+          const resolvedModel = typeof detail?.model === 'string'
+            ? detail.model
+            : (typeof parsed.model === 'string' ? parsed.model : model)
           const onErrorMessage = typeof message === 'string' && message.startsWith('AI 回复已生成，但消息保存失败。')
             ? tr('AI 回复已生成，但消息保存失败。请重试，本次回复未确认持久化。')
-            : modelFailureMessage(detail?.code ?? parsed.code, message, detail?.upstream_status ?? parsed.upstream_status)
+            : modelFailureMessage(code, message, upstreamStatus)
+          onErrorDetail?.({
+            code: typeof code === 'string' ? code : undefined,
+            upstreamStatus: typeof upstreamStatus === 'number' ? upstreamStatus : null,
+            providerName: resolvedProvider,
+            model: resolvedModel,
+          })
           onError(onErrorMessage)
           return 'error'
         }
@@ -523,4 +623,21 @@ export async function sendMessageStream({
     }
     onError(modelFailureMessage(e instanceof TypeError ? 'network_error' : undefined, e?.message))
   }
+}
+
+export async function updateMindmapUiBlock(
+  blockId: string,
+  payload: {
+    title?: string
+    root: unknown
+    relations: unknown[]
+    mermaid_source: string
+    node_count?: number
+    max_depth?: number
+  },
+): Promise<{ ok: boolean; block_id: string; version: number; payload: Record<string, unknown> }> {
+  return apiFetch(`/api/conversations/ui-blocks/${encodeURIComponent(blockId)}`, {
+    method: 'PATCH',
+    body: JSON.stringify(payload),
+  })
 }

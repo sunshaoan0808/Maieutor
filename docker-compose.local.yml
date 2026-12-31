@@ -2,9 +2,11 @@
 # Keep this separate so the public deployment never publishes an app port.
 services:
   backend:
+    environment:
+      ALLOW_PRIVATE_AI_ENDPOINTS: ${ALLOW_PRIVATE_AI_ENDPOINTS:-false}
     extra_hosts:
       - "host.docker.internal:host-gateway"
 
   frontend:
     ports:
-      - "80:80"
+      - "127.0.0.1:80:80"

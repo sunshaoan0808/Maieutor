@@ -7,8 +7,10 @@ import { qk } from '../../app/queryClient'
 import { getCurrentStudySession } from '../../services/studySessionApi'
 import { getLocale } from '../../i18n'
 import { useNavigate } from 'react-router-dom'
-import { Maximize2, SlidersHorizontal, X } from 'lucide-react'
-import { IconButton } from '../../ui'
+import { Lightbulb, Loader2, Maximize2, SlidersHorizontal, X } from 'lucide-react'
+import { IconButton, toast } from '../../ui'
+import { getApiErrorMessage } from '../../services/apiClient'
+import { fetchStuckHints, type StuckHint } from '../../services/stuckHintsApi'
 import { listConversations } from '../../services/conversationApi'
 import { getConversationPath } from '../../services/conversationRoute'
 import { CoachTurn, UserTurn } from '../coach/Turns'
@@ -70,9 +72,39 @@ export function QuickChat({ userId, style, onBusy, onSwitchToSide, onClose }: {
   const [resolving, setResolving] = useState(conversationId === null)
   const context = useCompanion(st => st.context)
   const setContext = useCompanion(st => st.setContext)
+  const autoPrompt = useCompanion(st => st.autoPrompt)
+  const setAutoPrompt = useCompanion(st => st.setAutoPrompt)
   const orbName = useCompanion(st => st.orbName)
   const orbAvatarUrl = useCompanion(st => st.orbAvatarUrl)
   const orbStyle = useCompanion(st => st.orbStyle)
+  const chapterId = useCompanion(st => st.chapterId)
+  const [stuckOpen, setStuckOpen] = useState(false)
+  const [stuckLoading, setStuckLoading] = useState(false)
+  const [stuckHints, setStuckHints] = useState<StuckHint[]>([])
+
+  async function toggleStuckHints() {
+    if (chapterId == null || stuckLoading) return
+    if (stuckOpen) {
+      setStuckOpen(false)
+      return
+    }
+    setStuckLoading(true)
+    try {
+      const res = await fetchStuckHints(chapterId)
+      setStuckHints(res.hints)
+      setStuckOpen(true)
+    } catch (error) {
+      toast.error(getApiErrorMessage(error, '锦囊生成失败，请再点一次'))
+    } finally {
+      setStuckLoading(false)
+    }
+  }
+
+  function applyStuckHint(starter: string) {
+    // 半句留着后半句给学生自己补，不替他发送。
+    composerRef.current?.fill(starter)
+    composerRef.current?.focus()
+  }
   const displayName = orbName?.trim() || '教练'
   const composerRef = useRef<ComposerHandle>(null)
   const body = useRef<HTMLDivElement>(null)
@@ -100,6 +132,28 @@ export function QuickChat({ userId, style, onBusy, onSwitchToSide, onClose }: {
   }, [resolving, userId])
   useEffect(() => { onBusy(chat.busy) }, [chat.busy, onBusy])
   useEffect(() => () => onBusy(false), [onBusy])
+
+  // A button that opens chat with a specific starter question gets one immediate discussion turn.
+  // Wait until the day's conversation is resolved so the message is not lost or duplicated.
+  const autoSent = useRef<string | null>(null)
+  useEffect(() => {
+    if (!autoPrompt) autoSent.current = null
+  }, [autoPrompt])
+  useEffect(() => {
+    if (!autoPrompt || autoSent.current === autoPrompt) return
+    if (resolving || chat.loadingConversation || chat.busy) return
+    autoSent.current = autoPrompt
+    pinnedToBottom.current = true
+    void chat.sendDraft(context ? `关于「${context}」：${autoPrompt}` : autoPrompt, {
+      excludeStudySession: detached,
+      reasoningEffort: 'medium',
+    })
+      .then(sent => {
+        if (sent && context) setContext(null)
+        setAutoPrompt(null)
+      })
+      .catch(() => { setAutoPrompt(null) })
+  }, [autoPrompt, resolving, chat.loadingConversation, chat.busy, chat, context, detached, setContext, setAutoPrompt])
   useEffect(() => {
     const el = body.current
     if (!el || !pinnedToBottom.current) return
@@ -200,7 +254,7 @@ export function QuickChat({ userId, style, onBusy, onSwitchToSide, onClose }: {
                 conversationId={conversationId}
                 onResumed={chat.refreshConversation}
                 onConnectAI={() => useShell.getState().openSettings('ai')}
-                onRegenerate={m.failure && !chat.busy ? () => void chat.regenerate(i) : undefined}
+                onRegenerate={m.failure && !chat.busy ? () => void chat.regenerate(i, { excludeStudySession: detached }) : undefined}
                 drafts={m.drafts}
                 last={i === lastAssistant && !chat.busy}
                 context={
@@ -237,6 +291,37 @@ export function QuickChat({ userId, style, onBusy, onSwitchToSide, onClose }: {
         )}
       </div>
 
+      {chapterId != null && (
+        <div className={s.stuckBar}>
+          <button
+            type="button"
+            className={s.stuckToggle}
+            disabled={stuckLoading}
+            aria-expanded={stuckOpen}
+            onClick={() => void toggleStuckHints()}
+          >
+            {stuckLoading ? <Loader2 size={12} className={s.stuckSpin} aria-hidden /> : <Lightbulb size={12} aria-hidden />}
+            {stuckOpen ? '收起主意' : '卡住了，给我三条主意'}
+          </button>
+          {stuckOpen && stuckHints.length > 0 && (
+            <div className={s.stuckList}>
+              {stuckHints.map((hint, idx) => (
+                <button
+                  key={`${hint.title}-${idx}`}
+                  type="button"
+                  className={s.stuckCard}
+                  onClick={() => applyStuckHint(hint.starter)}
+                >
+                  <span className={s.stuckTitle}>{hint.title}</span>
+                  <span className={s.stuckWhy}>{hint.why}</span>
+                  <span className={s.stuckStarter}>「{hint.starter}」</span>
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
       <footer className={s.panelFoot}>
         {sessionId && !detached && <span className={s.chip} role="status">
           <span>{en
@@ -268,6 +353,7 @@ export function QuickChat({ userId, style, onBusy, onSwitchToSide, onClose }: {
               excludeStudySession: detached,
               ...(v.images.length ? { images: v.images } : {}),
               ...(v.providerName ? { providerName: v.providerName, model: v.model } : {}),
+              ...(v.reasoningEffort ? { reasoningEffort: v.reasoningEffort } : {}),
               ...(v.skillId ? { skillId: v.skillId } : {}),
               ...(v.webSearch === false ? { webSearch: false } : {}),
             })
@@ -279,6 +365,7 @@ export function QuickChat({ userId, style, onBusy, onSwitchToSide, onClose }: {
               excludeStudySession: detached,
               ...(v.images.length ? { images: v.images } : {}),
               ...(v.providerName ? { providerName: v.providerName, model: v.model } : {}),
+              ...(v.reasoningEffort ? { reasoningEffort: v.reasoningEffort } : {}),
               ...(v.skillId ? { skillId: v.skillId } : {}),
               ...(v.webSearch === false ? { webSearch: false } : {}),
             })
@@ -296,6 +383,7 @@ export function QuickChat({ userId, style, onBusy, onSwitchToSide, onClose }: {
               excludeStudySession: detached,
               ...(v.images.length ? { images: v.images } : {}),
               ...(v.providerName ? { providerName: v.providerName, model: v.model } : {}),
+              ...(v.reasoningEffort ? { reasoningEffort: v.reasoningEffort } : {}),
               ...(v.skillId ? { skillId: v.skillId } : {}),
               ...(v.webSearch === false ? { webSearch: false } : {}),
             })

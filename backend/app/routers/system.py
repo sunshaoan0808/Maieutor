@@ -8,6 +8,7 @@ from typing import Any, Optional
 import hashlib
 import hmac
 import json
+from urllib.parse import urlsplit
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Response
@@ -35,7 +36,25 @@ from app.models.question import Question, ReviewSchedule, WrongQuestion
 from app.models.user import User
 from app.services.knowledge_source_service import register_material_source, register_note_source
 from app.services.notification_service import record_notification
+from app.utils.error_safety import safe_exception_summary
 from app.utils.utc import to_utc_iso, utc_now_db
+
+MAX_UPDATE_MANIFEST_BYTES = 256 * 1024
+
+
+def _safe_https_update_url(raw: object) -> Optional[str]:
+    if not isinstance(raw, str):
+        return None
+    cleaned = raw.strip()
+    if not cleaned or len(cleaned) > 2000 or any(ch.isspace() or ord(ch) < 32 for ch in cleaned):
+        return None
+    try:
+        parsed = urlsplit(cleaned)
+    except ValueError:
+        return None
+    if parsed.scheme != "https" or not parsed.hostname or parsed.username is not None or parsed.password is not None:
+        return None
+    return cleaned
 
 router = APIRouter()
 
@@ -82,7 +101,8 @@ async def public_config(db: AsyncSession = Depends(get_db)) -> PublicConfigOut:
         ai_setup_guide_name=settings.AI_SETUP_GUIDE_NAME,
         ai_setup_guide_base_url=settings.AI_SETUP_GUIDE_BASE_URL,
         community_group_text=settings.COMMUNITY_GROUP_TEXT,
-        mcp_public_url=settings.MCP_PUBLIC_URL,
+        mcp_public_url=(settings.MCP_PUBLIC_URL or (settings.PUBLIC_BASE_URL.rstrip('/') + '/api/mcp'
+                        if settings.MCP_ENABLED and settings.PUBLIC_BASE_URL.startswith('https://') else '')),
     )
 
 
@@ -428,7 +448,6 @@ async def seed_demo_workspace(
     chapters = [
         Chapter(material_id=material.id, title=seed['chapter_0_title'], content=seed['chapter_0_content'], order_index=1, mastery_level=65),
         Chapter(material_id=material.id, title=seed['feynman_label'], content=seed['chapter_1_content'], order_index=2, mastery_level=45),
-        Chapter(material_id=material.id, title=seed['chapter_2_title'], content=seed['chapter_2_content'], order_index=3, mastery_level=50),
     ]
     db.add_all(chapters)
     await db.flush()
@@ -478,8 +497,6 @@ async def seed_demo_workspace(
     tasks = [
         Task(goal_id=goal.id, chapter_id=chapters[0].id, title=seed['task_0_title'], description=seed['task_0_description'], task_type="learn", planned_date=today, status="completed", completed_at=now - timedelta(hours=2)),
         Task(goal_id=goal.id, chapter_id=chapters[1].id, title=seed['task_1_title'], description=seed['task_1_description'], task_type="summarize", planned_date=today, status="pending"),
-        Task(goal_id=goal.id, chapter_id=chapters[2].id, title=seed['task_2_title'], description=seed['task_2_description'], task_type="practice", planned_date=today + timedelta(days=1), status="pending"),
-        Task(goal_id=goal.id, chapter_id=chapters[1].id, title=seed['task_3_title'], description=seed['task_3_description'], task_type="review", planned_date=today + timedelta(days=2), status="pending"),
     ]
     db.add_all(tasks)
     await db.flush()
@@ -487,7 +504,7 @@ async def seed_demo_workspace(
     # This demo chapter was ACTUALLY studied before its scheduled review.
     # The LP3 data migration must not archive it as a phantom unread chapter.
     db.add(StudySession(
-        user_id=user_id, task_id=tasks[2].id, chapter_id=chapters[2].id,
+        user_id=user_id, task_id=tasks[0].id, chapter_id=chapters[0].id,
         session_type="new_learning",
         started_at=now - timedelta(days=1, hours=1),
         ended_at=now - timedelta(days=1, minutes=30),
@@ -496,25 +513,24 @@ async def seed_demo_workspace(
     await db.flush()
     created["daily_plans"] += await _upsert_today_demo_plan(db, user_id, [int(t.id) for t in tasks], locale=locale)
 
-    for idx, minutes in enumerate([25, 25, 18, 25]):
-        started = now - timedelta(days=3 - idx, hours=idx + 1)
-        db.add(Pomodoro(
-            user_id=user_id,
-            task_id=tasks[min(idx, len(tasks) - 1)].id,
-            chapter_id=chapters[min(idx, len(chapters) - 1)].id,
-            task_name=tasks[min(idx, len(tasks) - 1)].title,
-            duration=minutes,
-            completed=idx != 2,
-            stop_reason=None if idx != 2 else "distracted",
-            started_at=started,
-            ended_at=started + timedelta(minutes=minutes),
-            note=seed['pomodoro_note'],
-            record_origin="demo",
-            time_basis="utc",
-            planned_duration=25,
-            actual_duration=minutes,
-        ))
-    created["pomodoros"] += 4
+    started = now - timedelta(hours=2)
+    db.add(Pomodoro(
+        user_id=user_id,
+        task_id=tasks[0].id,
+        chapter_id=chapters[0].id,
+        task_name=tasks[0].title,
+        duration=25,
+        completed=True,
+        stop_reason=None,
+        started_at=started,
+        ended_at=started + timedelta(minutes=25),
+        note=seed['pomodoro_note'],
+        record_origin="demo",
+        time_basis="utc",
+        planned_duration=25,
+        actual_duration=25,
+    ))
+    created["pomodoros"] += 1
 
     question = Question(
         user_id=user_id,
@@ -539,6 +555,9 @@ async def seed_demo_workspace(
         next_review_at=now - timedelta(minutes=10),
         review_count=0,
         knowledge_point=seed['feynman_label'],
+        error_type=seed['demo_error_type'],
+        tags=seed['active_learning_tag'],
+        tags_source="manual",
         recall_difficulty="hard",
         mastery_score=42,
     )
@@ -548,9 +567,8 @@ async def seed_demo_workspace(
 
     db.add_all([
         ReviewSchedule(user_id=user_id, item_type="question", item_id=wrong.id, scheduled_date=now - timedelta(minutes=5), interval_days=1, ease_factor=250, repetitions=0, status="pending"),
-        ReviewSchedule(user_id=user_id, item_type="chapter", item_id=chapters[2].id, scheduled_date=now + timedelta(days=1), interval_days=1, ease_factor=250, repetitions=0, status="pending"),
     ])
-    created["review_tasks"] += 2
+    created["review_tasks"] += 1
 
     demo_note = Note(
         user_id=user_id,
@@ -558,7 +576,7 @@ async def seed_demo_workspace(
         chapter_id=chapters[1].id,
         title=seed['note_title'],
         note_type="summary",
-        tags=json.dumps(["Demo", seed['feynman_label'], seed['active_learning_tag']], ensure_ascii=False),
+        tags=json.dumps([seed['feynman_label'], seed['active_learning_tag']], ensure_ascii=False),
         content=seed['note_content'],
     )
     db.add(demo_note)
@@ -568,14 +586,21 @@ async def seed_demo_workspace(
     created["notes"] += 1
 
     db.add_all([
-        AnkiCard(user_id=user_id, front=seed['anki_0_front'], back=seed['anki_0_back'], source="ai", tags=seed['anki_0_tags'], due_at=now),
-        AnkiCard(user_id=user_id, front=seed['anki_1_front'], back=seed['anki_1_back'], source="ai", tags=seed['anki_1_tags'], due_at=now + timedelta(days=1)),
+        AnkiCard(
+            user_id=user_id,
+            front=seed['anki_0_front'],
+            back=seed['anki_0_back'],
+            source="ai",
+            category=seed['active_learning_tag'],
+            tags=seed['anki_0_tags'],
+            tags_source="manual",
+            due_at=now,
+        ),
     ])
-    created["anki_cards"] += 2
+    created["anki_cards"] += 1
 
     memories = [
         UserMemory(user_id=user_id, memory_key="demo_learning_goal", memory_value=seed['memory_goal'], category="goal", confidence=0.9, memory_type="semantic", last_seen_at=now),
-        UserMemory(user_id=user_id, memory_key="demo_preferred_coaching", memory_value=seed['memory_style'], category="style", confidence=0.95, memory_type="semantic", last_seen_at=now, is_locked=1),
         UserMemory(user_id=user_id, memory_key=_DEMO_MARKER_KEY, memory_value=now.isoformat(), category="system", confidence=1.0, status="ignored", memory_type="semantic", last_seen_at=now, is_locked=1),
     ]
     db.add_all(memories)
@@ -648,10 +673,14 @@ async def check_update(db: AsyncSession = Depends(get_db), current_user: User = 
         )
 
     try:
-        async with httpx.AsyncClient(timeout=10.0) as client:
+        async with httpx.AsyncClient(timeout=10.0, follow_redirects=False, trust_env=False) as client:
             response = await client.get(manifest_url)
             response.raise_for_status()
+            if len(response.content) > MAX_UPDATE_MANIFEST_BYTES:
+                raise HTTPException(status_code=502, detail="更新源响应过大")
             payload = _parse_manifest(response.json())
+    except HTTPException:
+        raise
     except httpx.HTTPStatusError as exc:
         if exc.response.status_code == 404:
             # A private/unpublished Maieutor manifest is expected before launch.
@@ -660,9 +689,9 @@ async def check_update(db: AsyncSession = Depends(get_db), current_user: User = 
                 has_update=False, current_version=settings.APP_VERSION,
                 latest_version=None, checked_at=checked_at,
             )
-        raise HTTPException(status_code=502, detail=f"更新源访问失败: {exc}")
+        raise HTTPException(status_code=502, detail=f"更新源访问失败: {safe_exception_summary(exc)}")
     except httpx.HTTPError as exc:
-        raise HTTPException(status_code=502, detail=f"更新源访问失败: {exc}")
+        raise HTTPException(status_code=502, detail=f"更新源访问失败: {safe_exception_summary(exc)}")
     except ValueError:
         raise HTTPException(status_code=502, detail="更新源响应不是合法 JSON")
 
@@ -671,10 +700,10 @@ async def check_update(db: AsyncSession = Depends(get_db), current_user: User = 
         raise HTTPException(status_code=502, detail="更新源缺少 latest_version 字段")
 
     release_notes = payload.get("release_notes")
-    release_page = payload.get("release_page")
+    release_page = _safe_https_update_url(payload.get("release_page"))
     published_at = payload.get("published_at")
-    download_url = _pick_download_url(payload.get("downloads")) or _pick_download_url(
-        payload.get("download_url")
+    download_url = _safe_https_update_url(
+        _pick_download_url(payload.get("downloads")) or _pick_download_url(payload.get("download_url"))
     )
     has_update = _is_newer(latest_version, settings.APP_VERSION)
     if has_update:
@@ -692,7 +721,7 @@ async def check_update(db: AsyncSession = Depends(get_db), current_user: User = 
         current_version=settings.APP_VERSION,
         latest_version=latest_version,
         release_notes=str(release_notes) if isinstance(release_notes, str) else None,
-        release_page=str(release_page) if isinstance(release_page, str) else None,
+        release_page=release_page,
         download_url=download_url,
         published_at=str(published_at) if isinstance(published_at, str) else None,
         checked_at=checked_at,

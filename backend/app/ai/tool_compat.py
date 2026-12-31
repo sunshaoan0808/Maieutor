@@ -1,44 +1,138 @@
-"""Bounded process-local tool compatibility cache for OpenAI-compatible relays."""
+"""Bounded, expiring tool and parameter compatibility for a single connection."""
+from __future__ import annotations
+
 from collections import OrderedDict
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+from hashlib import sha256
+from threading import RLock
+from typing import Any
+from uuid import uuid4
 
-_TOOL_UNSUPPORTED: OrderedDict[tuple[str, str, str], bool] = OrderedDict()
+from app.ai.capability_errors import rejected_capability
+from app.utils.utc import utc_now_db
+
+
+@dataclass(frozen=True)
+class CapabilityScope:
+    user_id: int | None
+    provider_id: int | None
+    base_url_hash: str
+
+    @classmethod
+    def saved(cls, user_id: int, provider_id: int, base_url: str) -> CapabilityScope:
+        # Endpoint paths and model IDs can be case-sensitive. Never key by API key.
+        digest = sha256((base_url or '').strip().rstrip('/').encode()).hexdigest()
+        return cls(user_id, provider_id, digest)
+
+    @classmethod
+    def temporary(cls) -> CapabilityScope:
+        # Unsaved probes must neither inherit nor seed another connection's cache.
+        return cls(None, None, uuid4().hex)
+
+
+Endpoint = str | CapabilityScope
+CacheKey = tuple[str, CapabilityScope, str]
+_TOOL_UNSUPPORTED: OrderedDict[CacheKey, dict[str, datetime]] = OrderedDict()
+_PARAM_UNSUPPORTED: OrderedDict[CacheKey, dict[str, datetime]] = OrderedDict()
 _MAX_TOOL_COMPAT_ENTRIES = 1024
+_LOCK = RLock()
+REJECTION_TTL = timedelta(hours=24)
 
 
-def key(protocol: str, base_url: str, model: str) -> tuple[str, str, str]:
-    return (protocol.strip().lower(), (base_url or "").strip().lower().rstrip("/"), (model or "").strip().lower())
+def capability_scope(provider: Any) -> Endpoint:
+    return getattr(provider, 'capability_scope', None) or getattr(provider, 'base_url', '') or ''
+
+
+def key(protocol: str, base_url: Endpoint, model: str) -> CacheKey:
+    if isinstance(base_url, CapabilityScope):
+        scope = base_url
+    else:
+        # Backward-compatible direct adapter calls have no saved connection.
+        scope = CapabilityScope(None, None, sha256((base_url or '').strip().rstrip('/').encode()).hexdigest())
+    return protocol.strip().lower(), scope, (model or '').strip()
+
+
+def _cache(capability: str):
+    return _TOOL_UNSUPPORTED if capability == 'tools' else _PARAM_UNSUPPORTED
+
+
+def remember_rejection(item: CacheKey, capability: str, expires_at: datetime | None = None) -> datetime:
+    cache = _cache(capability)
+    with _LOCK:
+        entry = cache.setdefault(item, {})
+        if expires_at is None:
+            # The observer and the one-shot retry may see the same rejection.
+            # Both layers must use its original expiry, even after a slow write.
+            now = utc_now_db()
+            if capability in entry and entry[capability] > now:
+                return entry[capability]
+            expires_at = now + REJECTION_TTL
+        entry[capability] = expires_at
+        cache.move_to_end(item)
+        if len(cache) > _MAX_TOOL_COMPAT_ENTRIES:
+            cache.popitem(last=False)
+    return expires_at
+
+
+def cached_rejections(item: CacheKey, *, tools: bool = False) -> set[str]:
+    cache = _TOOL_UNSUPPORTED if tools else _PARAM_UNSUPPORTED
+    with _LOCK:
+        if item not in cache:
+            return set()
+        now = utc_now_db()
+        live = {name: end for name, end in cache[item].items() if end > now}
+        if live:
+            cache[item] = live
+        else:
+            del cache[item]
+        return set(live)
+
+
+def replace_cached_rejections(item: CacheKey, live: dict[str, datetime]) -> None:
+    """Install one authoritative DB snapshot atomically, without extending TTLs."""
+    with _LOCK:
+        _TOOL_UNSUPPORTED.pop(item, None)
+        _PARAM_UNSUPPORTED.pop(item, None)
+        for capability, expiry in live.items():
+            remember_rejection(item, capability, expires_at=expiry)
+
+
+def clear_cached_rejections(scope: CapabilityScope, *, protocol: str | None = None,
+                            model: str | None = None, capability: str | None = None) -> None:
+    """Clear one capability/model, or all models for an edited connection."""
+    with _LOCK:
+        for cache in (_TOOL_UNSUPPORTED, _PARAM_UNSUPPORTED):
+            for item in list(cache):
+                api, owner, name = item
+                if owner != scope or (protocol and api != protocol) or (model and model != name):
+                    continue
+                if capability:
+                    cache[item].pop(capability, None)
+                if not capability or not cache[item]:
+                    del cache[item]
 
 
 def is_tool_unsupported_error(exc: Exception) -> bool:
-    """A 400 that explicitly rejects the tools/tool_choice capability."""
-    response = getattr(exc, 'response', None)
-    status = getattr(exc, 'status_code', None) or getattr(response, 'status_code', None)
-    if status != 400:
-        return False
-    detail = str(exc)
-    if response is not None:
-        try:
-            data = response.json()
-            error = data.get('error', data) if isinstance(data, dict) else data
-            detail = str(error.get('message', error)) if isinstance(error, dict) else str(error)
-        except (ValueError, TypeError, AttributeError):
-            pass
-    lowered = detail.lower()
-    return any(term in lowered for term in ('tools', 'tool_choice', 'function calling', 'function_calling')) and any(
-        marker in lowered for marker in (
-            'not supported', 'unsupported', 'does not support', 'unknown',
-            'invalid parameter', 'unrecognized', 'not available', 'not permitted',
-        )
-    )
+    return rejected_capability(exc) == 'tools'
 
 
-def tool_available(protocol: str, base_url: str, model: str) -> bool:
-    return key(protocol, base_url, model) not in _TOOL_UNSUPPORTED
+def tool_available(protocol: str, base_url: Endpoint, model: str) -> bool:
+    return not cached_rejections(key(protocol, base_url, model), tools=True)
 
 
-def remember_tool_unsupported(protocol: str, base_url: str, model: str) -> None:
-    item = key(protocol, base_url, model)
-    _TOOL_UNSUPPORTED[item] = True
-    _TOOL_UNSUPPORTED.move_to_end(item)
-    if len(_TOOL_UNSUPPORTED) > _MAX_TOOL_COMPAT_ENTRIES:
-        _TOOL_UNSUPPORTED.popitem(last=False)
+def provider_tools_available(provider: Any) -> bool:
+    return tool_available(provider.api_protocol, capability_scope(provider), provider.model)
+
+
+def remember_tool_unsupported(protocol: str, base_url: Endpoint, model: str) -> None:
+    remember_rejection(key(protocol, base_url, model), 'tools')
+
+
+async def remember_provider_tool_unsupported(provider: Any, exc: Exception) -> None:
+    if not is_tool_unsupported_error(exc):
+        return
+    remember_tool_unsupported(provider.api_protocol, capability_scope(provider), provider.model)
+    observer = getattr(provider, '_on_tool_unsupported', None)
+    if observer is not None:
+        await observer()

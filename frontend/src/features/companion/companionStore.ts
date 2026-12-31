@@ -76,13 +76,15 @@ function utteranceId(u: Utterance): string {
   return `day:${u.day}`
 }
 
-/** Which edge the orb sits on, and how far down (0 = top, 1 = bottom of the free space). */
+/** Position of the companion orb. When `x` is omitted, it docks half-hidden at `side` viewport edge. */
 export interface OrbPosition {
   side: 'left' | 'right'
   y: number
+  /** When set (0..1), companion floats freely at that x-ratio; when undefined, it docks half-hidden at `side` viewport edge. */
+  x?: number
 }
 
-const DEFAULT_POSITION: OrbPosition = { side: 'right', y: 1 }
+const DEFAULT_POSITION: OrbPosition = { side: 'right', y: 0.84 }
 
 function readEnabled(): boolean {
   try { return localStorage.getItem(ENABLED_KEY) !== 'false' } catch { return true }
@@ -110,7 +112,17 @@ function rememberSaid(userId: number | null, said: string[], nudgeId: string): s
 function parsePosition(raw: string | null): OrbPosition | null {
   try {
     const value = JSON.parse(raw || 'null') as Partial<OrbPosition> | null
-    if (value && (value.side === 'left' || value.side === 'right') && typeof value.y === 'number' && value.y >= 0 && value.y <= 1) {
+    if (
+      value &&
+      (value.side === 'left' || value.side === 'right') &&
+      typeof value.y === 'number' &&
+      Number.isFinite(value.y) &&
+      value.y >= 0 &&
+      value.y <= 1
+    ) {
+      if (typeof value.x === 'number' && Number.isFinite(value.x) && value.x >= 0 && value.x <= 1) {
+        return { side: value.side, y: value.y, x: value.x }
+      }
       return { side: value.side, y: value.y }
     }
   } catch { /* ignore a malformed value from an older build */ }
@@ -129,6 +141,12 @@ interface CompanionState {
   mode: CompanionMode
   sideThreadId: number | null
   context: string | null
+  /** 当前正在看的章节，供教练抽屉的锦囊使用；离开课时也保留到下次覆盖。 */
+  chapterId: number | null
+  /** 一次性自动发送的开场提问；QuickChat 消费后清空，避免下次打开时重复发送。 */
+  autoPrompt: string | null
+  setAutoPrompt: (v: string | null) => void
+  setChapterId: (id: number | null) => void
   speech: Utterance | null
   /** Important nudges that arrived while another bubble/chat was already active. */
   queue: Utterance[]
@@ -154,7 +172,7 @@ interface CompanionState {
   hush: () => void
   setPosition: (p: OrbPosition) => void
   /** Open the chat about something specific, e.g. the nudge in the bubble. */
-  askAbout: (topic: string) => void
+  askAbout: (topic: string, chapterId?: number | null, options?: { starter?: string }) => void
 }
 
 export const useCompanion = create<CompanionState>((set, get) => ({
@@ -163,6 +181,8 @@ export const useCompanion = create<CompanionState>((set, get) => ({
   mode: 'quick',
   sideThreadId: null,
   context: null,
+  chapterId: null,
+  autoPrompt: null,
   speech: null,
   queue: [],
   userId: null,
@@ -181,12 +201,13 @@ export const useCompanion = create<CompanionState>((set, get) => ({
       open: false,
       mode: 'quick',
       sideThreadId: null,
+      autoPrompt: null,
       ...appearance,
     })
   },
   setEnabled: v => {
     try { localStorage.setItem(ENABLED_KEY, String(v)) } catch { /* session only */ }
-    set({ enabled: v, ...(v ? {} : { open: false, speech: null, queue: [] }) })
+    set({ enabled: v, ...(v ? {} : { open: false, speech: null, queue: [], autoPrompt: null }) })
   },
   setOpen: v => {
     const state = get()
@@ -196,11 +217,11 @@ export const useCompanion = create<CompanionState>((set, get) => ({
       return
     }
     if (!state.open || state.speech || state.queue.length === 0) {
-      set({ open: false })
+      set({ open: false, autoPrompt: null })
       return
     }
     const [next, ...queue] = state.queue
-    set({ open: false, speech: next, queue })
+    set({ open: false, speech: next, queue, autoPrompt: null })
   },
   setMode: mode => set({ mode }),
   setSideThreadId: sideThreadId => set({ sideThreadId }),
@@ -210,8 +231,10 @@ export const useCompanion = create<CompanionState>((set, get) => ({
       mode: 'side',
       sideThreadId: threadId !== undefined ? threadId : state.sideThreadId,
       speech: null,
+      autoPrompt: null,
     })),
-  setContext: v => set({ context: v }),
+  setContext: v => set(v === null ? { context: null, autoPrompt: null } : { context: v }),
+  setAutoPrompt: v => set({ autoPrompt: v }),
   setAppearance: (patch, ownerId) => {
     const state = get()
     const targetUser = ownerId !== undefined ? ownerId : state.userId
@@ -258,7 +281,16 @@ export const useCompanion = create<CompanionState>((set, get) => ({
     set({ position: p })
   },
   // The current bubble is consumed by this explicit action. Other queued nudges wait until chat closes.
-  askAbout: topic => set({ open: true, mode: 'quick', speech: null, context: topic }),
+  setChapterId: id => set({ chapterId: id }),
+  askAbout: (topic, chapterId, options) =>
+    set(state => ({
+      open: true,
+      mode: 'quick',
+      speech: null,
+      context: topic,
+      autoPrompt: options?.starter ?? null,
+      chapterId: chapterId === undefined ? state.chapterId : chapterId,
+    })),
 }))
 
 /** Keep simple device-level orb preferences in sync across tabs. */

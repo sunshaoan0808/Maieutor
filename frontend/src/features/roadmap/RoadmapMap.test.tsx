@@ -64,8 +64,10 @@ it('renders a calm academic progress ribbon with stage jump pills and route summ
   expect(host.querySelector('[role="progressbar"]')?.getAttribute('aria-valuenow')).toBe('33')
   expect(host.querySelector('nav[aria-label="阶段快速跳转"]')).toBeTruthy()
   expect(host.textContent).toContain('五维证据环')
-  expect(host.textContent).toContain('已验证 1/2 节点 · 阶段进行中')
-  expect(host.textContent).toContain('已验证 1 / 3 个节点，其余 2 个待推进')
+  expect(host.textContent).toContain('已掌握（自测通过） 1/2 节点 · 阶段进行中')
+  expect(host.textContent).toContain('已掌握（自测通过） 1 / 3 个节点，其余 2 个待推进')
+  expect(host.textContent).toContain('节点需通过独立自测才算已掌握')
+  expect(host.textContent).not.toContain('已验证')
   expect(host.textContent).not.toMatch(/通关|初探门径|渐入佳境|融会贯通|圆满收官/)
   const stage2Pill = host.querySelector<HTMLButtonElement>('button[title*="Agent 工程"]')!
   expect(stage2Pill).toBeTruthy()

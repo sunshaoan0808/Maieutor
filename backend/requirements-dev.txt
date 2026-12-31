@@ -1,5 +1,6 @@
 -r requirements.txt
 pytest>=9.0.0
 pytest-asyncio>=1.3.0
+pytest-xdist>=3.8  # 本地并行跑全量：pytest -n 8（CI 可串行）
 
 aiosmtpd>=1.4.6,<2.0  # U2 integration tests: isolated local SMTP inbox

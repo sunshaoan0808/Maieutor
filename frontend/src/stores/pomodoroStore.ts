@@ -7,7 +7,7 @@ import { getDesktopPreference, setDesktopPreference } from '../services/desktopP
 import { captureApiSession } from '../services/sessionScope'
 import { getApiErrorMessage } from '../services/apiClient'
 import { queryClient, qk } from '../app/queryClient'
-import { epochIso, localDay, parseServerTime, toLocalDay } from '../lib/dates'
+import { epochDate, epochIso, localDay, parseServerTime, toLocalDay } from '../lib/dates'
 
 export interface PomodoroRecord {
   id: string
@@ -552,7 +552,7 @@ export const usePomodoroStore = create<PomodoroState>()(
         const expectedEndMs = startedAt !== null
           ? startedAt + pausedTotalMs + totalSeconds * 1000
           : Date.now()
-        const completedAt = new Date(expectedEndMs)
+        const completedAt = epochDate(expectedEndMs)
         if (decision === 'completed') {
           get().completeTimer(totalSeconds, { startBreak: false, completed: true, completedAt })
         } else {
@@ -634,7 +634,7 @@ export const usePomodoroStore = create<PomodoroState>()(
             })
             return
           }
-          completeTimer(totalSeconds, { completedAt: new Date(expectedEndMs) })
+          completeTimer(totalSeconds, { completedAt: epochDate(expectedEndMs) })
         } else {
           set({ remainingTime })
         }

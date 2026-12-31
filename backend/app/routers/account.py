@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from datetime import timedelta
+from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Response
 from fastapi.responses import FileResponse
@@ -23,7 +24,8 @@ from app.models.account_export import AccountExport
 from app.models.user import User
 from app.services.account_service import lock_account_writes
 from app.services.account_export import (
-    account_export_runner, export_file_path, run_export_job, validated_export_file,
+    account_export_runner, export_archive_kind, export_file_path, run_export_job,
+    validated_export_file,
 )
 from app.utils.utc import utc_now_db, to_utc_iso
 from app.utils.demo_guard import ensure_not_locked_demo_account
@@ -31,10 +33,16 @@ from app.utils.demo_guard import ensure_not_locked_demo_account
 router = APIRouter()
 
 
-def _job(row: AccountExport) -> dict:
+def _job(row: AccountExport, *, now=None) -> dict:
+    status = row.status
+    if status == "ready" and row.expires_at is not None:
+        current = now if now is not None else utc_now_db()
+        expires_at = row.expires_at.replace(tzinfo=None) if row.expires_at.tzinfo else row.expires_at
+        if expires_at <= current:
+            status = "expired"
     return {
         "id": int(row.id),
-        "status": row.status,
+        "status": status,
         "size_bytes": row.size_bytes,
         "error": row.error,
         "created_at": to_utc_iso(row.created_at) if row.created_at else None,
@@ -43,11 +51,17 @@ def _job(row: AccountExport) -> dict:
     }
 
 
+class CreateExportRequest(BaseModel):
+    kind: Literal["account", "study_vault", "knowledge_wiki"] = "account"
+
+
 @router.post("/export", status_code=202)
 async def create_export(
+    body: CreateExportRequest | None = None,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
+    kind = body.kind if body else "account"
     ensure_not_locked_demo_account(current_user, "导出账号数据")
     await lock_account_writes(db)
     user = await db.get(User, current_user.id, populate_existing=True)
@@ -71,7 +85,9 @@ async def create_export(
     await db.flush()
     response = _job(job)
     await db.commit()
-    account_export_runner.submit(int(user.id), lambda: run_export_job(int(job.id), int(user.id)))
+    account_export_runner.submit(
+        int(user.id), lambda: run_export_job(int(job.id), int(user.id), kind=kind)
+    )
     return response
 
 
@@ -80,10 +96,11 @@ async def list_exports(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
+    now = utc_now_db()
     rows = (await db.scalars(select(AccountExport).where(
         AccountExport.user_id == current_user.id
     ).order_by(AccountExport.id.desc()).limit(20))).all()
-    return [_job(row) for row in rows]
+    return [_job(row, now=now) for row in rows]
 
 
 @router.get("/export/{export_id}/download")
@@ -103,11 +120,20 @@ async def download_export(
     path = validated_export_file(int(current_user.id), int(row.id))
     if not path.is_file() or path.is_symlink():
         raise HTTPException(404, "导出文件不存在或已过期")
-    safe_date = utc_now_db().strftime("%Y%m%d")
-    safe_name = "".join(c for c in current_user.username if c.isascii() and c.isalnum())[:35] or str(current_user.id)
+    archive_kind = export_archive_kind(path)
+    if archive_kind == "study_vault":
+        safe_time = utc_now_db().strftime("%Y%m%d-%H%M")
+        filename = f"maieutor-study-vault-{safe_time}.zip"
+    elif archive_kind == "knowledge_wiki":
+        safe_time = utc_now_db().strftime("%Y%m%d-%H%M")
+        filename = f"maieutor-knowledge-wiki-{safe_time}.zip"
+    else:
+        safe_date = utc_now_db().strftime("%Y%m%d")
+        safe_name = "".join(c for c in current_user.username if c.isascii() and c.isalnum())[:35] or str(current_user.id)
+        filename = f"maieutor-export-{safe_name}-{safe_date}.zip"
     return FileResponse(
         path, media_type="application/zip",
-        filename=f"maieutor-export-{safe_name}-{safe_date}.zip",
+        filename=filename,
         headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"},
     )
 

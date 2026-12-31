@@ -1,6 +1,13 @@
 
 import { describe, expect, it } from 'vitest'
 import { focusPeriodBounds, formatFocusMinutes, moveFocusPeriod, summarizeFocusEvidence, type FocusEvidenceRecord, type FocusEvidenceReport } from './focusStatsModel'
+import {
+  DEFAULT_SET_ID,
+  filterEvidenceBySet,
+  summarizeBySet,
+  type FocusTaskItem,
+  type FocusTaskSet,
+} from './focusTodoSets'
 
 const evidence = (date: string, task: string, minutes: number | null, options?: Partial<FocusEvidenceRecord>): FocusEvidenceRecord => ({
   included: true,
@@ -97,5 +104,33 @@ describe('study time summary', () => {
     expect(formatFocusMinutes(25)).toBe('25 分钟')
     expect(formatFocusMinutes(60)).toBe('1 小时')
     expect(formatFocusMinutes(140)).toBe('2 小时 20 分钟')
+  })
+
+  it('filters and summarizes study evidence by 2-level todo collection', () => {
+    const sets: FocusTaskSet[] = [
+      { id: DEFAULT_SET_ID, name: '独立待办', color: '#448', createdAt: '' },
+      { id: 'set-agent', name: '学习 Agent', color: '#386', createdAt: '' },
+    ]
+    const tasks: FocusTaskItem[] = [
+      { id: 't1', title: 'Agent 学习', minutes: 25, setId: 'set-agent', color: '#386', completed: false, createdAt: '', updatedAt: '' },
+    ]
+    const weekReport: FocusEvidenceReport = {
+      ...report,
+      records: [
+        ...report.records,
+        evidence('2026-11-15', '学习 Agent · 第二章', 10),
+      ],
+    }
+
+    const filtered = filterEvidenceBySet(weekReport, 'set-agent', tasks, sets)
+    expect(filtered.records.every(r => r.task_name === 'Agent 学习' || r.task_name === '学习 Agent · 第二章')).toBe(true)
+    expect(summarizeFocusEvidence(filtered, 'week').minutes).toBe(55)
+    expect(filterEvidenceBySet(weekReport, 'all', tasks, sets).records).toHaveLength(weekReport.records.length)
+
+    const grouped = summarizeBySet(weekReport, 'week', '2026-11-15', tasks, sets, false)
+    expect(grouped.totalMinutes).toBe(100)
+    expect(grouped.items).toHaveLength(2)
+    expect(grouped.items[0]).toMatchObject({ id: 'set-agent', label: '学习 Agent', minutes: 55 })
+    expect(grouped.items[1]).toMatchObject({ id: DEFAULT_SET_ID, label: '独立待办', minutes: 45 })
   })
 })

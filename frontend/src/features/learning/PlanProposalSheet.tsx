@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
-import { CheckCircle2, CalendarClock, ChevronDown, GraduationCap, MessageSquareText } from 'lucide-react'
+import { CheckCircle2, CalendarClock, ChevronDown, GraduationCap, MessageSquareText, ArrowRight } from 'lucide-react'
 import { Button, Dialog, Notice, Skeleton, toast } from '../../ui'
 import { getApiErrorMessage } from '../../services/apiClient'
 import {
@@ -23,14 +23,16 @@ interface Props {
   analysis?: { status: string; ai: string; chapterCount: number; withoutPoints: number } | null
   onClose: () => void
   onConfirmed?: (result: StudyPlanResult) => void
+  onStartLesson?: (route: string) => void
   onDiscuss?: () => void
+  routeSchedule?: boolean
 }
 type PreviewState = { signature: string; data: StudyPlanPreviewResponse }
 
 const minStart = (value: string) => value < localDay() ? localDay() : value
 
 export function PlanProposalSheet(props: Props) {
-  const { proposalId, analysis, onClose, onConfirmed, onDiscuss } = props
+  const { proposalId, analysis, onClose, onConfirmed, onStartLesson, onDiscuss } = props
   const query = usePlanProposal(proposalId)
   const qc = useQueryClient()
   const locale = useLocaleStore(state => state.locale)
@@ -222,6 +224,7 @@ export function PlanProposalSheet(props: Props) {
         ? (reschedule ? t('任务重排已确认', 'Rescheduling confirmed')
             : t('学习方案已建立', 'Study plan created'))
         : (reschedule ? t('确认任务日期调整', 'Review task date changes')
+            : props.routeSchedule ? t('按路线排期', 'Schedule this route')
             : t('选一个学习方案', 'Choose a study plan'))}
       description={reschedule
         ? t('逐条检查旧日期和新日期，确认后才会更改任务。',
@@ -233,7 +236,20 @@ export function PlanProposalSheet(props: Props) {
         savedResult ? (
           <>
             <Button variant="ghost" onClick={onClose}>{t('关闭', 'Close')}</Button>
-            <Button variant="primary" onClick={onClose}>{t('完成', 'Done')}</Button>
+            {!reschedule && savedResult.first_task?.chapter_id ? (
+              <Button
+                variant="primary"
+                iconRight={<ArrowRight size={14} />}
+                onClick={() => {
+                  onClose()
+                  onStartLesson?.(`/lesson/${savedResult.goal_id}/${savedResult.first_task!.chapter_id}`)
+                }}
+              >
+                {t('开始第一课', 'Start first lesson')}
+              </Button>
+            ) : (
+              <Button variant="primary" onClick={onClose}>{t('完成', 'Done')}</Button>
+            )}
           </>
         ) : (
           <>

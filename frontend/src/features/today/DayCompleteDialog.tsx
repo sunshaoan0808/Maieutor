@@ -1,7 +1,9 @@
 import { useState } from 'react'
 import { CheckCircle2 } from 'lucide-react'
 import { useNavigate } from 'react-router-dom'
-import { Button, Dialog, toast } from '../../ui'
+import { Button } from '../../ui/controls'
+import { Dialog } from '../../ui/overlays'
+import { toast } from '../../ui/toast'
 import { tr, trf } from '../../i18n'
 import { addDays } from '../../lib/dates'
 import { snoozeReviewReminder, type DayProgress } from '../../services/dailyFeedbackApi'
@@ -57,7 +59,7 @@ export function DayCompleteDialog({ progress, onClose }: { progress: DayProgress
           {progress.tomorrow_task && <Button variant="secondary" onClick={() => go('/plans?date=' + addDays(progress.day, 1))}>
             {trf('预习明天：{0}', [progress.tomorrow_task.title])}
           </Button>}
-          <Button variant="ghost" onClick={() => go('/?' + new URLSearchParams({
+          <Button variant="ghost" onClick={() => go('/coach?' + new URLSearchParams({
             ask: tr('帮我用三句话总结今天学的内容，并指出最该巩固的一点'),
           }))}>让教练帮我总结今天</Button>
         </div>

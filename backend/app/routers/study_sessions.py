@@ -11,6 +11,7 @@ from app.database import get_db
 from app.models.session import StudySession, Conversation
 from app.models.goal import Goal, Task
 from app.services.task_completion import complete_task
+from app.services.pilot_gate import is_pilot_task, pilot_goal_ids, task_has_passed_evaluation
 from app.services.study_session_service import (
     active_session, close_active_session, is_session_live,
     serialized_session, session_recap, session_task_context,
@@ -178,10 +179,16 @@ async def complete_session(
     if reason == 'completed' and session.task_id:
         task = await db.get(Task, session.task_id)
         if task:
-            await complete_task(db, user_id, task, source='study_session', completed_at=now)
+            gated = bool(
+                await is_pilot_task(db, task)
+                and not await task_has_passed_evaluation(db, user_id, int(task.id))
+            )
+            if not gated:
+                await complete_task(db, user_id, task, source='study_session', completed_at=now)
             await db.refresh(task)
             from app.routers.goals import _task_item
-            updated_task = _task_item(task)
+            pilot_ids = await pilot_goal_ids(db, user_id, [int(task.goal_id)])
+            updated_task = _task_item(task, pilot_gate=int(task.goal_id) in pilot_ids)
     payload = _session_item(session)
     return {**payload, "session": payload,
             "recap": await session_recap(db, user_id, session), "task": updated_task}

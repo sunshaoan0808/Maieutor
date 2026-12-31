@@ -1,5 +1,6 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Download, FileUp, Sparkles } from 'lucide-react'
+import { tr, trf } from '../../i18n'
 import { Button, Dialog, Field, Input, Notice, Textarea, toast } from '../../ui'
 import {
   aiGenerateAnkiCards,
@@ -23,11 +24,12 @@ export function CardDialog({
   open: boolean
   onOpenChange: (v: boolean) => void
   card?: StudyCard | null
-  onSave: (data: { front: string; back: string; tags: string; note: string }) => Promise<void>
+  onSave: (data: { front: string; back: string; category?: string; tags: string; note: string }) => Promise<void>
 }) {
   const editing = Boolean(card)
   const [front, setFront] = useState('')
   const [back, setBack] = useState('')
+  const [category, setCategory] = useState('')
   const [tags, setTags] = useState('')
   const [note, setNote] = useState('')
   const [touched, setTouched] = useState(false)
@@ -37,6 +39,7 @@ export function CardDialog({
     if (!open) return
     setFront(card?.front ?? '')
     setBack(card?.back ?? '')
+    setCategory(card?.category ?? '')
     setTags(card ? tagsOf(card).join('，') : '')
     setNote(card?.note ?? '')
     setTouched(false)
@@ -53,6 +56,7 @@ export function CardDialog({
       const payload = {
         front: front.trim(),
         back: back.trim(),
+        category: category.trim() || undefined,
         tags: joinTags(tags.split(/[,，\s]+/)),
         note: note.trim(),
       }
@@ -61,7 +65,8 @@ export function CardDialog({
         toast.success('卡片已保存在本机')
         onOpenChange(false)
       } else {
-        toast.success('已加入本机卡组', { description: '联网后会自动同步，现在就可以复习。' })
+        const autoTip = !payload.tags && !payload.category ? '联网同步后 AI 会自动为你归类打标。' : '联网后会自动同步，现在就可以复习。'
+        toast.success('已加入本机卡组', { description: autoTip })
         if (again) {
           setFront('')
           setBack('')
@@ -130,8 +135,11 @@ export function CardDialog({
             onChange={e => setBack(e.target.value)}
           />
         </Field>
-        <Field label="标签" htmlFor="card-tags" optional hint="用逗号分隔，复习时可以按标签筛选。">
-          <Input id="card-tags" value={tags} placeholder="例如：费曼，学习方法" onChange={e => setTags(e.target.value)} />
+        <Field label="分类主题" htmlFor="card-category" optional hint="留空则由 AI 根据内容自动归类；手动填写后将锁定为自定义分类。">
+          <Input id="card-category" value={category} placeholder="留空自动归类，例如：上下文工程" onChange={e => setCategory(e.target.value)} />
+        </Field>
+        <Field label="标签" htmlFor="card-tags" optional hint="留空将由 AI 自动打知识点标签；也可手动输入并用逗号分隔。">
+          <Input id="card-tags" value={tags} placeholder="留空自动打标，例如：费曼，学习方法" onChange={e => setTags(e.target.value)} />
         </Field>
         <Field label="补充说明" htmlFor="card-note" optional>
           <Input id="card-note" value={note} placeholder="出处、例子或记忆线索" onChange={e => setNote(e.target.value)} />
@@ -158,7 +166,9 @@ export function GenerateDialog({
   const [count, setCount] = useState('5')
   const [tags, setTags] = useState('')
   const [busy, setBusy] = useState(false)
-  const [made, setMade] = useState<AnkiCardItem[] | null>(null)
+  const [made, setMade] = useState<AnkiCardItem[]>([])
+  const [problem, setProblem] = useState<{ tone: 'warning' | 'danger'; message: string } | null>(null)
+  const pending = useRef<{ body: string; key: string } | null>(null)
   const [touched, setTouched] = useState(false)
 
   useEffect(() => {
@@ -167,31 +177,51 @@ export function GenerateDialog({
     setSource('')
     setCount('5')
     setTags('')
-    setMade(null)
+    setMade([])
+    setProblem(null)
     setTouched(false)
   }, [open])
 
   const n = Number(count)
   const countBad = !Number.isInteger(n) || n < 1 || n > 20
   const topicBad = touched && !topic.trim()
+  const remaining = n - made.length
+  const hasCards = made.length > 0
 
   const submit = async () => {
     setTouched(true)
-    if (!topic.trim() || countBad) return
+    if (busy || !topic.trim() || countBad || remaining <= 0) return
     setBusy(true)
+    setProblem(null)
     try {
-      const r = await aiGenerateAnkiCards({
+      const data = {
         topic: topic.trim(),
         source_text: source.trim() || undefined,
-        count: n,
+        count: remaining,
         tags: joinTags(tags.split(/[,，\s]+/)),
-      })
-      if (!r) throw new Error('AI 没能生成卡片，检查一下设置里的 AI 模型')
-      setMade(r.cards)
+        avoid_fronts: made.map(card => card.front),
+      }
+      // Reuse the key on an unconfirmed request. A confirmed shortfall is a new batch.
+      const body = JSON.stringify(data)
+      if (pending.current?.body !== body) pending.current = { body, key: crypto.randomUUID() }
+      const r = await aiGenerateAnkiCards(data, pending.current.key)
+      if (!Array.isArray(r?.cards) || r.created !== r.cards.length || r.requested !== remaining
+        || r.remaining !== remaining - r.created || r.remaining < 0
+        || r.status !== (r.created === 0 ? 'empty' : r.remaining === 0 ? 'complete' : 'partial')) {
+        throw new Error(tr('操作未确认，请重试。'))
+      }
+      pending.current = null
+      if (r.status === 'empty') {
+        setProblem({ tone: 'warning', message: tr('本次没有新增卡片。AI 未提供有效且不重复的问答。') })
+        return
+      }
+      const all = [...made, ...r.cards]
+      setMade(all)
       onCreated(r.cards)
-      toast.success(`已生成 ${r.created} 张卡`)
+      if (r.status === 'complete') toast.success(`已生成 ${all.length} 张卡`)
+      else toast.warning(trf('已生成 {0} 张卡', [`${all.length} / ${n}`]))
     } catch (error) {
-      toast.error(getApiErrorMessage(error, '生成失败'))
+      setProblem({ tone: 'danger', message: getApiErrorMessage(error, '生成失败') })
     } finally {
       setBusy(false)
     }
@@ -201,27 +231,24 @@ export function GenerateDialog({
     <Dialog
       open={open}
       onOpenChange={v => !busy && onOpenChange(v)}
-      title={made ? `生成了 ${made.length} 张卡` : '用 AI 出卡'}
-      description={made ? '它们已经加入卡组。不满意的可以在卡组里直接编辑或删除。' : '给一个主题，最好再贴一段原文。AI 会按“一张卡只考一件事”的原则出卡。'}
+      title={hasCards ? trf('生成了 {0} 张卡', [remaining ? `${made.length} / ${n}` : made.length]) : '用 AI 出卡'}
+      description={hasCards ? '它们已经加入卡组。不满意的可以在卡组里直接编辑或删除。' : '给一个主题，最好再贴一段原文。AI 会按“一张卡只考一件事”的原则出卡。'}
       width={36}
       footer={
-        made ? (
-          <Button variant="primary" onClick={() => onOpenChange(false)}>
-            好
+        <>
+          <Button variant={hasCards && !remaining ? 'primary' : 'ghost'} disabled={busy} onClick={() => onOpenChange(false)}>
+            {hasCards ? '完成' : '取消'}
           </Button>
-        ) : (
-          <>
-            <Button variant="ghost" disabled={busy} onClick={() => onOpenChange(false)}>
-              取消
-            </Button>
+          {(!hasCards || remaining > 0) && (
             <Button variant="primary" icon={<Sparkles />} loading={busy} disabled={countBad} onClick={() => void submit()}>
-              生成
+              {hasCards ? `补齐剩余 ${remaining} 张` : tr(problem ? '重试' : '生成')}
             </Button>
-          </>
-        )
+          )}
+        </>
       }
     >
-      {made ? (
+      {problem && <Notice role="alert" tone={problem.tone}>{problem.message}</Notice>}
+      {hasCards ? (
         <ul className={s.preview}>
           {made.map(c => (
             <li key={c.id}>
@@ -234,17 +261,17 @@ export function GenerateDialog({
         <div className={s.form}>
           <div className={s.formRow}>
             <Field label="主题" htmlFor="gen-topic" error={topicBad ? '写一个主题' : undefined}>
-              <Input id="gen-topic" autoFocus value={topic} invalid={topicBad} placeholder="例如：间隔复习的原理" onChange={e => setTopic(e.target.value)} />
+              <Input id="gen-topic" autoFocus disabled={busy} value={topic} invalid={topicBad} placeholder="例如：间隔复习的原理" onChange={e => setTopic(e.target.value)} />
             </Field>
             <Field label="张数" htmlFor="gen-count" error={countBad ? '1–20' : undefined}>
-              <Input id="gen-count" type="number" inputMode="numeric" min={1} max={20} value={count} invalid={countBad} onChange={e => setCount(e.target.value)} />
+              <Input id="gen-count" type="number" inputMode="numeric" min={1} max={20} disabled={busy} value={count} invalid={countBad} onChange={e => setCount(e.target.value)} />
             </Field>
           </div>
           <Field label="原文" htmlFor="gen-source" optional hint="贴一段讲义、笔记或错题解析，卡片会更贴合你学的内容。">
-            <Textarea id="gen-source" reading autoGrow rows={5} maxHeight={280} value={source} onChange={e => setSource(e.target.value)} />
+            <Textarea id="gen-source" reading autoGrow rows={5} maxHeight={280} disabled={busy} value={source} onChange={e => setSource(e.target.value)} />
           </Field>
           <Field label="标签" htmlFor="gen-tags" optional>
-            <Input id="gen-tags" value={tags} placeholder="例如：记忆方法" onChange={e => setTags(e.target.value)} />
+            <Input id="gen-tags" disabled={busy} value={tags} placeholder="例如：记忆方法" onChange={e => setTags(e.target.value)} />
           </Field>
         </div>
       )}

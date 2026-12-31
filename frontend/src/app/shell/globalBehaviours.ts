@@ -23,6 +23,17 @@ import { refreshNotifications } from '../../features/notifications/NotificationB
 import { useCompanion, type Utterance } from '../../features/companion/companionStore'
 import { captureApiSession } from '../../services/sessionScope'
 import { markNotificationRead } from '../../services/notificationApi'
+import {
+  SYS_UPDATE_AUTO_CHECK_KEY,
+  SYS_UPDATE_INTERVAL_MIN_KEY,
+  SYS_UPDATE_NOTIFIED_VERSION_KEY,
+  isAutoUpdateCheckEnabled,
+  isBrowserNotificationsEnabled,
+  readSystemPref,
+  readUpdateIntervalMinutes,
+  scopedSystemPrefKey,
+  writeSystemPref,
+} from '../../services/systemPreferences'
 import { useShell } from './shellStore'
 
 /*
@@ -174,24 +185,17 @@ export function useOnboardingAutoShow(ready: boolean) {
 /* ---------------------------------------------------------------------------
    Update check (web + desktop share the backend manifest)
 --------------------------------------------------------------------------- */
-const UPDATE_AUTO_CHECK_KEY = 'sys_update_auto_check'
-const UPDATE_INTERVAL_MIN_KEY = 'sys_update_interval_min'
 const UPDATE_LAST_RESULT_KEY = 'sys_update_last'
-const UPDATE_NOTIFIED_VERSION_KEY = 'sys_update_notified_version'
 
-export function useUpdateCheck(authenticated: boolean) {
+export function useUpdateCheck(authenticated: boolean, userId?: number | null) {
   // Runs in App, above the query provider, so it uses the app's client directly.
   const qc = queryClient
   useEffect(() => {
     if (!authenticated) return
     let destroyed = false
     let timer = 0
-    const enabled = () => localStorage.getItem(UPDATE_AUTO_CHECK_KEY) !== 'false'
-    const intervalMs = () => {
-      const parsed = Number.parseInt(localStorage.getItem(UPDATE_INTERVAL_MIN_KEY) ?? '360', 10)
-      const minutes = Number.isNaN(parsed) ? 360 : Math.min(Math.max(parsed, 5), 1440)
-      return minutes * 60_000
-    }
+    const enabled = () => isAutoUpdateCheckEnabled(userId)
+    const intervalMs = () => readUpdateIntervalMinutes(userId) * 60_000
     const run = async () => {
       const result = await checkSystemUpdate().catch(() => null)
       if (destroyed || !result) return
@@ -199,11 +203,11 @@ export function useUpdateCheck(authenticated: boolean) {
       localStorage.setItem(UPDATE_LAST_RESULT_KEY, payload)
       window.dispatchEvent(new StorageEvent('storage', { key: UPDATE_LAST_RESULT_KEY, newValue: payload }))
       if (!result.has_update || !result.latest_version) return
-      if (localStorage.getItem(UPDATE_NOTIFIED_VERSION_KEY) === result.latest_version) return
-      localStorage.setItem(UPDATE_NOTIFIED_VERSION_KEY, result.latest_version)
+      if (readSystemPref(SYS_UPDATE_NOTIFIED_VERSION_KEY, userId) === result.latest_version) return
+      writeSystemPref(SYS_UPDATE_NOTIFIED_VERSION_KEY, result.latest_version, userId)
       // The server put the release in the bell; only the system notification the user granted still fires.
       refreshNotifications(qc)
-      if (localStorage.getItem('sys_notif') !== 'false' && 'Notification' in window && Notification.permission === 'granted') {
+      if (isBrowserNotificationsEnabled(userId) && 'Notification' in window && Notification.permission === 'granted') {
         const n = new Notification('启问发现新版本', { body: `v${result.latest_version} 已发布，可在系统设置中更新。` })
         n.onclick = () => window.focus()
       }
@@ -219,8 +223,15 @@ export function useUpdateCheck(authenticated: boolean) {
       void run()
       schedule()
     }
+    const autoCheckKey = scopedSystemPrefKey(SYS_UPDATE_AUTO_CHECK_KEY, userId)
+    const intervalKey = scopedSystemPrefKey(SYS_UPDATE_INTERVAL_MIN_KEY, userId)
     const onStorage = (e: StorageEvent) => {
-      if (e.key !== UPDATE_AUTO_CHECK_KEY && e.key !== UPDATE_INTERVAL_MIN_KEY) return
+      if (
+        e.key !== autoCheckKey
+        && e.key !== intervalKey
+        && e.key !== SYS_UPDATE_AUTO_CHECK_KEY
+        && e.key !== SYS_UPDATE_INTERVAL_MIN_KEY
+      ) return
       window.clearTimeout(timer)
       if (enabled()) {
         void run()
@@ -233,5 +244,5 @@ export function useUpdateCheck(authenticated: boolean) {
       window.clearTimeout(timer)
       window.removeEventListener('storage', onStorage)
     }
-  }, [authenticated, qc])
+  }, [authenticated, userId, qc])
 }

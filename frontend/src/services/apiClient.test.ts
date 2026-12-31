@@ -1,6 +1,6 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { apiFetch, getApiErrorMessage, loginUrlFor } from './apiClient'
+import { apiFetch, getApiErrorMessage, loginUrlFor, setApiBatchForTests } from './apiClient'
 import { getMe } from './authApi'
 import { setApiSessionUser, SESSION_INVALIDATED_EVENT } from './sessionScope'
 import { setNotifySink } from './notify'
@@ -25,6 +25,94 @@ function mockFetchResponse(status: number, body: unknown) {
     ),
   )
 }
+
+describe('apiFetch GET batching', () => {
+  beforeEach(() => {
+    setApiSessionUser(13)
+    setApiBatchForTests(true)
+    setNotifySink(null)
+    window.history.replaceState(null, '', '/')
+    useLocaleStore.getState().setLocale('zh-CN')
+  })
+
+  afterEach(() => {
+    setApiBatchForTests(false)
+    setApiSessionUser(null)
+  })
+
+  it('coalesces concurrent plain GETs into one authenticated batch request', async () => {
+    const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) =>
+      new Response(JSON.stringify({
+        results: [
+          { status: 200, json: { first: 1 } },
+          { status: 200, json: { second: 2 } },
+        ],
+      }), { status: 200, headers: { 'Content-Type': 'application/json' } }),
+    )
+    vi.stubGlobal('fetch', fetchMock)
+
+    const [first, second] = await Promise.all([
+      apiFetch<{ first: number }>('/api/one?x=1'),
+      apiFetch<{ second: number }>('/api/two'),
+    ])
+
+    expect(first).toEqual({ first: 1 })
+    expect(second).toEqual({ second: 2 })
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    expect(fetchMock.mock.calls[0][0]).toBe('/api/_batch')
+    const init = fetchMock.mock.calls[0][1] as RequestInit
+    expect(init.method).toBe('POST')
+    expect(JSON.parse(String(init.body))).toEqual({ requests: ['/api/one?x=1', '/api/two'] })
+  })
+
+  it('coalesces duplicate GETs already queued in the same batch window', async () => {
+    const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) =>
+      new Response(JSON.stringify({
+        results: [{ status: 200, json: { preferences: true } }],
+      }), { status: 200, headers: { 'Content-Type': 'application/json' } }),
+    )
+    vi.stubGlobal('fetch', fetchMock)
+
+    const [first, second] = await Promise.all([
+      apiFetch<{ preferences: boolean }>('/api/coach/preferences'),
+      apiFetch<{ preferences: boolean }>('/api/coach/preferences'),
+    ])
+
+    expect(first).toEqual({ preferences: true })
+    expect(second).toEqual({ preferences: true })
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    const init = fetchMock.mock.calls[0][1] as RequestInit
+    expect(JSON.parse(String(init.body))).toEqual({ requests: ['/api/coach/preferences'] })
+  })
+
+  it('surfaces per-item errors with their original status and detail', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () =>
+      new Response(JSON.stringify({
+        results: [{ status: 400, json: { detail: { code: 'BAD_INPUT', message: '参数不对' } } }],
+      }), { status: 200, headers: { 'Content-Type': 'application/json' } }),
+    ))
+
+    await expect(apiFetch('/api/one')).rejects.toMatchObject({
+      status: 400,
+      code: 'BAD_INPUT',
+      message: '参数不对',
+    })
+  })
+
+  it('keeps excluded routes on the direct transport', async () => {
+    const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) =>
+      new Response(JSON.stringify({ ok: true }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      }),
+    )
+    vi.stubGlobal('fetch', fetchMock)
+
+    await expect(apiFetch('/api/mcp')).resolves.toEqual({ ok: true })
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    expect(fetchMock.mock.calls[0][0]).toBe('/api/mcp')
+  })
+})
 
 describe('apiFetch error handling', () => {
   beforeEach(() => {
@@ -75,6 +163,31 @@ describe('apiFetch error handling', () => {
       expect(invalidated).toHaveBeenCalledOnce()
     } finally {
       window.removeEventListener(SESSION_INVALIDATED_EVENT, invalidated)
+      setApiSessionUser(null)
+    }
+  })
+
+  it('dispatches a global event for an AI budget 402 so the learner can consent', async () => {
+    setApiSessionUser(13)
+    const listener = vi.fn()
+    window.addEventListener('mnemox:ai-budget-exceeded', listener)
+    const budget = { period: '2026-12', used_tokens: 1200, monthly_token_limit: 1000 }
+    mockFetchResponse(402, {
+      detail: { code: 'AI_BUDGET_EXCEEDED', message: '本月预算已用完', budget },
+    })
+    try {
+      await expect(apiFetch('/api/ai-budget')).rejects.toMatchObject({
+        status: 402,
+        code: 'AI_BUDGET_EXCEEDED',
+      })
+      expect(listener).toHaveBeenCalledOnce()
+      expect((listener.mock.calls[0][0] as CustomEvent).detail).toEqual({
+        code: 'AI_BUDGET_EXCEEDED',
+        message: '本月预算已用完',
+        budget,
+      })
+    } finally {
+      window.removeEventListener('mnemox:ai-budget-exceeded', listener)
       setApiSessionUser(null)
     }
   })

@@ -13,14 +13,14 @@ from typing import Any
 from sqlalchemy import and_, case, func, or_, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models.concept import Concept, ConceptLink
+from app.models.concept import Concept
 from app.models.learner_model import (
     ProjectionOutbox,
     ProjectionOutboxRetryPolicy,
     ProjectionOutboxWorkerHeartbeat,
 )
 from app.models.learning_event import LearningEvent
-from app.services.learner_model_service import record_evidence, record_review_result_evidence
+from app.services.learner_model_service import record_evidence, record_review_result_evidence, review_target, review_concepts
 from app.services.learning_event_service import CanonicalEventType
 from app.utils.error_safety import (
     safe_error_diagnostic,
@@ -844,18 +844,13 @@ async def _project_event(
     quality = payload.get("quality")
     if quality is not None and event_type in {"review.completed", "review_complete"}:
         quality = max(0, min(5, int(float(quality))))
-        target_type = str(payload.get("target_type") or payload.get("item_type") or "")
-        target_id = payload.get("target_id") or payload.get("item_id")
+        target_type, target_id = review_target(event)
         if target_type and target_id is not None:
             return await record_review_result_evidence(
                 db, row.user_id, target_type=target_type, target_id=int(target_id),
                 quality=quality, source_event_id=event.id, observed_at=event.timestamp or _now(),
                 next_review_at=_parse_datetime(payload.get("next_due_at")), concept_id=row.concept_id,
-                normalized_score=(
-                    float(payload["normalized_score"])
-                    if payload.get("normalized_score") is not None
-                    else None
-                ),
+                verification=payload.get("verification"),
             )
     if row.concept_id is None:
         return 0
@@ -929,23 +924,14 @@ async def _event_targets_concept(
         return concept_id in (payload.get("concept_ids") or [])
     if str(event.event_type or "") not in {"review.completed", "review_complete"}:
         return False
-    target_type = str(payload.get("target_type") or payload.get("item_type") or "").strip()
-    target_id = payload.get("target_id") or payload.get("item_id")
-    if not target_type or target_id is None:
+    target_type, target_id = review_target(event)
+    if payload.get("concept_id") is not None or target_type == "chapter" or not target_type or target_id is None:
         return False
     try:
         normalized_target_id = int(target_id)
     except (TypeError, ValueError):
         return False
-    linked = await db.scalar(
-        select(ConceptLink.id).where(
-            ConceptLink.user_id == int(event.user_id),
-            ConceptLink.concept_id == int(concept_id),
-            ConceptLink.target_type == target_type,
-            ConceptLink.target_id == normalized_target_id,
-        )
-    )
-    return linked is not None
+    return concept_id in await review_concepts(db, event.user_id, target_type, normalized_target_id)
 
 
 async def _lock_projection_users(
@@ -1053,13 +1039,15 @@ async def process_outbox(
         event_rows = (
             await db.execute(
                 select(LearningEvent).where(
-                    LearningEvent.id.in_([int(row.source_event_id) for row in rows])
+                    LearningEvent.id.in_([int(row.source_event_id) for row in rows]),
+                    LearningEvent.user_id.in_({int(row.user_id) for row in rows}),
                 )
             )
         ).scalars().all()
         events_by_id = {int(event.id): event for event in event_rows}
 
     processed = failed = 0
+    dirty_users = {}
 
     # Persist all claims before entering per-row savepoints. The row locks from
     # the query above remain held for the surrounding transaction, so flushing
@@ -1086,12 +1074,14 @@ async def process_outbox(
                     processed += 1
                     continue
                 async with db.begin_nested():
-                    await _project_event(db, row, event=event)
+                    projected_count = await _project_event(db, row, event=event)
                 row.status = "processed"
                 row.processed_at = current
                 row.dead_lettered_at = None
                 row.last_error = None
                 processed += 1
+                if projected_count and event is not None and event.event_type != CanonicalEventType.EXTERNAL_FOCUS_COMPLETED:
+                    dirty_users[row.user_id] = row.projection_type
             except Exception as exc:
                 row.status = "failed"
                 row.last_error = safe_exception_summary(exc, max_chars=2000)
@@ -1107,6 +1097,14 @@ async def process_outbox(
     finally:
         if rows:
             await db.flush()
+    for uid, projection_type in dirty_users.items():
+        try:
+            async with db.begin_nested():
+                from app.services.study_brief_prep_service import mark_study_brief_dirty
+                await mark_study_brief_dirty(db, uid, reason=f"outbox:{projection_type}", now=current)
+        except Exception:
+            # Disposable projection must never poison the canonical outbox.
+            pass
     return {"claimed": len(rows), "processed": processed, "failed": failed}
 
 

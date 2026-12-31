@@ -1,7 +1,7 @@
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { MemoryRouter, Route, Routes, useNavigate } from 'react-router-dom'
+import { MemoryRouter, Route, Routes, useLocation, useNavigate } from 'react-router-dom'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '../../ui'
 import { CoachPage } from './CoachPage'
@@ -10,6 +10,7 @@ const mocks = vi.hoisted(() => ({
   sendDraft: vi.fn(async () => true),
   enqueue: vi.fn(() => true),
   steer: vi.fn(async () => true),
+  getConversation: vi.fn(async (id: number) => ({ id, is_archived: false, messages: [] })),
   listProjects: vi.fn(async () => [
     {
       id: 7,
@@ -35,10 +36,16 @@ const mocks = vi.hoisted(() => ({
     turn: { memories: [], notes: [], web: [], materials: [], process: [], drafts: [] },
   },
   lastComposerProps: null as Record<string, any> | null,
+  lastChrome: null as Record<string, any> | null,
+  useRightRailObstruction: vi.fn(),
+  getCurrentStudySession: vi.fn<() => Promise<any>>(async () => ({ session: null })),
 }))
 
 vi.mock('../../app/shell/shellStore', () => ({
-  usePageChrome: () => undefined,
+  usePageChrome: (chrome: Record<string, any>) => {
+    mocks.lastChrome = chrome
+  },
+  useRightRailObstruction: (active: boolean) => mocks.useRightRailObstruction(active),
   useShell: (sel: (st: any) => unknown) => sel({ openSettings: vi.fn(), openAISettings: vi.fn() }),
 }))
 vi.mock('../../stores/authStore', () => ({
@@ -46,6 +53,7 @@ vi.mock('../../stores/authStore', () => ({
 }))
 vi.mock('../../services/conversationApi', () => ({
   listProjects: mocks.listProjects,
+  getConversation: mocks.getConversation,
   getProject: vi.fn(async () => null),
   listConversations: vi.fn(async () => []),
   addProjectMaterial: vi.fn(),
@@ -55,12 +63,14 @@ vi.mock('../../services/conversationApi', () => ({
 vi.mock('../../services/materialApi', () => ({
   listMaterials: vi.fn(async () => []),
   uploadMaterial: vi.fn(),
+  getMaterialDistillation: vi.fn(async () => null),
+  triggerMaterialDistillation: vi.fn(),
 }))
 vi.mock('../../services/coachApi', () => ({
   getLearningFocus: vi.fn(async () => ({ starter_hooks: [] })),
 }))
 vi.mock('../../services/studySessionApi', () => ({
-  getCurrentStudySession: vi.fn(async () => ({ session: null })),
+  getCurrentStudySession: () => mocks.getCurrentStudySession(),
 }))
 vi.mock('../../services/sideThreadsApi', () => ({
   createSideThread: vi.fn(),
@@ -148,9 +158,15 @@ let host: HTMLDivElement
 let root: Root
 let client: QueryClient
 let navigateFn: ReturnType<typeof useNavigate>
+let locationNow: ReturnType<typeof useLocation>
 
 function NavCapture() {
   navigateFn = useNavigate()
+  return null
+}
+
+function LocationCapture() {
+  locationNow = useLocation()
   return null
 }
 
@@ -163,8 +179,10 @@ async function renderPage(url: string) {
         <MemoryRouter initialEntries={[url]}>
           <TooltipProvider>
             <NavCapture />
+            <LocationCapture />
             <Routes>
               <Route path="/" element={<CoachPage />} />
+              <Route path="/coach" element={<CoachPage />} />
               <Route path="/conversations/:conversationId" element={<CoachPage />} />
             </Routes>
           </TooltipProvider>
@@ -182,7 +200,11 @@ beforeEach(() => {
   mocks.sendDraft.mockClear()
   mocks.enqueue.mockClear()
   mocks.steer.mockClear()
+  mocks.getConversation.mockReset().mockImplementation(async (id: number) => ({ id, is_archived: false, messages: [] }))
   mocks.lastComposerProps = null
+  mocks.lastChrome = null
+  mocks.useRightRailObstruction.mockReset()
+  mocks.getCurrentStudySession.mockReset().mockResolvedValue({ session: null })
   mocks.chatState = {
     messages: [],
     busy: false,
@@ -310,4 +332,87 @@ it('registers a single document selection listener across multiple CoachTurns an
   expect(popover === null || popover.getAttribute('data-state') === 'closing').toBe(true)
 
   rafSpy.mockRestore()
+})
+
+it('removes duplicate canvas readerEdgeTab, registers right-rail obstruction when reader opens, and hides footer hint once messages exist', async () => {
+  mocks.getCurrentStudySession.mockResolvedValue({
+    session: { id: 42 },
+    task: { title: 'Attention 推导' },
+    elapsed_seconds: 720,
+  })
+
+  await renderPage('/')
+
+  // Duplicate vertical canvas edge tab is removed; source-reader action registers via chrome.railAction
+  expect(host.querySelector('button[aria-label="打开精读原文"]')).toBeNull()
+  expect(host.querySelector('aside[aria-label="学习进度"]')).toBeNull()
+  expect(mocks.lastChrome?.titleActions).toBeTruthy()
+  expect(mocks.lastChrome?.railAction).toMatchObject({
+    id: 'source-reader',
+    label: '对照原文',
+    active: false,
+  })
+  expect(mocks.useRightRailObstruction).toHaveBeenLastCalledWith(false)
+  expect(mocks.lastComposerProps?.showFooterHint).toBe(true)
+
+  // Active study session context capsule shows clear label + editorial detach button (not bare ×)
+  const statusBanner = host.querySelector('[role="status"]')
+  expect(statusBanner?.textContent).toContain('计入「Attention 推导」· 12 分钟')
+  const detachBtn = host.querySelector<HTMLButtonElement>('button[aria-label="这次对话不计入这段学习"]')!
+  expect(detachBtn).not.toBeNull()
+  expect(detachBtn.textContent?.trim()).toBe('暂不计入')
+  await act(async () => { detachBtn.click() })
+  expect(host.querySelector('[role="status"]')).toBeNull()
+
+  // Opening reader via railAction registers right-rail obstruction for CoachOrb Edge-Peek
+  await act(async () => {
+    mocks.lastChrome?.railAction.onToggle()
+  })
+  await settle()
+  expect(mocks.lastChrome?.railAction).toMatchObject({
+    id: 'source-reader',
+    label: '收起原文',
+    active: true,
+  })
+  expect(mocks.useRightRailObstruction).toHaveBeenLastCalledWith(true)
+
+  // Once messages arrive, composer footer hint quietly hides
+  mocks.chatState.messages = [
+    { id: 201, role: 'user', content: '你好' },
+    { id: 202, role: 'assistant', content: '欢迎回来' },
+  ]
+  await renderPage('/conversations/12')
+  expect(mocks.lastComposerProps?.showFooterHint).toBe(false)
+})
+
+it('resumes the last active conversation when reopening the coach', async () => {
+  localStorage.setItem('chat_activeConversationId', '24')
+  await renderPage('/coach')
+  await settle()
+
+  expect(mocks.getConversation).toHaveBeenCalledWith(24)
+  expect(locationNow.pathname).toBe('/conversations/24')
+})
+
+it('does not resume when opening an explicit new chat', async () => {
+  localStorage.setItem('chat_activeConversationId', '24')
+  await renderPage('/coach?project_id=none')
+  await settle()
+  await settle()
+
+  expect(mocks.getConversation).not.toHaveBeenCalled()
+  expect(locationNow.pathname).toBe('/coach')
+  expect(locationNow.search).toContain('new=1')
+})
+
+it('does not resume the last conversation when opening a project', async () => {
+  localStorage.setItem('chat_activeConversationId', '24')
+
+  await renderPage('/coach?project_id=7')
+  await settle()
+  await settle()
+
+  expect(mocks.getConversation).not.toHaveBeenCalled()
+  expect(locationNow.pathname).toBe('/coach')
+  expect(locationNow.search).toBe('')
 })

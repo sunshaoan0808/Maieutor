@@ -1,5 +1,5 @@
 """AI 提供商设置路由"""
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, update, delete
 from urllib.parse import urlsplit
@@ -19,11 +19,19 @@ from app.config import settings
 from app.auth import get_current_user
 from app.models.user import User
 from app.utils.ai_errors import classify_ai_failure, format_ai_provider_error
+from app.utils.utc import to_utc_iso
+from app.services.model_availability_service import (
+    clear_provider_availability,
+    reconcile_provider_catalog_availability,
+    record_model_availability,
+    should_mark_model_unavailable,
+)
 from app.utils.secret_crypto import decrypt_secret, encrypt_secret
 from app.utils.provider_credentials import user_provider_key
 from app.utils.outbound_url import validate_ai_provider_url
 from app.utils.outbound_transport import create_ai_http_client
 from app.utils.demo_guard import ensure_not_locked_demo_account
+from app.i18n import request_locale, t
 from app.models.search_settings import AISearchSettings
 from app.services.search_settings_service import (
     get_or_create_search_settings,
@@ -33,6 +41,9 @@ from app.services.search_settings_service import (
 )
 from app.services.web_search import SearchProviderSettings, search_web
 from app.ai.recommended_models import recommended_in_catalog
+from app.ai.capability_errors import rejected_capability
+from app.ai.model_capability_store import REJECTION_FIELDS, clear_rejections
+from app.ai.tool_compat import CapabilityScope
 from app.ai.protocols import (
     CHAT_COMPLETIONS,
     RESPONSES,
@@ -60,6 +71,12 @@ class ModelLimitSummary(BaseModel):
     max_output_tokens: Optional[int] = None
 
 
+class ModelStatusSummary(BaseModel):
+    status: str
+    reason: Optional[str] = None
+    checked_at: Optional[str] = None
+
+
 class ProviderOut(BaseModel):
     provider_name: str
     display_name: str
@@ -70,6 +87,7 @@ class ProviderOut(BaseModel):
     model: str
     available_models: List[str] = []
     model_limits: Dict[str, ModelLimitSummary] = Field(default_factory=dict)
+    model_statuses: Dict[str, ModelStatusSummary] = Field(default_factory=dict)
     max_context_tokens: Optional[int] = None
     max_output_tokens: Optional[int] = None
     input_price_per_million: Optional[float] = None
@@ -80,11 +98,12 @@ class ProviderOut(BaseModel):
 
 class ProviderUpdate(BaseModel):
     make_active: bool = False
+    display_name: Optional[str] = Field(default=None, max_length=100)
     api_protocol: Optional[str] = None
     api_key: Optional[str] = None
     base_url: Optional[str] = None
     model: Optional[str] = None
-    available_models: Optional[List[str]] = None
+    available_models: Optional[List[str]] = Field(default=None, max_length=500)
     max_context_tokens: Optional[int] = None
     max_output_tokens: Optional[int] = None
     input_price_per_million: Optional[float] = None
@@ -106,7 +125,7 @@ class ProviderCreate(BaseModel):
     api_key: Optional[str] = None
     base_url: Optional[str] = None
     model: Optional[str] = None
-    available_models: Optional[List[str]] = None
+    available_models: Optional[List[str]] = Field(default=None, max_length=500)
     max_context_tokens: Optional[int] = None
     max_output_tokens: Optional[int] = None
     input_price_per_million: Optional[float] = None
@@ -276,6 +295,31 @@ def _dump_available_models(models: List[str], fallback_model: str = "") -> str:
     return json.dumps(list(dict.fromkeys(cleaned)), ensure_ascii=False)
 
 
+async def _clear_stale_scenario_routes(
+    db: AsyncSession, user_id: int, provider_name: str, catalog: List[str],
+) -> None:
+    """Drop route model overrides that disappeared from the provider catalog."""
+    if not catalog:
+        return
+    result = await db.execute(
+        select(AIRoutingSetting).where(
+            AIRoutingSetting.user_id == user_id,
+            AIRoutingSetting.provider_name == provider_name,
+            AIRoutingSetting.model.is_not(None),
+        )
+    )
+    routes = result.scalars().all()
+    if not routes:
+        return
+    from app.utils.utc import utc_now_db
+
+    now = utc_now_db()
+    for route in routes:
+        if route.model and route.model not in catalog:
+            route.model = None
+            route.updated_at = now
+
+
 def _get_effective_values(row: AIProviderSetting) -> tuple[str, str, str]:
     env_attrs = _ENV_MAP.get(row.provider_name, (None, None, None))
     stored_key = user_provider_key(row)
@@ -389,12 +433,15 @@ async def _make_active(db: AsyncSession, row: AIProviderSetting) -> None:
             .values(is_active=(AIProviderSetting.provider_name == row.provider_name))
         )
     row.is_active = True
+    from app.utils.utc import utc_now_db
+    row.updated_at = utc_now_db()
 
 
 def _to_out(
     row: AIProviderSetting,
     *,
     model_limits: Optional[Dict[str, ModelLimitSummary]] = None,
+    model_statuses: Optional[Dict[str, ModelStatusSummary]] = None,
 ) -> ProviderOut:
     api_key, base_url, model = _get_effective_values(row)
     available_models = _parse_available_models(row.available_models, model)
@@ -413,6 +460,7 @@ def _to_out(
         model=model or "",
         available_models=available_models,
         model_limits=model_limits or {},
+        model_statuses=model_statuses or {},
         max_context_tokens=row.max_context_tokens,
         max_output_tokens=row.max_output_tokens,
         input_price_per_million=row.input_price_per_million,
@@ -422,24 +470,39 @@ def _to_out(
     )
 
 
+async def _load_provider_model_preferences(
+    db: AsyncSession,
+    user_id: int,
+    provider_name: Optional[str] = None,
+) -> tuple[Dict[str, Dict[str, ModelLimitSummary]], Dict[str, Dict[str, ModelStatusSummary]]]:
+    query = select(AIModelPreference).where(AIModelPreference.user_id == user_id)
+    if provider_name is not None:
+        query = query.where(AIModelPreference.provider_name == provider_name)
+    pref_rows = (await db.scalars(query)).all()
+    limits_grouped: Dict[str, Dict[str, ModelLimitSummary]] = {}
+    statuses_grouped: Dict[str, Dict[str, ModelStatusSummary]] = {}
+    for pref in pref_rows:
+        if pref.max_context_tokens is not None or pref.max_output_tokens is not None:
+            limits_grouped.setdefault(pref.provider_name, {})[pref.model] = ModelLimitSummary(
+                max_context_tokens=pref.max_context_tokens,
+                max_output_tokens=pref.max_output_tokens,
+            )
+        if pref.availability_status in ("available", "unavailable"):
+            statuses_grouped.setdefault(pref.provider_name, {})[pref.model] = ModelStatusSummary(
+                status=pref.availability_status,
+                reason=pref.availability_reason,
+                checked_at=to_utc_iso(pref.availability_checked_at) if pref.availability_checked_at else None,
+            )
+    return limits_grouped, statuses_grouped
+
+
 async def _load_provider_model_limits(
     db: AsyncSession,
     user_id: int,
     provider_name: Optional[str] = None,
 ) -> Dict[str, Dict[str, ModelLimitSummary]]:
-    query = select(AIModelPreference).where(AIModelPreference.user_id == user_id)
-    if provider_name is not None:
-        query = query.where(AIModelPreference.provider_name == provider_name)
-    pref_rows = (await db.scalars(query)).all()
-    grouped: Dict[str, Dict[str, ModelLimitSummary]] = {}
-    for pref in pref_rows:
-        if pref.max_context_tokens is None and pref.max_output_tokens is None:
-            continue
-        grouped.setdefault(pref.provider_name, {})[pref.model] = ModelLimitSummary(
-            max_context_tokens=pref.max_context_tokens,
-            max_output_tokens=pref.max_output_tokens,
-        )
-    return grouped
+    limits_grouped, _ = await _load_provider_model_preferences(db, user_id, provider_name)
+    return limits_grouped
 
 
 def _search_settings_to_out(row: AISearchSettings | None) -> SearchSettingsOut:
@@ -467,6 +530,7 @@ async def _fetch_model_catalog(
     base_url: str,
     model_hint: str = "",
     *, metadata_out: dict[str, dict[str, int]] | None = None,
+    used_fallback_out: dict[str, bool] | None = None,
 ) -> List[str]:
     protocol = normalize_api_protocol(api_protocol)
 
@@ -539,11 +603,15 @@ async def _fetch_model_catalog(
                 if isinstance(item, dict)
             ]
             if not models and model_hint:
+                if used_fallback_out is not None:
+                    used_fallback_out["used"] = True
                 models = [model_hint]
             return [m for m in models if m]
     except Exception as exc:
         fallback = _fallback_models_for_catalog_error(exc, model_hint)
         if fallback:
+            if used_fallback_out is not None:
+                used_fallback_out["used"] = True
             return fallback
         raise
 
@@ -595,6 +663,8 @@ ROUTING_SCENARIOS = {
     "memory_extract": "记忆提炼",
     "reflection": "学习反思",
     "material_analyze": "资料分析",
+    "vision_fallback": "识图兜底 (纯文本主模型)",
+    "pdf_ocr": "PDF 视觉识别 (OCR)",
     "output_evaluate": "输出评估",
     "review": "复习评估",
     "note_metadata": "笔记元信息",
@@ -678,8 +748,15 @@ async def list_providers(
         .order_by(AIProviderSetting.id)
     )
     rows = result.scalars().all()
-    limits_by_provider = await _load_provider_model_limits(db, current_user.id)
-    return [_to_out(r, model_limits=limits_by_provider.get(r.provider_name)) for r in rows]
+    limits_by_provider, statuses_by_provider = await _load_provider_model_preferences(db, current_user.id)
+    return [
+        _to_out(
+            r,
+            model_limits=limits_by_provider.get(r.provider_name),
+            model_statuses=statuses_by_provider.get(r.provider_name),
+        )
+        for r in rows
+    ]
 
 
 @router.get("/search", response_model=SearchSettingsOut)
@@ -764,6 +841,22 @@ async def test_web_search_settings(
             provider=normalized["provider"],
             result_count=0,
         )
+
+
+_OFFICIAL_PROTOCOL_URLS = {
+    CHAT_COMPLETIONS: "https://api.openai.com/v1",
+    RESPONSES: "https://api.openai.com/v1",
+    MESSAGES: "https://api.anthropic.com",
+    GEMINI_GENERATE_CONTENT: "https://generativelanguage.googleapis.com/v1beta",
+}
+
+
+def _same_effective_base_url(api_protocol: str, saved_base_url: str, effective_base_url: str) -> bool:
+    saved = (saved_base_url or "").strip().rstrip("/")
+    effective = (effective_base_url or "").strip().rstrip("/")
+    if not saved:
+        saved = _OFFICIAL_PROTOCOL_URLS.get(api_protocol, "").rstrip("/")
+    return saved == effective
 
 
 def _url_origin(url: str) -> tuple[str, str, int | None]:
@@ -937,7 +1030,7 @@ async def test_tool_router(
         )
         return TestResult(success=ok, message=message, model=resolved_model)
     except Exception as exc:
-        failure = classify_ai_failure(exc, capability='jev_router')
+        failure = classify_ai_failure(exc)
         return TestResult(
             success=False,
             message=format_ai_provider_error(exc),
@@ -1045,11 +1138,27 @@ async def probe_provider_connection(
         )
 
 
+import time as _time_mod
+
+_QUICK_CONNECT_SESSIONS: dict[tuple[int, str], tuple[int, str, float]] = {}
+_QUICK_CONNECT_SESSION_TTL = 3600.0
+
+
+def _prune_quick_connect_sessions(now: float) -> None:
+    if len(_QUICK_CONNECT_SESSIONS) <= 64:
+        return
+    expired = [k for k, (_, _, ts) in _QUICK_CONNECT_SESSIONS.items() if now - ts > _QUICK_CONNECT_SESSION_TTL]
+    for k in expired:
+        _QUICK_CONNECT_SESSIONS.pop(k, None)
+
+
 class QuickConnectRequest(BaseModel):
     api_key: str
     base_url: Optional[str] = None
     provider_hint: Optional[str] = None
     model: Optional[str] = None
+    client_session_id: Optional[str] = Field(default=None, max_length=64)
+    attempt: Optional[int] = Field(default=None, ge=1)
 
 
 class QuickConnectResult(BaseModel):
@@ -1069,6 +1178,7 @@ async def quick_connect_provider(
     body: QuickConnectRequest,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
+    request: Request = None,
 ):
     """Identify, verify, and atomically activate a user-owned AI provider."""
     ensure_not_locked_demo_account(current_user, "修改 AI 模型配置")
@@ -1093,20 +1203,47 @@ async def quick_connect_provider(
     models: List[str] = []
     selected_model = ''
     metadata: dict[str, dict[str, int]] = {}
+    manual_model = (body.model or '').strip()
+    last_code = 'connection_failed'
     last_reason = '连接失败，请检查 Key 和 Base URL'
+
+    def _is_auth_error(exc: Exception, text: str) -> bool:
+        status = getattr(exc, 'status_code', None)
+        if status in (401, 403):
+            return True
+        low = text.lower()
+        return any(k in low for k in ('401', '403', 'unauthorized', 'invalid_api_key', 'invalid api key', 'authentication', '鉴权', '凭据', 'apikey', 'api key 无效', '无效的 api'))
+
     for protocol in protocols:
         metadata = {}
         try:
             models = await _fetch_model_catalog(protocol, api_key, base_url,
-                                                (body.model or '').strip(), metadata_out=metadata)
+                                                manual_model, metadata_out=metadata)
         except Exception as exc:
-            last_reason = format_ai_provider_error(exc).replace(api_key, '[REDACTED]')
-            continue
+            err_text = format_ai_provider_error(exc).replace(api_key, '[REDACTED]')
+            if _is_auth_error(exc, err_text):
+                last_code = 'connection_failed'
+                last_reason = err_text
+                break
+            if manual_model:
+                # Custom gateways may return 404 on /models while still serving chat for an explicit model ID.
+                models = [manual_model]
+            else:
+                status = getattr(exc, 'status_code', None)
+                if status == 404 or '404' in err_text or 'not found' in err_text.lower():
+                    last_code = 'model_required'
+                    last_reason = '该服务未开放模型列表接口，请在高级选项中填写模型 ID 后重试'
+                else:
+                    last_reason = err_text
+                continue
         cleaned = list(dict.fromkeys(item.strip() for item in models
                        if isinstance(item, str) and item.strip() and api_key not in item))
-        selected_model = choose_chat_model(cleaned, body.model or '')
+        if manual_model and manual_model not in cleaned:
+            cleaned = [manual_model, *cleaned]
+        selected_model = choose_chat_model(cleaned, manual_model)
         if not selected_model:
-            last_reason = '无法取得可用聊天模型，请在高级选项中填写模型名称后重试'
+            last_code = 'model_required'
+            last_reason = '无法取得可用聊天模型，请在高级选项中填写模型 ID 后重试'
             continue
         try:
             provider = AIProviderFactory.create_provider_from_settings(
@@ -1119,7 +1256,11 @@ async def quick_connect_provider(
                 last_reason = '模型没有返回内容，请换个模型重试'
                 continue
         except Exception as exc:
-            last_reason = format_ai_provider_error(exc).replace(api_key, '[REDACTED]')
+            err_text = format_ai_provider_error(exc).replace(api_key, '[REDACTED]')
+            last_code = 'connection_failed'
+            last_reason = err_text
+            if _is_auth_error(exc, err_text):
+                break
             continue
         selected_protocol = protocol
         models = cleaned
@@ -1127,27 +1268,71 @@ async def quick_connect_provider(
 
     if selected_protocol is None:
         raise HTTPException(status_code=400, detail={
-            'code': 'connection_failed', 'message': last_reason})
+            'code': last_code, 'message': last_reason})
 
-    name = await _unique_provider_name(db, current_user.id, candidate.name)
-    row = AIProviderSetting(
-        user_id=current_user.id,
-        provider_name=name,
-        display_name=candidate.display_name,
-        api_protocol=selected_protocol,
-        api_key=encrypt_secret(api_key),
-        credential_source='user',
-        base_url=base_url,
-        model=selected_model,
-        available_models=_dump_available_models(models, selected_model),
-        is_active=True,
-        enabled=True,
-    )
-    db.add(row)
+    from app.utils.mutation_lock import lock_user_mutation
+
+    if request is not None and await request.is_disconnected():
+        raise HTTPException(status_code=499, detail={
+            'code': 'cancelled', 'message': '连接请求已取消'})
+
+    await lock_user_mutation(db, current_user.id)
+    if request is not None and await request.is_disconnected():
+        raise HTTPException(status_code=499, detail={
+            'code': 'cancelled', 'message': '连接请求已取消'})
+
+    session_id = (body.client_session_id or '').strip()
+    attempt_num = body.attempt
+    session_key = (int(current_user.id), session_id) if (session_id and attempt_num is not None) else None
+    existing_row: AIProviderSetting | None = None
+    now_mono = _time_mod.monotonic()
+    _prune_quick_connect_sessions(now_mono)
+    if session_key is not None:
+        prev = _QUICK_CONNECT_SESSIONS.get(session_key)
+        if prev is not None and (now_mono - prev[2]) <= _QUICK_CONNECT_SESSION_TTL:
+            prev_attempt, prev_name, _ = prev
+            if prev_attempt > attempt_num:
+                raise HTTPException(status_code=409, detail={
+                    'code': 'stale_attempt', 'message': '已有更新的连接尝试，已忽略旧请求'})
+            existing_row = await db.scalar(select(AIProviderSetting).where(
+                AIProviderSetting.user_id == current_user.id,
+                AIProviderSetting.provider_name == prev_name,
+            ))
+
+    if existing_row is not None:
+        name = existing_row.provider_name
+        existing_row.display_name = candidate.display_name
+        existing_row.api_protocol = selected_protocol
+        existing_row.api_key = encrypt_secret(api_key)
+        existing_row.credential_source = 'user'
+        existing_row.base_url = base_url
+        existing_row.model = selected_model
+        existing_row.available_models = _dump_available_models(models, selected_model)
+        existing_row.is_active = True
+        existing_row.enabled = True
+        row = existing_row
+    else:
+        name = await _unique_provider_name(db, current_user.id, candidate.name)
+        row = AIProviderSetting(
+            user_id=current_user.id,
+            provider_name=name,
+            display_name=candidate.display_name,
+            api_protocol=selected_protocol,
+            api_key=encrypt_secret(api_key),
+            credential_source='user',
+            base_url=base_url,
+            model=selected_model,
+            available_models=_dump_available_models(models, selected_model),
+            is_active=True,
+            enabled=True,
+        )
+        db.add(row)
     await _make_active(db, row)
     for model_name, observed in metadata.items():
         await persist_observations(db, base_url, model_name, observed, source='vendor')
     await db.commit()
+    if session_key is not None and attempt_num is not None:
+        _QUICK_CONNECT_SESSIONS[session_key] = (attempt_num, name, now_mono)
     return QuickConnectResult(
         provider_name=name, display_name=candidate.display_name,
         api_protocol=selected_protocol, model=selected_model, models=models,
@@ -1211,6 +1396,7 @@ async def update_provider(
     body: ProviderUpdate,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
+    request: Request = None,
 ):
     """更新提供商设置（部分更新，仅非 None 字段）"""
     ensure_not_locked_demo_account(current_user, "修改 AI 模型配置")
@@ -1224,7 +1410,14 @@ async def update_provider(
     if not row:
         raise HTTPException(status_code=404, detail="提供商不存在")
 
+    original_scope = CapabilityScope.saved(current_user.id, row.id, row.base_url)
     saved_key, saved_base_url, _ = _get_effective_values(row)
+    saved_protocol = normalize_api_protocol(
+        getattr(row, "api_protocol", None),
+        provider_name=row.provider_name,
+        base_url=saved_base_url or "",
+        model=row.model or "",
+    )
     validated_new_url: Optional[str] = None
     origin_changed = False
     if body.base_url is not None:
@@ -1234,23 +1427,40 @@ async def update_provider(
         )
 
     new_key = (body.api_key or "").strip() if body.api_key is not None else ""
+    connection_changed = False
     if origin_changed and saved_key and not new_key:
         if body.make_active:
-            raise HTTPException(status_code=400, detail="服务地址已更换，请重新输入该地址对应的 API Key")
+            raise HTTPException(
+                status_code=400,
+                detail=t("服务地址已更换，请重新输入该地址对应的 API Key", request_locale(request)),
+            )
         row.api_key = ""
         row.credential_source = "user"
+        connection_changed = True
 
+    if body.display_name is not None:
+        cleaned_display_name = body.display_name.strip()
+        if not cleaned_display_name:
+            raise HTTPException(status_code=400, detail="display_name 不能为空")
+        row.display_name = cleaned_display_name
     if body.api_protocol is not None:
-        row.api_protocol = _request_api_protocol(
+        next_protocol = _request_api_protocol(
             body.api_protocol,
             provider_name=row.provider_name,
             base_url=validated_new_url if validated_new_url is not None else row.base_url,
             model=body.model if body.model is not None else row.model,
         )
+        if next_protocol != saved_protocol:
+            connection_changed = True
+        row.api_protocol = next_protocol
     if body.api_key is not None:
+        if body.api_key != saved_key:
+            connection_changed = True
         row.api_key = encrypt_secret(body.api_key) if body.api_key else ""
         row.credential_source = "user"
     if validated_new_url is not None:
+        if validated_new_url.rstrip("/") != (saved_base_url or "").rstrip("/"):
+            connection_changed = True
         row.base_url = validated_new_url
     if body.model is not None:
         row.model = body.model
@@ -1261,6 +1471,10 @@ async def update_provider(
             )
     if body.available_models is not None:
         row.available_models = _dump_available_models(body.available_models, row.model or "")
+    await _clear_stale_scenario_routes(
+        db, current_user.id, row.provider_name,
+        _parse_available_models(row.available_models, ""),
+    )
     if "max_context_tokens" in body.model_fields_set:
         row.max_context_tokens = _clamp_token_limit(body.max_context_tokens, low=4000, high=2_000_000)
     if "max_output_tokens" in body.model_fields_set:
@@ -1277,14 +1491,29 @@ async def update_provider(
             raise HTTPException(status_code=400, detail="请先启用连接并配置 API Key 和模型")
         await _make_active(db, row)
 
+    if connection_changed:
+        from app.utils.utc import utc_now_db
+        row.updated_at = utc_now_db()
+        await clear_provider_availability(db, current_user.id, row.provider_name)
+        await clear_rejections(db, original_scope)
+
     if row.enabled and user_provider_key(row) and (row.model or "").strip():
         from app.services.ai_issue_service import recover_user_issues
         await recover_user_issues(db, current_user.id, provider_name=row.provider_name)
 
     await db.commit()
+    if connection_changed or body.make_active or row.is_active:
+        from app.services.coach_tool_review_service import clear_tool_review_cache
+        clear_tool_review_cache(current_user.id)
     await db.refresh(row)
-    limits_by_provider = await _load_provider_model_limits(db, current_user.id, row.provider_name)
-    return _to_out(row, model_limits=limits_by_provider.get(row.provider_name))
+    limits_by_provider, statuses_by_provider = await _load_provider_model_preferences(
+        db, current_user.id, row.provider_name,
+    )
+    return _to_out(
+        row,
+        model_limits=limits_by_provider.get(row.provider_name),
+        model_statuses=statuses_by_provider.get(row.provider_name),
+    )
 
 
 @router.post("/{provider_name}/models/search", response_model=ModelSearchResult)
@@ -1293,6 +1522,7 @@ async def search_provider_models(
     body: ModelSearchRequest,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
+    request: Request = None,
 ):
     """使用当前或临时 API 配置查询供应商可用模型。"""
     ensure_not_locked_demo_account(current_user, "测试或查询模型连接")
@@ -1332,21 +1562,55 @@ async def search_provider_models(
         raise HTTPException(status_code=400, detail="搜索模型失败，请检查服务地址和密钥")
 
     if saved_key and not submitted_key and saved_base_url and _url_origin(base_url) != _url_origin(saved_base_url):
-        raise HTTPException(status_code=400, detail="服务地址已更换，请重新输入该地址对应的 API Key")
+        raise HTTPException(
+            status_code=400,
+            detail=t("服务地址已更换，请重新输入该地址对应的 API Key", request_locale(request)),
+        )
+
+    saved_protocol = normalize_api_protocol(
+        getattr(row, "api_protocol", None),
+        provider_name=row.provider_name,
+        base_url=saved_base_url,
+        model=saved_model,
+    )
+    searching_saved_config = (
+        not submitted_key
+        and api_protocol == saved_protocol
+        and _same_effective_base_url(saved_protocol, saved_base_url, base_url)
+    )
 
     try:
         metadata: dict[str, dict[str, int]] = {}
-        discovered = await _fetch_model_catalog(api_protocol, api_key, base_url, model_hint,
-                                                metadata_out=metadata)
+        fallback_state: dict[str, bool] = {}
+        discovered = await _fetch_model_catalog(
+            api_protocol,
+            api_key,
+            base_url,
+            model_hint,
+            metadata_out=metadata,
+            used_fallback_out=fallback_state,
+        )
     except Exception as e:
         raise HTTPException(status_code=400, detail="搜索模型失败，请检查服务地址和密钥")
 
-    if metadata:
+    models = list(dict.fromkeys(str(item).strip() for item in discovered if str(item).strip()))
+    dirty_db = False
+    if metadata and searching_saved_config:
         from app.ai.model_capability_store import persist_observations
         for model_id, observations in metadata.items():
             await persist_observations(db, base_url, model_id, observations, source='vendor')
+        dirty_db = True
+    if searching_saved_config and not fallback_state.get("used") and models:
+        await reconcile_provider_catalog_availability(
+            db,
+            current_user.id,
+            row.provider_name,
+            _parse_available_models(row.available_models, saved_model),
+            models,
+        )
+        dirty_db = True
+    if dirty_db:
         await db.commit()
-    models = list(dict.fromkeys(str(item).strip() for item in discovered if str(item).strip()))
     return ModelSearchResult(provider_name=row.provider_name, models=models, recommended_models=recommended_in_catalog(models))
 
 
@@ -1395,6 +1659,7 @@ async def delete_provider(
     try:
         # Persist route cleanup before deleting the referenced provider row. This
         # avoids FK failures on databases that enforce referential integrity.
+        await clear_rejections(db, CapabilityScope.saved(current_user.id, row.id, row.base_url))
         await db.execute(delete(AIModelPreference).where(
             AIModelPreference.user_id == current_user.id,
             AIModelPreference.provider_name == provider_name,
@@ -1440,9 +1705,17 @@ async def set_active_provider(
         from app.services.ai_issue_service import recover_user_issues
         await recover_user_issues(db, current_user.id)
     await db.commit()
+    from app.services.coach_tool_review_service import clear_tool_review_cache
+    clear_tool_review_cache(current_user.id)
     await db.refresh(target)
-    limits_by_provider = await _load_provider_model_limits(db, current_user.id, target.provider_name)
-    return _to_out(target, model_limits=limits_by_provider.get(target.provider_name))
+    limits_by_provider, statuses_by_provider = await _load_provider_model_preferences(
+        db, current_user.id, target.provider_name,
+    )
+    return _to_out(
+        target,
+        model_limits=limits_by_provider.get(target.provider_name),
+        model_statuses=statuses_by_provider.get(target.provider_name),
+    )
 
 
 @router.post("/test/{provider_name}", response_model=TestResult)
@@ -1451,6 +1724,7 @@ async def test_provider(
     body: Optional[ProviderConnectionRequest] = None,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
+    request: Request = None,
 ):
     """测试提供商连通性"""
     ensure_not_locked_demo_account(current_user, "测试 AI 模型连接")
@@ -1506,11 +1780,23 @@ async def test_provider(
     if saved_key and not submitted_key and saved_base_url and _url_origin(base_url) != _url_origin(saved_base_url):
         return TestResult(
             success=False,
-            message="服务地址已更换，请重新输入该地址对应的 API Key",
+            message=t("服务地址已更换，请重新输入该地址对应的 API Key", request_locale(request)),
             capability="chat",
             provider_name=row.provider_name,
             model=model,
         )
+
+    saved_protocol = normalize_api_protocol(
+        getattr(row, "api_protocol", None),
+        provider_name=row.provider_name,
+        base_url=saved_base_url,
+        model=saved_model,
+    )
+    testing_saved_config = (
+        not submitted_key
+        and api_protocol == saved_protocol
+        and _same_effective_base_url(saved_protocol, saved_base_url, base_url)
+    )
 
     try:
         from app.ai.factory import AIProviderFactory
@@ -1526,10 +1812,34 @@ async def test_provider(
             temperature=0.0,
         )
         if response:
+            if testing_saved_config:
+                await record_model_availability(
+                    db, current_user.id, row.provider_name, model, available=True,
+                )
+                await db.commit()
             return TestResult(success=True, message=f"{api_protocol} 连接成功。", capability="chat", provider_name=row.provider_name, model=model)
-        return TestResult(success=False, message="Chat 模型返回空响应", capability="chat", provider_name=row.provider_name, model=model)
+        if testing_saved_config:
+            await record_model_availability(
+                db, current_user.id, row.provider_name, model, available=False, reason="empty_response",
+            )
+            await db.commit()
+        return TestResult(
+            success=False,
+            message="Chat 模型返回空响应",
+            capability="chat",
+            provider_name=row.provider_name,
+            model=model,
+            code="empty_response",
+        )
     except Exception as e:
         failure = classify_ai_failure(e)
+        if (testing_saved_config and (failure.upstream_status or 0) < 500
+                and should_mark_model_unavailable(failure.code, explicit_test=True)
+                and rejected_capability(e) is None):
+            await record_model_availability(
+                db, current_user.id, row.provider_name, model, available=False, reason=failure.code,
+            )
+            await db.commit()
         return TestResult(
             success=False,
             message=f"Chat 连接失败：{failure.message}",
@@ -1588,6 +1898,27 @@ async def _owned_model_settings(db, user_id: int, provider_name: str, model: str
         AIModelPreference.model == model,
     ))
     return provider, preference, model
+
+
+@router.delete('/{provider_name}/capability-cache')
+async def clear_model_capability_cache(
+    provider_name: str,
+    model: str = Query(min_length=1, max_length=255),
+    capability: str | None = None,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Allow the next actual request to retest one feature, or the entire model."""
+    ensure_not_locked_demo_account(current_user, '重新检测模型能力')
+    provider, _, model = await _owned_model_settings(db, current_user.id, provider_name, model)
+    if capability is not None and capability not in REJECTION_FIELDS:
+        raise HTTPException(status_code=422, detail='未知的模型能力')
+    protocol = normalize_api_protocol(provider.api_protocol, provider_name=provider.provider_name,
+                                      base_url=provider.base_url or '', model=model)
+    scope = CapabilityScope.saved(current_user.id, provider.id, provider.base_url)
+    await clear_rejections(db, scope, protocol=protocol, model=model, capability=capability)
+    await db.commit()
+    return {'ok': True, 'retest': 'next_request'}
 
 
 async def _model_limit_output(db, provider, preference, model: str) -> ModelLimitOut:
@@ -1699,11 +2030,16 @@ async def update_routing(
     else:
         row.provider_name = provider_name
         row.model = model
+        from app.utils.utc import utc_now_db
+        row.updated_at = utc_now_db()
 
     from app.services.ai_issue_service import recover_user_issues
     await recover_user_issues(db, current_user.id, operation=scenario)
 
     await db.commit()
+    if scenario == "coach":
+        from app.services.coach_tool_review_service import clear_tool_review_cache
+        clear_tool_review_cache(current_user.id)
     await db.refresh(row)
     return RoutingOut(
         scenario=row.scenario,

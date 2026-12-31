@@ -136,6 +136,7 @@ try {
   await capture('roadmap', page.getByText('认识经纬网', { exact: true }).first())
 
   await go('/practice/101')
+  await page.getByText('导入自己的题库', { exact: true }).click()
   const bank = '题目,参考答案,选项,知识点\n哪个量描述一个地点相对赤道的南北位置？,纬度,经度|纬度|海拔|比例尺,经纬度\n城市甲位于北纬 30°、东经 120°。哪个量用来比较它和赤道之间的南北位置？,纬度,经度|纬度|海拔|比例尺,经纬度'
   await page.getByLabel('选择题库 CSV').setInputFiles({
     name: 'geography.csv', mimeType: 'text/csv', buffer: Buffer.from(bank, 'utf8'),
@@ -146,19 +147,16 @@ try {
   await page.reload()
   await capture('practice', page.getByRole('heading', { name: '哪个量描述一个地点相对赤道的南北位置？' }))
   await page.getByRole('radio', { name: '经度', exact: true }).check()
-  await page.getByRole('checkbox').check()
   await button('提交本次作答').click()
   await page.getByText('这次答案与题库依据不符', { exact: true }).waitFor()
-  await button('安排一项补学').click()
   await button('完成这项补学').click()
   await page.getByText('补学已经完成，正在等待间隔复测日期。', { exact: true }).waitFor()
   // Only the disposable API's practice clock is advanced.
   await writeFile(path.join(work, 'elapsed.tmp'), '7')
   await rename(path.join(work, 'elapsed.tmp'), path.join(work, 'elapsed-days'))
   await go('/today')
-  await button('查看目标复测').click()
+  await button('开始复测').first().click()
   await page.getByRole('radio', { name: '纬度', exact: true }).check()
-  await page.getByRole('checkbox').check()
   await button('提交复测回答').click()
   await page.getByText('独立复测通过，已按题库答案核对', { exact: true }).waitFor()
   await page.reload()

@@ -4,6 +4,8 @@ from app.services.user_today import user_today
 from app.utils.utc import utc_now_db, utc_today
 
 from datetime import datetime, timedelta, date
+import asyncio
+from types import SimpleNamespace
 from typing import Optional, List
 
 import numpy as np
@@ -12,21 +14,32 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel
 from scipy import stats as sp_stats
 from sqlalchemy import select, func, and_, case
-from sqlalchemy.orm import selectinload
+from sqlalchemy.orm import load_only, selectinload
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth import get_current_user
 from app.i18n import t as tr, user_locale
-from app.services.study_export_formatter import build_export_tables, SHEET_NAMES
+from app.services.study_export_formatter import (
+    build_export_tables,
+    render_study_report_bytes,
+    SHEET_NAMES,
+)
+
+EXPORT_MAX_ROWS = 10_000
 from app.database import get_db
 from app.models.goal import Goal, Task
 from app.models.pomodoro import Pomodoro
 from app.models.question import WrongQuestion, ReviewSchedule
 from app.models.user import User
+from app.models.note import Note
+from app.models.anki import AnkiCard
+from app.models.progress import OutputEvaluation
+from app.models.outcome import OutcomeRetest
 from app.services.coach_experiment_service import build_coach_experiment_report
 from app.services.north_star_metrics_service import build_north_star_metrics
 from app.utils.error_safety import redact_sensitive_text
 from app.services.behavior_evidence_service import get_behavior_evidence, read_focus_date_range, summarize_focus, measured_minutes
+from sqlalchemy import cast, String, and_, func
 
 
 router = APIRouter()
@@ -90,7 +103,7 @@ async def get_north_star_metrics(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    """Return the four behavior metrics with their evidence and coverage state."""
+    """Return behavior, learning quality and content-free cold_start_diagnostics for one period."""
 
     try:
         return await build_north_star_metrics(
@@ -223,7 +236,12 @@ async def predict_goal_completion(
     基于历史任务完成速度，用线性回归预测目标完成日期。
     """
     # 查询目标
-    query = select(Goal).where(Goal.user_id == current_user.id, Goal.status == "active")
+    query = (
+        select(Goal)
+        .where(Goal.user_id == current_user.id, Goal.status == "active")
+        .order_by(Goal.id.desc())
+        .limit(200)
+    )
     if goal_id:
         query = query.where(Goal.id == goal_id)
     goal_result = await db.execute(query)
@@ -232,16 +250,23 @@ async def predict_goal_completion(
     if not goals:
         return []
 
+    goal_ids = [g.id for g in goals]
+    all_tasks_result = await db.execute(
+        select(Task)
+        .where(Task.goal_id.in_(goal_ids))
+        .options(load_only(Task.id, Task.goal_id, Task.status, Task.completed_at))
+        .limit(10_000)
+    )
+    tasks_by_goal: dict[int, list[Task]] = {}
+    for t in all_tasks_result.scalars().all():
+        tasks_by_goal.setdefault(int(t.goal_id), []).append(t)
+
     predictions: List[PredictionResponse] = []
     locale = await user_locale(db,int(current_user.id))
     today = await user_today(db, int(current_user.id))
 
     for goal in goals:
-        # 查询该目标下所有任务
-        task_result = await db.execute(
-            select(Task).where(Task.goal_id == goal.id)
-        )
-        tasks = task_result.scalars().all()
+        tasks = tasks_by_goal.get(int(goal.id), [])
         total_tasks = len(tasks)
 
         if total_tasks == 0:
@@ -454,14 +479,17 @@ async def get_review_forecast(
     today = await user_today(db, int(current_user.id), now=now)
     end_date = today + timedelta(days=days)
 
-    # 查询所有 pending 的复习任务
+    # 仅投影所需字段并限制上限，避免加载完整 ORM 对象
     result = await db.execute(
-        select(ReviewSchedule).where(
+        select(ReviewSchedule.scheduled_date, ReviewSchedule.item_type)
+        .where(
             ReviewSchedule.user_id == current_user.id,
             ReviewSchedule.status == "pending",
         )
+        .order_by(ReviewSchedule.scheduled_date.asc(), ReviewSchedule.id.asc())
+        .limit(10_000)
     )
-    schedules = result.scalars().all()
+    schedules = result.all()
 
     # 按日期分桶
     overdue_count = 0
@@ -470,8 +498,7 @@ async def get_review_forecast(
         d = today + timedelta(days=i)
         day_buckets[d] = {"question": 0, "chapter": 0}
 
-    for s in schedules:
-        sched_date = s.scheduled_date
+    for sched_date, raw_item_type in schedules:
         if not sched_date:
             continue
         # 处理 datetime 和 date 类型
@@ -481,10 +508,10 @@ async def get_review_forecast(
             overdue_count += 1
             # 逾期的算到今天
             if today in day_buckets:
-                item_type = s.item_type or "question"
+                item_type = raw_item_type or "question"
                 day_buckets[today][item_type] = day_buckets[today].get(item_type, 0) + 1
         elif s_date <= end_date and s_date in day_buckets:
-            item_type = s.item_type or "question"
+            item_type = raw_item_type or "question"
             day_buckets[s_date][item_type] = day_buckets[s_date].get(item_type, 0) + 1
 
     forecast_days_list: List[ReviewForecastDay] = []
@@ -563,48 +590,76 @@ async def export_study_report(
     since_dt = datetime.combine(start_date, datetime.min.time())
     until_dt = datetime.combine(end_date, datetime.max.time())
 
-    # 查询番茄钟数据
+    # 查询番茄钟数据（按时间倒序并限制单次导出上限，防止超大数据集 OOM）
     result = await db.execute(
-        select(Pomodoro).where(
+        select(Pomodoro)
+        .where(
             Pomodoro.user_id == current_user.id,
             Pomodoro.created_at >= since_dt,
             Pomodoro.created_at <= until_dt,
         )
+        .order_by(Pomodoro.created_at.desc(), Pomodoro.id.desc())
+        .limit(EXPORT_MAX_ROWS)
     )
     pomodoros = result.scalars().all()
 
-    # 查询错题数据
+    # 查询错题数据（设置单次导出上限）
     wq_result = await db.execute(
-        select(WrongQuestion).options(selectinload(WrongQuestion.question)).where(
+        select(WrongQuestion)
+        .options(selectinload(WrongQuestion.question))
+        .where(
             WrongQuestion.user_id == current_user.id,
         )
+        .order_by(WrongQuestion.id.desc())
+        .limit(EXPORT_MAX_ROWS)
     )
     wrong_questions = wq_result.scalars().all()
 
     locale = await user_locale(db, int(current_user.id))
-    df, wq_df = build_export_tables(pomodoros, wrong_questions, locale)
+
+    # Extract plain snapshots on the event loop so the worker thread never touches ORM objects.
+    pomodoro_rows = [
+        SimpleNamespace(
+            started_at=p.started_at,
+            created_at=p.created_at,
+            duration=p.duration,
+            completed=p.completed,
+            stop_reason=p.stop_reason,
+            task_name=p.task_name,
+        )
+        for p in pomodoros
+    ]
+    wq_rows = [
+        SimpleNamespace(
+            question=SimpleNamespace(content=wq.question.content) if wq.question else None,
+            knowledge_point=wq.knowledge_point,
+            wrong_count=wq.wrong_count,
+            review_count=wq.review_count,
+            recall_difficulty=wq.recall_difficulty,
+            mastery_score=wq.mastery_score,
+            mastery_status=wq.mastery_status,
+        )
+        for wq in wrong_questions
+    ]
+    await db.rollback()
+
+    payload = await asyncio.to_thread(
+        render_study_report_bytes, pomodoro_rows, wq_rows, locale, format
+    )
 
     # 导出
     if format == "excel":
-        buffer = io.BytesIO()
-        with pd.ExcelWriter(buffer, engine="openpyxl") as writer:
-            df.to_excel(writer, sheet_name=SHEET_NAMES[locale][0], index=False)
-            wq_df.to_excel(writer, sheet_name=SHEET_NAMES[locale][1], index=False)
-        buffer.seek(0)
         filename = f"study_report_{start_date}_{end_date}.xlsx"
         return StreamingResponse(
-            buffer,
+            io.BytesIO(payload),
             media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
             headers={"Content-Disposition": f'attachment; filename="{filename}"'},
         )
     else:
         # CSV：只导出番茄钟（CSV 不支持多 sheet）
-        buffer = io.StringIO()
-        df.to_csv(buffer, index=False, encoding="utf-8-sig")
-        buffer.seek(0)
         filename = f"study_report_{start_date}_{end_date}.csv"
         return StreamingResponse(
-            io.BytesIO(buffer.getvalue().encode("utf-8-sig")),
+            io.BytesIO(payload),
             media_type="text/csv; charset=utf-8",
             headers={"Content-Disposition": f'attachment; filename="{filename}"'},
         )
@@ -701,3 +756,111 @@ async def get_eda_report(
         profile=EDAProfile(profile_type=boundary,confidence=None,best_study_window=tr('暂不推断',locale),evidence=notes),
         chart_analysis=notes,charts=charts,markdown='\n'.join([tr('# 学习记录报告（近 {days} 天）',locale,days=days), boundary,
             tr('实际记录分钟：{n}',locale,n=m['actual_minutes'] if m['actual_minutes'] is not None else tr('未知',locale)), *notes]))
+
+
+# ═════════════════════════════════════════════
+# 6. 跨产物可追溯率统计
+# ═════════════════════════════════════════════
+
+class TraceabilityItem(BaseModel):
+    total: int
+    with_ref: int
+    rate: float
+
+class TraceabilityResponse(BaseModel):
+    items: dict[str, TraceabilityItem]
+    overall: TraceabilityItem
+
+
+@router.get("/source-ref-traceability", response_model=TraceabilityResponse)
+async def get_source_ref_traceability(
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """
+    返回跨产物的 source_ref 可追溯率统计。
+
+    统计对象：evaluations、notes、tasks、cards
+    按当前用户隔离。
+    with_ref = source_ref 非空且非空 dict 的行数
+    rate 保留 4 位小数。
+    """
+    user_id = current_user.id
+
+    # 统计函数：使用 cast(source_ref, String) != '{}' 兼容 PostgreSQL 和 SQLite
+    async def count_total_and_with_ref(model, user_id_col):
+        # 总数
+        total_result = await db.execute(
+            select(func.count()).select_from(model).where(user_id_col == user_id)
+        )
+        total = total_result.scalar_one() or 0
+
+        # 有 source_ref 的数量（非 null 且非空对象）
+        with_ref_result = await db.execute(
+            select(func.count()).select_from(model).where(
+                and_(
+                    user_id_col == user_id,
+                    model.source_ref.isnot(None),
+                    cast(model.source_ref, String).notin_(("{}", "null", "NULL")),
+                )
+            )
+        )
+        with_ref = with_ref_result.scalar_one() or 0
+
+        return total, with_ref
+
+    # evaluations (OutputEvaluation)
+    eval_total, eval_with_ref = await count_total_and_with_ref(OutputEvaluation, OutputEvaluation.user_id)
+
+    # notes
+    note_total, note_with_ref = await count_total_and_with_ref(Note, Note.user_id)
+
+    # tasks - 需要通过 goal.user_id 过滤
+    task_total_result = await db.execute(
+        select(func.count())
+        .select_from(Task)
+        .join(Goal, Task.goal_id == Goal.id)
+        .where(Goal.user_id == user_id)
+    )
+    task_total = task_total_result.scalar_one() or 0
+
+    task_with_ref_result = await db.execute(
+        select(func.count())
+        .select_from(Task)
+        .join(Goal, Task.goal_id == Goal.id)
+        .where(
+            and_(
+                Goal.user_id == user_id,
+                Task.source_ref.isnot(None),
+                cast(Task.source_ref, String).notin_(("{}", "null", "NULL")),
+            )
+        )
+    )
+    task_with_ref = task_with_ref_result.scalar_one() or 0
+
+    # cards (AnkiCard)
+    card_total, card_with_ref = await count_total_and_with_ref(AnkiCard, AnkiCard.user_id)
+
+    def calc_rate(total: int, with_ref: int) -> float:
+        if total == 0:
+            return 0.0
+        return round(with_ref / total, 4)
+
+    eval_rate = calc_rate(eval_total, eval_with_ref)
+    note_rate = calc_rate(note_total, note_with_ref)
+    task_rate = calc_rate(task_total, task_with_ref)
+    card_rate = calc_rate(card_total, card_with_ref)
+
+    overall_total = eval_total + note_total + task_total + card_total
+    overall_with_ref = eval_with_ref + note_with_ref + task_with_ref + card_with_ref
+    overall_rate = calc_rate(overall_total, overall_with_ref)
+
+    return TraceabilityResponse(
+        items={
+            "evaluations": TraceabilityItem(total=eval_total, with_ref=eval_with_ref, rate=eval_rate),
+            "notes": TraceabilityItem(total=note_total, with_ref=note_with_ref, rate=note_rate),
+            "tasks": TraceabilityItem(total=task_total, with_ref=task_with_ref, rate=task_rate),
+            "cards": TraceabilityItem(total=card_total, with_ref=card_with_ref, rate=card_rate),
+        },
+        overall=TraceabilityItem(total=overall_total, with_ref=overall_with_ref, rate=overall_rate),
+    )

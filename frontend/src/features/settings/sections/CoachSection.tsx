@@ -1,4 +1,5 @@
 import { useRef, useState } from 'react'
+import { useInRouterContext, useNavigate } from 'react-router-dom'
 import { ImagePlus, Trash2 } from 'lucide-react'
 import { CoachPersonaSelector } from '../../coach/CoachPersona'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
@@ -16,14 +17,14 @@ import { CompanionArtwork } from '../../companion/CompanionArtwork'
 import { useShell } from '../../../app/shell/shellStore'
 import { useAuthStore } from '../../../stores/authStore'
 import { tr, trf } from '../../../i18n'
-import { parseServerTime } from '../../../lib/dates'
+import { formatStamp, parseServerTime } from '../../../lib/dates'
 
 const ORB_STYLES: Array<{ value: CoachOrbStyle; label: string; hint: string }> = [
   { value: 'lantern', label: '书斋提灯', hint: '悬空宣纸风灯' },
   { value: 'bearded_elder', label: '大胡子前辈', hint: '无框国风立绘' },
   { value: 'seal', label: '东方方印', hint: '圆角刻字石章' },
   { value: 'ember_jade', label: '墨玉凝珠', hint: '逆流星火圆珠' },
-  { value: 'freeform', label: '透明立绘框', hint: '无框贴纸（传透明图）' },
+  { value: 'freeform', label: '透明立绘框', hint: '无框贴纸（SVG / 透明 PNG）' },
 ]
 
 const CHANNELS = [
@@ -33,6 +34,49 @@ const CHANNELS = [
   { value: 'desktop_notification', label: '桌面通知' },
 ]
 const CAPS = { quiet: 0, medium: 3, active: 5 }
+
+function MemoryPageRouterButton({ hasUnsaved }: { hasUnsaved: boolean }) {
+  const navigate = useNavigate()
+  const closeSettings = useShell(st => st.closeSettings)
+  return (
+    <Button
+      size="sm"
+      variant="ghost"
+      onClick={() => {
+        if (hasUnsaved) {
+          toast.info(tr('你有未保存的教练设置，请先保存后再前往记忆页。'))
+          return
+        }
+        closeSettings()
+        navigate('/memory')
+      }}
+    >
+      {tr('前往记忆页')}
+    </Button>
+  )
+}
+
+function MemoryPageLink({ hasUnsaved }: { hasUnsaved: boolean }) {
+  const inRouter = useInRouterContext()
+  const closeSettings = useShell(st => st.closeSettings)
+  if (inRouter) return <MemoryPageRouterButton hasUnsaved={hasUnsaved} />
+  return (
+    <Button
+      size="sm"
+      variant="ghost"
+      onClick={() => {
+        if (hasUnsaved) {
+          toast.info(tr('你有未保存的教练设置，请先保存后再前往记忆页。'))
+          return
+        }
+        closeSettings()
+        window.location.assign('/memory')
+      }}
+    >
+      {tr('前往记忆页')}
+    </Button>
+  )
+}
 function deviceZone(): string {
   try { return Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC' } catch { return 'UTC' }
 }
@@ -82,6 +126,7 @@ export function CoachSection() {
       study_window_time: previous?.study_window_time,
       study_window_default: previous?.study_window_default,
       dependency_notice_due: previous?.dependency_notice_due,
+      last_awakened_at: updated.last_awakened_at ?? previous?.last_awakened_at,
     }))
     setOrbAppearance({
       orbName: updated.orb_name ?? null,
@@ -146,22 +191,28 @@ export function CoachSection() {
   }
 
   const uploadOrbAvatar = async (file: File) => {
-    if (!file.type.startsWith('image/')) {
+    const isSvg = file.type === 'image/svg+xml' || /\.svg$/i.test(file.name)
+    if (!file.type.startsWith('image/') && !isSvg) {
       toast.warning('请选择图片文件')
       return
     }
     setOrbUploading(true)
     try {
       const res = await uploadImageStrict(file)
-      const updated = await updateCoachPreferences({ orb_avatar_url: res.raw_url })
+      const patch: Pick<Partial<CoachPreferences>, 'orb_avatar_url' | 'orb_style'> = { orb_avatar_url: res.raw_url }
+      if (isSvg && orbStyle !== 'freeform') {
+        patch.orb_style = 'freeform'
+      }
+      const updated = await updateCoachPreferences(patch)
       if (!updated) throw new Error('教练球头像保存失败')
       mergePreferencesCache(updated)
       setDraft(prev => {
         const next = { ...prev }
         delete next.orb_avatar_url
+        if ('orb_style' in patch) delete next.orb_style
         return next
       })
-      toast.success('教练球头像已更新')
+      toast.success(isSvg ? '已上传 SVG 自由立绘' : '教练球头像已更新')
     } catch (e) {
       toast.error(getApiErrorMessage(e, '教练球头像上传失败'))
     } finally {
@@ -198,22 +249,20 @@ export function CoachSection() {
   }
   return <>
     <Group title="教练性格" desc="只改变说话方式，不会改变教学原则和评分。"><CoachPersonaSelector /></Group>
-    <Group title="主动程度" desc="教练宁可少说一句，也不想变成另一个通知收件箱。">
-      {!p.enabled && <Notice>教练已关闭，只在你提问时回应。</Notice>}
-      <fieldset aria-label="主动程度" disabled={!p.enabled || saving} style={{ border: 0, padding: 0, margin: 0, minWidth: 0 }}>
+    <Group title="主动开口频率与渠道" desc="控制主动提醒频率与推送渠道。">
+      {!p.enabled && <Notice>教练已关闭主动提醒，只在你提问时回应；后台静默记忆整理不受影响。</Notice>}
+      <fieldset aria-label="主动开口频率与渠道" disabled={!p.enabled || saving} style={{ border: 0, padding: 0, margin: 0, minWidth: 0 }}>
         <div className={s.stack}>
-          <Segmented ariaLabel="主动程度" value={level} options={[{value:'quiet',label:'安静'},{value:'medium',label:'中等'},{value:'active',label:'积极'}]}
+          <Segmented ariaLabel="主动开口频率" value={level} options={[{value:'quiet',label:'安静'},{value:'medium',label:'中等'},{value:'active',label:'积极'}]}
             onChange={v => set({proactivity_level:v, proactive_enabled:v !== 'quiet', max_nudges_per_day:CAPS[v]})} />
-          <p style={{ margin: 0 }}>{level === 'quiet' ? tr('只保留晚上的复习提醒，教练不会主动找你。')
+          <p style={{ margin: 0 }}>{level === 'quiet' ? tr('仅保留晚间复习提醒，教练不会主动打扰。')
             : level === 'medium' ? tr('每天最多 3 条 · 中午 12:30、学习前、晚上 21:30')
             : tr('每天最多 5 条 · 9:00、12:30、16:00、学习前、21:30')}</p>
           {level !== 'quiet' && <>
             <p style={{ margin: 0 }}>{trf(q.data.study_window_default ? '学习前（默认 {0}）' : '学习前（约 {0}）', [q.data.study_window_time || '19:00'])}</p>
-            <p style={{ margin: 0 }}>没有值得说的事时，一条都不会发。</p>
             <SwitchField label="用 AI 判断该不该提醒" checked={p.ai_judgement_enabled ?? true} disabled={!hasAI}
-              description={hasAI ? trf('每天最多调用模型 {0} 次，费用记在你配置的 Key 上。', [level === 'active' ? 7 : 4]) : '还没有连接模型，目前只用固定规则。'}
+              description={hasAI ? trf('每天最多调用模型 {0} 次；当前该开关也会影响个性化备课与夜间笔记诊断，关闭后提醒仅按固定规则触发。', [level === 'active' ? 7 : 4]) : '还没有连接模型，目前只用固定规则。'}
               onCheckedChange={v => set({ai_judgement_enabled:v})} />
-            <p style={{margin:0}}>关掉后只用固定规则和模板，不花钱。</p>
             {!hasAI && <Button variant="ghost" onClick={() => useShell.getState().openSettings('ai')}>去连接 AI 模型</Button>}
             <p role="status" style={{margin:0}}>{trf('今天已提醒 {0} / {1} 次 · 下次查看 {2}', [
               q.data.today_nudges_sent ?? 0, q.data.today_nudge_cap ?? (q.data.proactive_enabled ? 3 : 0), nextTime])}</p>
@@ -223,20 +272,31 @@ export function CoachSection() {
         </div>
       </fieldset>
     </Group>
+    <Group title="后台静默思考与记忆整理">
+      <Rows>
+        <div className={s.row}>
+          <div className={s.rowText}>
+            <span className={s.rowLabel}>{tr('课后复盘与记忆整理')}</span>
+            <span className={s.rowHint}>
+              {tr('个性化备课、课后整理和夜间笔记诊断会默认使用主模型，可能消耗模型额度。夜间整理默认使用模板，自动合并的记忆可在记忆页还原。')}
+            </span>
+          </div>
+          <MemoryPageLink hasUnsaved={Object.keys(draft).length > 0} />
+        </div>
+        {p.last_awakened_at && (
+          <div className={s.row}>
+            <span className={s.rowHint} role="status">
+              {trf('最近后台整理：{0}', [formatStamp(p.last_awakened_at)])}
+            </span>
+          </div>
+        )}
+      </Rows>
+    </Group>
     <Group title="复习提醒"><Rows><div className={s.row}>
-      <SwitchField label="每天晚上提醒我复习" description="还有到期复习时提醒，遵守免打扰时段。" checked={p.review_reminder_enabled} onCheckedChange={v => set({review_reminder_enabled:v})} />
+      <SwitchField label="每天晚上提醒我复习" description="有到期复习时提醒，遵守免打扰时段。" checked={p.review_reminder_enabled} onCheckedChange={v => set({review_reminder_enabled:v})} />
       <Field label="提醒时间"><Input type="time" value={p.review_reminder_time || '20:00'} disabled={!p.review_reminder_enabled} onChange={e => set({review_reminder_time:e.target.value})} /></Field>
     </div></Rows></Group>
-    <Group title="睡眠整理" desc="每天结束时整理真实学习记录。">
-      <Rows><div className={s.row}><SwitchField label="睡眠整理" checked={p.sleep_consolidation_enabled ?? true}
-        description={!(p.sleep_consolidation_enabled ?? true)
-          ? '已关闭：晚上不整理，也不写手记。'
-          : hasAI ? '每晚整理真实学习记录。只有另行授权开启模型功能时才会调用 AI；未开启时只生成模板手记。'
-            : '当前没有配置模型：只写模板手记，不新增记忆。'}
-        onCheckedChange={v => set({sleep_consolidation_enabled:v})} /></div></Rows>
-      {!hasAI && <Button variant="ghost" size="sm" onClick={() => useShell.getState().openSettings('ai')}>去配置模型</Button>}
-    </Group>
-    <Group title="教练伙伴外观" desc="页面角落的陪学伙伴，不限于球形。支持书斋提灯、大胡子前辈无框立绘、刻字方印，或上传你自己的透明立绘/头像。">
+    <Group title="教练伙伴外观" desc="切换角落陪学伙伴形态，或上传自定义立绘。">
       <Rows>
         <div className={s.row}>
           <SwitchField label="显示教练伙伴" description="可以拖到屏幕任意一边，提醒气泡始终在侧面不遮挡本体。关闭后可在通知铃铛查看提醒。" checked={orbEnabled} onCheckedChange={setOrbEnabled} />
@@ -257,7 +317,7 @@ export function CoachSection() {
                   : orbStyle === 'seal'
                     ? '已装裱为东方圆角方印，保留呼吸与思考动效'
                     : '已装裱为墨玉金丝圆章，保留呼吸与思考动效'
-                : '提醒气泡会自动停在伙伴左侧，绝不遮挡形象'}
+                : `${ORB_STYLES.find(o => o.value === orbStyle)?.hint ?? '内置立绘'} · 气泡停在伙伴对侧，不压本体`}
             </span>
           </div>
         </div>
@@ -294,11 +354,11 @@ export function CoachSection() {
             </Button>
           </div>
         </Row>
-        <Row label="自定义立绘 / 头像" hint="支持 PNG（透明底可直接选「透明立绘框」无边框站立）、JPG、WebP、GIF 动图。">
+        <Row label="自定义立绘 / 头像" hint="支持 SVG / 透明 PNG（如人形、小狗、自由图形，上传 SVG 自动启用无框立绘）、JPG、WebP、GIF。">
           <input
             ref={orbFileRef}
             type="file"
-            accept="image/*"
+            accept="image/*,.svg"
             hidden
             onChange={e => {
               const f = e.target.files?.[0]

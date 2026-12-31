@@ -3,33 +3,31 @@ import { tr } from '../i18n'
 import {
   BookOpenCheck,
   Brain,
-  CalendarRange,
   ChartNoAxesColumn,
   CircleX,
   Compass,
   FileText,
+  GraduationCap,
   Grid3x3,
   Layers,
   Library,
   Lightbulb,
   MessageSquareText,
-  Route,
+  MessagesSquare,
+  Sparkles,
+  Store,
   NotebookPen,
   Sunrise,
-  Target,
   Timer,
   Waypoints,
 } from 'lucide-react'
 
 /*
- * Navigation model: primary shortcuts for daily work plus topic hubs.
- *   今天 · 教练对话 · 番茄钟               — direct everyday actions
- *   复习  到期复习 · 错题本 · 记忆卡
- *   资料  资料库 · 笔记
- *   计划  学习计划 · 目标
- *   洞察  学习报告 · 掌握度 · 知识图谱 · 长期记忆
- * Each hub is a set of tabs over the existing pages, so every route the
- * backend deep-links to (/review, /goals, /pomodoro …) keeps working as is.
+ * Navigation model: four daily tabs plus a quiet "more" group.
+ *   今天 / 课程 / 资料 / 复习          — primary tabs (资料 and 复习 are hubs)
+ *   更多: 教练 / 世界 / 番茄钟 / 洞察
+ * 路线 / 计划 / 目标 收拢在课程详情页的 tabs 里（/roadmap、/plans、/goals
+ * 保留为兼容重定向）；/review、/pomodoro 等后端深链路径继续可用。
  */
 
 export type BadgeKey = 'reviewDue' | 'memoryPending'
@@ -59,22 +57,7 @@ export interface NavEntry {
 
 // Getters keep labels live without rebuilding these shared arrays. Explicit tr
 // calls also prevent the build-time transform from freezing labels at import.
-export const PRIMARY_NAV: NavEntry[] = [
-  { key: 'today', path: '/today', get label() { return tr('今天') }, icon: <Sunrise />, match: ['/dashboard', '/agent', '/intervention'] },
-  { key: 'roadmap', path: '/roadmap', get label() { return tr('学习路线') }, icon: <Route />, match: ['/progress'] },
-  { key: 'coach', path: '/', get label() { return tr('教练对话') }, icon: <MessageSquareText />, match: ['/conversations'] },
-  { key: 'focus', path: '/pomodoro', get label() { return tr('番茄钟') }, icon: <Timer /> },
-]
-
 export const HUB_NAV: NavEntry[] = [
-  {
-    key: 'review', path: '/review', get label() { return tr('复习') }, icon: <BookOpenCheck />, badgeKey: 'reviewDue',
-    tabs: [
-      { path: '/review', get label() { return tr('到期复习') }, icon: <BookOpenCheck />, keywords: 'review 复习 回忆' },
-      { path: '/wrong-questions', get label() { return tr('错题本') }, icon: <CircleX />, keywords: 'wrong 错题' },
-      { path: '/anki', get label() { return tr('记忆卡') }, icon: <Layers />, keywords: 'anki card 卡片' },
-    ],
-  },
   {
     key: 'library', path: '/materials', get label() { return tr('资料') }, icon: <Library />,
     tabs: [
@@ -83,12 +66,33 @@ export const HUB_NAV: NavEntry[] = [
     ],
   },
   {
-    key: 'plan', path: '/plans', get label() { return tr('计划') }, icon: <CalendarRange />,
+    key: 'review', path: '/review', get label() { return tr('复习') }, icon: <BookOpenCheck />, badgeKey: 'reviewDue',
     tabs: [
-      { path: '/plans', get label() { return tr('学习计划') }, icon: <CalendarRange />, keywords: 'plan 计划 日程' },
-      { path: '/goals', get label() { return tr('目标') }, icon: <Target />, keywords: 'goal 目标 任务' },
+      { path: '/review', get label() { return tr('到期复习') }, icon: <BookOpenCheck />, keywords: 'review 复习 回忆' },
+      { path: '/wrong-questions', get label() { return tr('错题本') }, icon: <CircleX />, keywords: 'wrong 错题' },
+      { path: '/anki', get label() { return tr('记忆卡') }, icon: <Layers />, keywords: 'anki card 卡片' },
     ],
   },
+]
+
+export const PRIMARY_NAV: NavEntry[] = [
+  { key: 'today', path: '/today', get label() { return tr('今天') }, icon: <Sunrise />, match: ['/dashboard', '/agent', '/intervention'] },
+  { key: 'courses', path: '/courses', get label() { return tr('课程') }, icon: <GraduationCap />, match: ['/goals', '/plans', '/roadmap', '/progress'] },
+  ...HUB_NAV,
+]
+
+/** Secondary entries live under the sidebar's "更多" group, not in the main tabs. */
+export const MORE_NAV: NavEntry[] = [
+  { key: 'coach', path: '/coach', get label() { return tr('教练对话') }, icon: <MessageSquareText />, match: ['/conversations'] },
+  {
+    key: 'worlds', path: '/worlds', get label() { return tr('世界') }, icon: <Sparkles />,
+    tabs: [
+      { path: '/worlds', get label() { return tr('世界与同伴') }, icon: <Sparkles />, keywords: 'world 世界 同伴 女娲 nuwa 设定' },
+      { path: '/agora', get label() { return tr('市集') }, icon: <Store />, keywords: 'agora 市集 分享 拿来 世界' },
+      { path: '/recess/group', get label() { return tr('下课后群聊') }, icon: <MessagesSquare />, match: ['/recess'], keywords: 'group chat 群聊 同伴 下课' },
+    ],
+  },
+  { key: 'focus', path: '/pomodoro', get label() { return tr('番茄钟') }, icon: <Timer /> },
   {
     key: 'insight', path: '/eda', get label() { return tr('洞察') }, icon: <Lightbulb />, badgeKey: 'memoryPending',
     tabs: [
@@ -99,13 +103,13 @@ export const HUB_NAV: NavEntry[] = [
   },
 ]
 
-/** The sidebar shows these, in order. */
-export const ALL_NAV: NavEntry[] = [...PRIMARY_NAV, ...HUB_NAV]
+/** The sidebar shows these, in order: 今天 · 课程 · 资料 · 复习, then 更多. */
+export const ALL_NAV: NavEntry[] = [...PRIMARY_NAV, ...MORE_NAV]
 
-/** Every page the command palette can jump to: the primary entries plus each hub's tabs. */
+/** Every page the command palette can jump to, one destination per path. */
 export const PAGE_DESTINATIONS: Array<{ path: string; label: string; icon: ReactNode; keywords?: string }> = [
-  ...PRIMARY_NAV,
-  ...HUB_NAV.flatMap(hub => hub.tabs ?? []),
+  ...PRIMARY_NAV.flatMap(entry => entry.tabs?.length ? entry.tabs : [entry]),
+  ...MORE_NAV.flatMap(entry => entry.tabs?.length ? entry.tabs : [entry]),
 ]
 
 /** Secondary destinations reachable from pages and the command palette. */

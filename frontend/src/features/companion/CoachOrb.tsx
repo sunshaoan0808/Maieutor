@@ -1,8 +1,10 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { X } from 'lucide-react'
-import { Button, IconButton, toast } from '../../ui'
+import { MoreHorizontal, X } from 'lucide-react'
+import { Button, IconButton } from '../../ui/controls'
+import { Menu } from '../../ui/overlays'
+import { toast } from '../../ui/toast'
 import { useAuthStore } from '../../stores/authStore'
 import { useShell } from '../../app/shell/shellStore'
 import { routeWithCoachAttempt, safeInternalRoute } from '../../app/coachRoutes'
@@ -14,13 +16,15 @@ import { captureApiSession } from '../../services/sessionScope'
 import { refreshNotifications } from '../notifications/NotificationBell'
 import { syncCompanionAcrossTabs, useCompanion, type OrbPosition, type Utterance } from './companionStore'
 import { CompanionArtwork } from './CompanionArtwork'
-import { QuickChat } from './QuickChat'
-import { CoachSidePanel } from './CoachSidePanel'
 import { parseConversationRouteId } from '../../services/conversationRoute'
 import s from './companion.module.css'
 
+const QuickChat = lazy(() => import('./QuickChat').then(m => ({ default: m.QuickChat })))
+const CoachSidePanel = lazy(() => import('./CoachSidePanel').then(m => ({ default: m.CoachSidePanel })))
+
 const BUBBLE_MS = 15_000
 const DRAG_THRESHOLD = 5
+const EDGE_SNAP_PX = 36
 
 function useViewport() {
   const read = () => ({ w: window.innerWidth, h: window.innerHeight })
@@ -44,40 +48,79 @@ function geometry(vp: { w: number; h: number }) {
 export function orbBox(position: OrbPosition, vp: { w: number; h: number }) {
   const g = geometry(vp)
   const top = g.margin + position.y * (g.maxTop - g.margin)
-  const left = position.side === 'left' ? g.margin : vp.w - g.size - g.margin
+  const left = position.x !== undefined
+    ? Math.round(position.x * Math.max(0, vp.w - g.size))
+    : position.side === 'left'
+      ? (g.narrow ? g.margin : 0)
+      : (g.narrow ? vp.w - g.size - g.margin : vp.w - g.size)
   return { ...g, top, left }
 }
 
-/** Snap a dropped orb to the nearer side, keeping its height. */
+/** Dock to a viewport edge when released within EDGE_SNAP_PX; otherwise float freely on desktop. */
 export function snapPosition(left: number, top: number, vp: { w: number; h: number }): OrbPosition {
   const g = geometry(vp)
-  const side = left + g.size / 2 < vp.w / 2 ? 'left' : 'right'
   const span = g.maxTop - g.margin
   const y = span > 0 ? Math.min(1, Math.max(0, (top - g.margin) / span)) : 1
-  return { side, y }
+  const side: 'left' | 'right' = left + g.size / 2 > vp.w / 2 ? 'right' : 'left'
+  if (g.narrow) {
+    return { side, y }
+  }
+  if (left <= EDGE_SNAP_PX) {
+    return { side: 'left', y }
+  }
+  if (left + g.size >= vp.w - EDGE_SNAP_PX) {
+    return { side: 'right', y }
+  }
+  const maxLeft = Math.max(1, vp.w - g.size)
+  const x = Math.min(1, Math.max(0, left / maxLeft))
+  return { side, x, y }
 }
 
-const onCoachPage = (pathname: string) => pathname === '/' || pathname.startsWith('/conversations')
+const onCoachPage = (pathname: string) => pathname === '/coach' || pathname.startsWith('/conversations')
 
 function parseRouteConversationId(pathname: string): number | null {
   const m = /^\/conversations\/([^/]+)/.exec(pathname)
   return m ? parseConversationRouteId(m[1]) : null
 }
 
-export function CoachOrb({ ready }: { ready: boolean }) {
+export function CoachOrb({
+  ready,
+  hideLauncher = false,
+  chapterId,
+}: {
+  ready: boolean
+  hideLauncher?: boolean
+  chapterId?: number
+}) {
   const userId = useAuthStore(st => st.user?.id)
   // A new instance per account: its chat, speech and requests never cross accounts.
-  return userId ? <AccountOrb key={userId} userId={userId} ready={ready} /> : null
+  return userId ? (
+    <AccountOrb key={userId} userId={userId} ready={ready} hideLauncher={hideLauncher} chapterId={chapterId} />
+  ) : null
 }
 
-function AccountOrb({ userId, ready }: { userId: number; ready: boolean }) {
+function AccountOrb({
+  userId,
+  ready,
+  hideLauncher = false,
+  chapterId,
+}: {
+  userId: number
+  ready: boolean
+  hideLauncher?: boolean
+  chapterId?: number
+}) {
   const navigate = useNavigate()
   const qc = useQueryClient()
   const { pathname } = useLocation()
   const immersive = useShell(st => st.immersive)
+  const rightRailCount = useShell(st => st.rightRailCount)
+  const asideOpen = useShell(st => st.asideOpen)
   const covered = useShell(st => st.settingsOpen || st.onboardingOpen || st.conflictsOpen || st.commandOpen || st.mobileNavOpen)
   const createdAt = useAuthStore(st => st.user?.created_at)
   const { enabled, open, mode, speech, position, orbName, orbAvatarUrl, orbStyle, setUser, setOpen, setMode, hush, setPosition, askAbout, setAppearance } = useCompanion()
+  // 课时页走路由，结课复盘后跳到 '/' 仍要靠 store 记住上一章。
+  const storedChapterId = useCompanion(st => st.chapterId)
   const [avatarFailed, setAvatarFailed] = useState(false)
   const vp = useViewport()
   const box = orbBox(position, vp)
@@ -90,7 +133,7 @@ function AccountOrb({ userId, ready }: { userId: number; ready: boolean }) {
   const routeConversationId = parseRouteConversationId(pathname)
   const hidden = !ready || (!enabled && !(open && mode === 'side')) || immersive
   const [visible, setVisible] = useState(() => document.visibilityState !== 'hidden')
-  const canSpeak = visible && !hidden && !open && !covered && !inCoach
+  const canSpeak = visible && !hidden && !open && !covered && !inCoach && !hideLauncher
   const expired = speech !== null && 'expiresAt' in speech && speech.expiresAt <= Date.now()
   const prompt = canSpeak && !expired ? speech : null
   const shown = useRef(new Set<string>())
@@ -233,7 +276,17 @@ function AccountOrb({ userId, ready }: { userId: number; ready: boolean }) {
   const onBusy = useCallback((v: boolean) => setBusy(v), [])
   if (hidden) return null
 
-  const left = live?.left ?? box.left
+  const rightObstructed = !box.narrow && position.side === 'right' && (rightRailCount > 0 || asideOpen)
+  const peekingSide: 'left' | 'right' | undefined =
+    !open && !prompt && !box.narrow && !live && (position.x === undefined || rightObstructed)
+      ? position.side
+      : undefined
+  const effectiveLeft = peekingSide === 'right'
+    ? vp.w - box.size
+    : peekingSide === 'left'
+      ? 0
+      : box.left
+  const left = live?.left ?? effectiveLeft
   const top = live?.top ?? box.top
   const lower = top + box.size / 2 > vp.h / 2
   const sideGap = box.narrow ? 10 : 14
@@ -259,8 +312,12 @@ function AccountOrb({ userId, ready }: { userId: number; ready: boolean }) {
       ...(lower ? { bottom: vp.h - top + 10 } : { top: top + box.size + 10 }),
     }
   const panelHeight = Math.min(544, vp.h - 32)
+  const panelWidth = Math.min(384, vp.w - 32)
   const panelStyle: CSSProperties = {
-    ...beside,
+    left: Math.min(
+      Math.max(16, position.side === 'right' ? left - sideGap - panelWidth : left + box.size + sideGap),
+      Math.max(16, vp.w - panelWidth - 16),
+    ),
     top: Math.min(Math.max(16, lower ? top + box.size - panelHeight : top), Math.max(16, vp.h - panelHeight - 16)),
   }
   const state = busy ? 'thinking' : prompt ? 'speaking' : 'idle'
@@ -274,7 +331,7 @@ function AccountOrb({ userId, ready }: { userId: number; ready: boolean }) {
 
   return (
     <>
-      {enabled && !(open && box.narrow) && (
+      {enabled && !hideLauncher && !(open && box.narrow) && (
         <button
           type="button"
           className={s.orb}
@@ -282,6 +339,7 @@ function AccountOrb({ userId, ready }: { userId: number; ready: boolean }) {
           data-orb-style={orbStyle}
           data-custom-avatar={showCustomAvatar || undefined}
           data-side={position.side}
+          data-peeking={peekingSide}
           style={{ left, top }}
           data-state={state}
           data-dragging={drag.current?.moved || undefined}
@@ -375,33 +433,47 @@ function AccountOrb({ userId, ready }: { userId: number; ready: boolean }) {
               {prompt.actionLabel || (prompt.kind === 'review' ? '去复习' : '开始')}
             </Button>
             {prompt.kind === 'coach' && <>
-              <Button size="sm" variant="ghost" onClick={() => void feedback(prompt, 'later')}>稍后</Button>
-              <Button size="sm" variant="ghost" onClick={() => void feedback(prompt, 'too_disruptive')}>太打扰</Button>
-              <span className={s.spacer} />
               <Button size="sm" variant="soft" onClick={() => askAbout(prompt.title)}>问问{displayName}</Button>
+              <span className={s.spacer} />
+              <Menu
+                side="top"
+                align="end"
+                trigger={
+                  <IconButton label="更多反馈" size="sm" noTooltip>
+                    <MoreHorizontal />
+                  </IconButton>
+                }
+                items={[
+                  { key: 'later', label: '稍后', onSelect: () => void feedback(prompt, 'later') },
+                  { key: 'too_disruptive', label: '太打扰', onSelect: () => void feedback(prompt, 'too_disruptive') },
+                ]}
+              />
             </>}
           </div>
         </aside>
       )}
 
       {open && (
-        mode === 'side' || inCoach ? (
-          <CoachSidePanel
-            conversationId={routeConversationId}
-            style={panelStyle}
-            showQuickSwitch={!inCoach}
-            onSwitchToQuick={() => setMode('quick')}
-            onClose={() => setOpen(false)}
-          />
-        ) : (
-          <QuickChat
-            userId={userId}
-            style={panelStyle}
-            onBusy={onBusy}
-            onSwitchToSide={() => setMode('side')}
-            onClose={() => setOpen(false)}
-          />
-        )
+        <Suspense fallback={null}>
+          {mode === 'side' || inCoach ? (
+            <CoachSidePanel
+              conversationId={routeConversationId}
+              chapterId={chapterId ?? storedChapterId ?? undefined}
+              style={panelStyle}
+              showQuickSwitch={!inCoach}
+              onSwitchToQuick={() => setMode('quick')}
+              onClose={() => setOpen(false)}
+            />
+          ) : (
+            <QuickChat
+              userId={userId}
+              style={panelStyle}
+              onBusy={onBusy}
+              onSwitchToSide={hideLauncher ? undefined : () => setMode('side')}
+              onClose={() => setOpen(false)}
+            />
+          )}
+        </Suspense>
       )}
     </>
   )

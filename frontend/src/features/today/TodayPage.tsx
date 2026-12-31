@@ -1,82 +1,120 @@
-import { MotivationQuoteContent } from '../../ui/MotivationQuoteContent'
-import { useEffect, useMemo, useRef, useState } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react'
+import { taskSourceRef, taskSourceText } from '../goals/taskSourceLink'
+import { Link, useNavigate } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   ArrowRight,
+  Bookmark,
   BookOpenCheck,
   Check,
-  CircleX,
-  Compass,
-  Pencil,
-  Play,
+  ChevronRight,
+  Plus,
   RefreshCw,
-  Shuffle,
   Target,
-  Timer,
   X,
 } from 'lucide-react'
 import {
+  ActionStrip,
   Button,
   Cite,
-  Empty,
   IconButton,
-  LinkButton,
   Notice,
-  ProgressRing,
-  Section,
   Skeleton,
   toast,
   useSoftReveal,
 } from '../../ui'
+import { MotivationQuoteContent } from '../../ui/MotivationQuoteContent'
 import { useAuthStore } from '../../stores/authStore'
-import { dayDiff, formatFullDay, localDay } from '../../lib/dates'
-import { usePomodoroStore } from '../../stores/pomodoroStore'
-import { getLearningFocus, listCoachNudges, type LearningFocusView } from '../../services/coachApi'
+import { formatFullDay, parseServerTime } from '../../lib/dates'
 import { executeAgentAction, recordAgentActionFeedback } from '../../services/agentApi'
-import { updateGoalTask } from '../../services/goalApi'
+import { listProjects } from '../../services/conversationApi'
+import { listGoals, updateGoalTask } from '../../services/goalApi'
+import { getLearningRoadmap } from '../../services/learningRoadmapApi'
+import { getPlan, savePlan } from '../../services/planApi'
+import { getDailyStats } from '../../services/pomodoroApi'
+import { studyTaskRoute } from '../../services/studyEntry'
+import { getReviewSummary } from '../../services/reviewApi'
+import { ApiRequestError } from '../../services/apiClient'
 import { usePageChrome, useShell } from '../../app/shell/shellStore'
 import { qk, invalidateToday } from '../../app/queryClient'
 import type { OfflineGoalTaskItem } from '../../hooks/useOfflineGoalTasks'
-import { EvalDialog } from '../learning/EvalDialog'
-import { asEvaluationTask, requiresTaskEvaluation } from '../learning/taskEvaluation'
+import { asEvaluationTask, isPilotGateError, requiresTaskEvaluation } from '../learning/taskEvaluation'
+import { appendTasks, checklistOf, toggleLine } from '../plans/planModel'
 import { useCompanion } from '../companion/companionStore'
-import { EvidencePanel } from './EvidencePanel'
 import { TodayDataNotices } from './TodayDataNotices'
 import { CoachSuggestion, todayCoachSuggestion } from './CoachSuggestion'
 import { LearningHandoff } from './LearningHandoff'
-import { JournalStrip } from './JournalStrip'
-import { DayProgressCard, ProgressTags, useDayProgress } from './DayProgressCard'
+import { NoteMorningProbeCard } from './NoteMorningProbeCard'
+import {
+  getTodayHighlights,
+  getTodayPrimaryAction,
+  type TodayHighlightItem,
+  type TodayPrimaryActionResponse,
+} from '../../services/todayApi'
+import { CourseCard, courseEntryPath } from '../courses/CourseCard'
+import { ChallengeEntryCard } from '../learning/ChallengeEntryCard'
 import { tr, trf } from '../../i18n'
 import {
-  shouldOfferFocusTimer,
+  prioritizeDailyTasks,
   useTodayData,
-  type Candidate,
   type DraftCard,
-  type QueueItem,
-  type TodayTaskLimitSetting,
 } from './useTodayData'
+import type { UseQueryResult } from '@tanstack/react-query'
+import type { ReviewSummary } from '../../services/reviewApi'
 import s from './today.module.css'
 
-const QUEUE_ICON: Record<QueueItem['kind'], JSX.Element> = {
-  focus: <Timer />,
-  task: <Target />,
-  wrong: <CircleX />,
-  review: <BookOpenCheck />,
-}
-const QUEUE_LABEL: Record<QueueItem['kind'], string> = { focus: '专注', task: '任务', wrong: '错题', review: '复习' }
+const TASK_MARKER_RE = /<!--\s*task:(\d+):v\d+\s*-->/
 
-function greeting(h: number) {
-  if (h < 5) return '夜深了'
-  if (h < 11) return '早上好'
-  if (h < 14) return '中午好'
-  if (h < 18) return '下午好'
-  return '晚上好'
+const LazyStudyHeatmap = lazy(() =>
+  import('./StudyHeatmap').then(module => ({ default: module.StudyHeatmap })),
+)
+const LazyEvidencePanel = lazy(() =>
+  import('./EvidencePanel').then(module => ({ default: module.EvidencePanel })),
+)
+const LazyEvalDialog = lazy(() =>
+  import('../learning/EvalDialog').then(module => ({ default: module.EvalDialog })),
+)
+
+type Data = ReturnType<typeof useTodayData>
+
+function StudyHeatmapFallback() {
+  return (
+    <section className={s.bentoCard} aria-label={tr('近一月学习热力图')}>
+      <div className={s.cardHead}>
+        <div className={s.cardTitleWrap}>
+          <h2 className={s.cardTitle}>{tr('近一月学习')}</h2>
+        </div>
+      </div>
+      <div className={s.heatmapBody} aria-hidden="true">
+        <div className={s.heatmapWeekdays} style={{ visibility: 'hidden' }}>
+          {Array.from({ length: 7 }, (_, i) => <span key={i}>·</span>)}
+        </div>
+        <div className={s.heatmapGrid}>
+          {Array.from({ length: 35 }, (_, i) => (
+            <span key={i} className={s.heatmapCell} data-level="0" />
+          ))}
+        </div>
+        <div className={s.heatmapLegend} style={{ visibility: 'hidden' }}>
+          <span>{tr('少')}</span>
+          {[0, 1, 2, 3, 4].map(lvl => (
+            <i key={lvl} className={s.heatmapLegendBox} data-level={lvl} />
+          ))}
+          <span>{tr('多')}</span>
+        </div>
+      </div>
+    </section>
+  )
 }
 
-function daysUntil(deadline?: string | null): number | null {
-  if (!deadline) return null
-  return dayDiff(deadline)
+function EvidencePanelFallback() {
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 12, padding: 16 }}>
+      <Skeleton height={24} width="42%" radius={6} />
+      <Skeleton height={34} radius={999} />
+      <Skeleton height={82} radius={12} />
+      <Skeleton height={82} radius={12} />
+    </div>
+  )
 }
 
 /* ============================================================================
@@ -85,78 +123,136 @@ function daysUntil(deadline?: string | null): number | null {
 export function TodayPage() {
   const userId = useAuthStore(st => st.user?.id)
   const data = useTodayData()
+  const qc = useQueryClient()
+  const navigate = useNavigate()
   const [activeCite, setActiveCite] = useState<number | null>(null)
-  const focus = useQuery({
-    queryKey: ['coach', 'focus', userId],
-    queryFn: () => getLearningFocus(),
+
+  const coursesData = data.courses?.data
+  const primaryCourse = coursesData
+    ? coursesData.courses.find(course => course.goal_id === coursesData.primary_goal_id) ?? coursesData.courses[0]
+    : undefined
+  const challengeChapter = primaryCourse?.current_chapter ?? primaryCourse?.next_chapter ?? null
+  const nextAction = data.nextAction?.data ?? null
+
+  const heatmap = useQuery({
+    queryKey: qk.pomodoroDaily(35),
+    queryFn: () => getDailyStats(35),
+    enabled: userId != null && data.secondaryReady,
+    staleTime: 60_000,
+  })
+  const todayPlan = useQuery({
+    queryKey: ['plans', 'day', data.today],
+    queryFn: () => getPlan(data.today),
     enabled: userId != null,
-    staleTime: 20_000,
-    refetchOnWindowFocus: true,
+    staleTime: 60_000,
+  })
+  const activeGoals = useQuery({
+    queryKey: [...qk.goals, 'active'],
+    queryFn: () => listGoals('active'),
+    enabled: userId != null && data.secondaryReady,
+    staleTime: 60_000,
+  })
+  const chatProjects = useQuery({
+    queryKey: qk.projects,
+    queryFn: () => listProjects(),
+    enabled: userId != null && data.secondaryReady,
+    staleTime: 60_000,
+  })
+  const roadmap = useQuery({
+    queryKey: ['learning-roadmap', 'auto'],
+    queryFn: () => getLearningRoadmap('auto'),
+    enabled: userId != null && data.secondaryReady,
+    staleTime: 60_000,
   })
   const nudges = useQuery({
     queryKey: ['today', 'coach-suggestion', userId],
-    queryFn: () => listCoachNudges(undefined, 30),
-    enabled: userId != null,
-    staleTime: 20_000,
+    queryFn: async () => {
+      const { listCoachNudges } = await import('../../services/coachApi')
+      return listCoachNudges(undefined, 30)
+    },
+    enabled: userId != null && data.secondaryReady,
+    staleTime: 60_000,
     refetchOnWindowFocus: true,
   })
   const hasCoachSuggestion = Boolean(todayCoachSuggestion(nudges.data ?? null))
-  const refreshAll = () => {
-    data.refetchAll()
-    void focus.refetch()
-    void nudges.refetch()
-  }
-  const [pick, setPick] = useState(0)
-  const setAsideOpen = useShell(st => st.setAsideOpen)
-  const candidates = data.plan.candidates
-  const current = candidates.length ? candidates[pick % candidates.length] : null
-  const primaryTitle =
-    focus.data && (focus.data.primary_focus.priority_tier === 'P1' || focus.data.primary_focus.priority_tier === 'P2')
-      ? focus.data.primary_focus.title
-      : current?.title
 
+  // Server-side primary action from /api/today/primary-action
+  const primaryActionQuery = useQuery<TodayPrimaryActionResponse, Error>({
+    queryKey: ['today', 'primary-action', userId],
+    queryFn: () => getTodayPrimaryAction({}),
+    enabled: userId != null && data.secondaryReady,
+    staleTime: 60_000,
+    refetchOnWindowFocus: true,
+  })
+  const primaryAction = primaryActionQuery.data?.primary_action ?? null
+
+  const todayHighlights = useQuery({
+    queryKey: ['today', 'highlights', userId],
+    queryFn: () => getTodayHighlights(5),
+    enabled: userId != null && data.secondaryReady,
+    staleTime: 60_000,
+    retry: false,
+  })
+
+  // Review summary: cards, wrong questions, tasks
+  const reviewSummary = useQuery({
+    queryKey: ['review', 'summary'],
+    queryFn: getReviewSummary,
+    enabled: userId != null && data.secondaryReady,
+    staleTime: 60_000,
+    refetchOnWindowFocus: true,
+  })
+
+  const activeDaysCount = useMemo(
+    () => (heatmap.data ?? []).filter(d => (d?.total_minutes ?? 0) > 0).length,
+    [heatmap.data],
+  )
+
+  const setAsideOpen = useShell(st => st.setAsideOpen)
+  const asideOpen = useShell(st => st.asideOpen)
   const openCite = (n: number) => {
     setActiveCite(n)
     setAsideOpen(true)
   }
 
   const aside = useMemo(
-    () => (
-      <EvidencePanel
-        sources={data.sources}
-        active={activeCite}
-        onActive={setActiveCite}
-        memories={data.memories}
-        candidates={data.candidates.data ?? []}
-      />
-    ),
-    [data.sources, activeCite, data.memories, data.candidates.data],
+    () => (asideOpen ? (
+      <Suspense fallback={<EvidencePanelFallback />}>
+        <LazyEvidencePanel
+          sources={data.sources}
+          active={activeCite}
+          onActive={setActiveCite}
+          memories={data.memories}
+          candidates={data.candidates.data ?? []}
+        />
+      </Suspense>
+    ) : (
+      // 面板关闭时只保留占位节点：RightUtilityRail 靠 chrome.aside 显示「依据」按钮，
+      // 但不应在首屏就下载 EvidencePanel chunk。
+      <span hidden />
+    )),
+    [asideOpen, data.sources, activeCite, data.memories, data.candidates.data],
   )
 
   usePageChrome({
     title: '今天',
     aside,
     asideLabel: '依据',
-    actions: (
-      <IconButton label="刷新今天的建议" onClick={refreshAll}>
-        <RefreshCw />
-      </IconButton>
-    ),
   })
 
-  // The evidence rail stays closed until the learner asks "why" (a citation opens it).
   const pageRef = useRef<HTMLDivElement | null>(null)
   useSoftReveal(pageRef, [data.loading])
+  const primaryTitle = data.plan.candidates[0]?.title ?? data.ctx.data?.active_goal?.title ?? null
   const setCompanionContext = useCompanion(st => st.setContext)
   useEffect(() => {
-    setCompanionContext(primaryTitle ?? null)
+    setCompanionContext(primaryTitle)
     return () => setCompanionContext(null)
   }, [primaryTitle, setCompanionContext])
 
   if (data.error) {
     return (
       <div className={s.page}>
-        <Greeting data={data} />
+        <TopHeader data={data} activeDays={activeDaysCount} />
         <Notice
           tone="danger"
           title="今天的学习安排暂时没能加载"
@@ -172,633 +268,804 @@ export function TodayPage() {
     )
   }
 
+  // Render the primary card at the top - either CourseCard with primaryAction or standalone primary action card
+  const renderPrimaryCard = () => {
+    if (data.courses?.isError) return null
+    
+    if (data.courses?.isLoading) {
+      return <Skeleton height={172} radius={18} />
+    }
+    
+    if (primaryCourse) {
+      return (
+        <CourseCard
+          course={primaryCourse}
+          nextAction={nextAction}
+          onContinue={() => navigate(nextAction?.target || courseEntryPath(primaryCourse))}
+          primaryAction={primaryAction}
+        />
+      )
+    }
+    
+    if (primaryAction) {
+      // No course but server has primary action - render primary action card
+      return (
+        <section className={s.bentoCard} aria-label={tr('今日主行动')}>
+          <div className={s.cardHead}>
+            <div className={s.cardTitleWrap}>
+              <Target size={16} aria-hidden />
+              <h2 className={s.cardTitle}>{tr('今日主行动')}</h2>
+            </div>
+          </div>
+          <div className={s.primaryActionBody}>
+            <p className={s.primaryActionTitle}>{primaryAction.title}</p>
+            <p className={s.primaryActionReason}>{primaryAction.handoff}</p>
+            <div className={s.primaryActionMeta}>
+              {primaryAction.badge && <span className={s.badge}>{primaryAction.badge}</span>}
+              {primaryAction.estimated_minutes && (
+                <span className={s.metaItem}>
+                  <span className="mx-num">{primaryAction.estimated_minutes}</span> {tr('分钟')}
+                </span>
+              )}
+            </div>
+            <div className={s.primaryActionCta}>
+              <Button
+                size="sm"
+                variant="primary"
+                iconRight={<ArrowRight size={12} />}
+                onClick={() => navigate(primaryAction.route)}
+              >
+                {primaryAction.cta}
+              </Button>
+            </div>
+          </div>
+        </section>
+      )
+    }
+    
+    // No course and no primary action
+    return (
+      <section className={s.bentoCard} aria-label={tr('主课程')}>
+        <div className={s.cardHead}>
+          <div className={s.cardTitleWrap}>
+            <Target size={16} aria-hidden />
+            <h2 className={s.cardTitle}>{tr('还没有课程')}</h2>
+          </div>
+        </div>
+        <p className={s.helloSub}>{tr('建第一门课，从一本资料开始。')}</p>
+        <Button
+          size="sm"
+          variant="editorial"
+          iconRight={<ArrowRight size={12} />}
+          onClick={() => navigate(nextAction?.target || '/materials')}
+        >
+          {tr('去资料库建第一门课')}
+        </Button>
+      </section>
+    )
+  }
+
   return (
     <div ref={pageRef} className={s.page}>
-      <Greeting data={data} />
+      <TopHeader data={data} activeDays={activeDaysCount} />
       <TodayDataNotices data={data} />
-      <div data-reveal>
-        <OneThing
-          data={data}
-          focus={focus.data ?? null}
-          current={current}
-          pick={pick}
-          onPick={() => setPick(p => p + 1)}
-          activeCite={activeCite}
-          onCite={openCite}
-        />
+
+      <div className={s.bentoGrid} data-reveal>
+        <div className={s.colMain}>
+          {renderPrimaryCard()}
+        </div>
       </div>
-      <div className={s.below} data-reveal>
-        <DayProgressCard nextTitle={primaryTitle} />
-        <JournalStrip />
-        <Queue data={data} />
-        <div id="drafts" className={s.proposals}>
-          <CoachSuggestion />
-          {hasCoachSuggestion ? (
-            data.draftCards.length > 0 && (
-              <details className={s.moreDrafts}>
-                <summary className={s.moreDraftsSummary}>
-                  {trf('还有 {0} 条待确认学习草案', [data.draftCards.length])}
-                </summary>
-                <div className={s.moreDraftsBody}>
-                  <Drafts data={data} onCite={openCite} compact />
-                </div>
-              </details>
-            )
-          ) : (
-            <Drafts data={data} onCite={openCite} />
+
+      <Suspense fallback={null}>
+        <NoteMorningProbeCard />
+      </Suspense>
+
+      <details className={s.focusMore} open>
+        <summary className={s.focusMoreSummary}>
+          <span>{tr('今日其他')}</span>
+          <span className={s.focusMoreHint}>{tr('任务、复习与学习数据')}</span>
+        </summary>
+        <div className={s.focusMoreBody}>
+          <div className={s.bentoGrid}>
+            <div className={s.colMain}>
+              {challengeChapter && (
+            <ChallengeEntryCard
+              chapterId={challengeChapter.id}
+              chapterTitle={challengeChapter.title}
+              variant="today"
+            />
+          )}
+
+          <TodayTasksCard
+            data={data}
+            planContent={todayPlan.data?.content ?? ''}
+            planVersion={todayPlan.data?.version ?? 0}
+            planLoading={todayPlan.isLoading}
+            onPlanSaved={saved => {
+              qc.setQueryData(['plans', 'day', data.today], saved)
+              void qc.invalidateQueries({
+                predicate: q => q.queryKey[0] === 'plans' && q.queryKey[1] !== 'day',
+              })
+            }}
+            reviewSummary={reviewSummary}
+          />
+
+          <TodayHighlightsCard items={todayHighlights.data?.items ?? []} />
+
+          {(hasCoachSuggestion || data.draftCards.length > 0) && (
+            <div id="drafts" className={s.proposals}>
+              <CoachSuggestion />
+              {hasCoachSuggestion ? (
+                data.draftCards.length > 0 && (
+                  <details className={s.moreDrafts}>
+                    <summary className={s.moreDraftsSummary}>
+                      {trf('还有 {0} 条待确认学习草案', [data.draftCards.length])}
+                    </summary>
+                    <div className={s.moreDraftsBody}>
+                      <Drafts data={data} onCite={openCite} compact />
+                    </div>
+                  </details>
+                )
+              ) : (
+                <Drafts data={data} onCite={openCite} />
+              )}
+            </div>
           )}
         </div>
-        <div className={s.handoffBar}>
-          <span className={s.handoffHint}>{tr('学习交接 · 记录今日断点，下次直接续学')}</span>
-          <LearningHandoff />
         </div>
-        <DailyQuote data={data} />
+
+        <div className={s.colSide}>
+          {data.secondaryReady ? (
+            <Suspense fallback={<StudyHeatmapFallback />}>
+              <LazyStudyHeatmap
+                days={heatmap.data ?? []}
+                today={data.today}
+                loading={heatmap.isLoading}
+              />
+            </Suspense>
+          ) : (
+            <StudyHeatmapFallback />
+          )}
+          <ProjectProgressCard
+            goals={activeGoals.data ?? []}
+            projects={(chatProjects.data ?? []).filter(p => !p.is_archived)}
+            roadmap={roadmap.data ?? null}
+            activeGoalCtx={data.ctx.data?.active_goal ?? null}
+            loading={!data.secondaryReady || activeGoals.isLoading || chatProjects.isLoading}
+          />
+        </div>
       </div>
+
+      <div className={s.handoffWrap} data-reveal>
+        <ActionStrip
+          tone="ink"
+          icon={<Bookmark size={16} />}
+          title={tr('今日学习交接')}
+          detail={tr('记录今日断点，明天直接从这里续学')}
+          action={<LearningHandoff />}
+          className={s.handoffStrip}
+        />
+      </div>
+      </details>
     </div>
   )
 }
 
-type Data = ReturnType<typeof useTodayData>
-
-/* ============================================================================
-   Greeting
-   ========================================================================== */
-function Greeting({ data }: { data: Data }) {
-  const navigate = useNavigate()
-  const user = useAuthStore(st => st.user)
-  const dayProgress = useDayProgress()
-  const hasTodayProgress = Boolean(dayProgress.isSuccess && !dayProgress.isError && dayProgress.data?.has_activity)
-  const now = new Date()
-  const goal = data.ctx.data?.active_goal
-  const progress = goal?.progress
-  const left = daysUntil(goal?.deadline)
-  const doneToday = data.queue.filter(q => q.done).length
-  const ratio = data.queue.length > 0 ? doneToday / data.queue.length : 0
+function TodayHighlightsCard({ items }: { items: TodayHighlightItem[] }) {
+  const visible = items.slice(0, 5)
+  if (visible.length === 0) return null
 
   return (
-    <header className={s.greet}>
-      <div>
-        <div className={s.date}>
-          <span>
-            {formatFullDay(localDay(now))}
-          </span>
-          {left !== null && left >= 0 && (
-            <>
-              <i />
-              <span>
-                距目标截止 <span className="mx-num">{left}</span> 天
-              </span>
-            </>
-          )}
+    <section className={s.bentoCard} aria-label={tr('今日回顾')} style={{ maxWidth: '100%' }}>
+      <div className={s.cardHead}>
+        <div className={s.cardTitleWrap}>
+          <h2 className={s.cardTitle}>{tr('今日回顾')}</h2>
+          <span className={s.cardMeta}>{trf('最近 {0} 条高亮', [visible.length])}</span>
         </div>
-        <h1 className={s.hello}>
-          {greeting(now.getHours())}，{user?.username ?? '同学'}
-        </h1>
-        {data.loading ? (
-          <Skeleton width={220} height={14} style={{ marginTop: 10 }} />
-        ) : (
-          <GreetingSummary data={data} hasTodayProgress={hasTodayProgress} />
+      </div>
+      <ul className={s.projList}>
+        {visible.map(item => {
+          const href = item.chapter_id != null
+            ? `/materials?id=${item.material_id}&chapter=${item.chapter_id}`
+            : `/materials?id=${item.material_id}`
+          return (
+            <li key={item.id} style={{ minWidth: 0, maxWidth: '100%' }}>
+              <Link to={href} className={s.projRow} style={{ maxWidth: '100%' }}>
+                <span
+                  style={{
+                    display: '-webkit-box',
+                    WebkitLineClamp: 2,
+                    WebkitBoxOrient: 'vertical',
+                    overflow: 'hidden',
+                    overflowWrap: 'anywhere',
+                    wordBreak: 'break-word',
+                    color: 'var(--mx-text)',
+                    fontSize: 'var(--mx-type-meta)',
+                    lineHeight: 1.5,
+                  }}
+                >
+                  {item.quote}
+                </span>
+                {item.material_title && (
+                  <span className={s.projMeta} style={{ display: 'block', marginTop: '0.25rem' }}>
+                    {item.material_title}
+                  </span>
+                )}
+              </Link>
+            </li>
+          )
+        })}
+      </ul>
+    </section>
+  )
+}
+
+/* ============================================================================
+   Top Header — editorial serif date anchor + quiet quote + typographic metrics
+   ========================================================================== */
+function TopHeader({ data, activeDays }: { data: Data; activeDays: number }) {
+  const navigate = useNavigate()
+  const q = data.quote.data
+  const studyMinutes = Math.round(data.dashboard.data?.today_study_minutes ?? 0)
+  const dueReviews = data.dashboard.data?.due_review_count ?? 0
+  const dueCards = (data.dashboard.data as { due_card_count?: number } | undefined)?.due_card_count ?? 0
+
+  return (
+    <header className={s.topBar}>
+      <div className={s.topMain}>
+        <h1 className={s.topDateHeading}>{formatFullDay(data.today)}</h1>
+        {q?.content && (
+          <blockquote className={s.topQuote}>
+            <MotivationQuoteContent quote={q} author />
+          </blockquote>
         )}
       </div>
-      {goal ? (
-        <div className={s.goalPill}>
-          <button type="button" className={s.goalMain} onClick={() => navigate('/goals')}>
-            <ProgressRing value={ratio} size={36} stroke={3} label={`今日安排完成 ${Math.round(ratio * 100)}%`}>
-              <span className={s.goalPct}>{Math.round(ratio * 100)}%</span>
-            </ProgressRing>
-            <span className={s.goalText}>
-              <span className={s.goalTitle}>{goal.title}</span>
-              <span className={s.goalMeta}>
-                待办 {progress?.pending_task_count ?? 0}
-                {progress?.overdue_task_count ? ` · 逾期 ${progress.overdue_task_count}` : ''}
-              </span>
-            </span>
-          </button>
-          <button
-            type="button"
-            className={s.goalRouteBtn}
-            aria-label={tr('查看学习路线')}
-            onClick={() => navigate('/roadmap')}
-          >
-            <span>{tr('查看路线')}</span>
-            <ArrowRight aria-hidden />
-          </button>
-        </div>
-      ) : (
-        <button type="button" className={s.roadmapPill} onClick={() => navigate('/roadmap')}>
-          <Compass aria-hidden />
-          <span>{tr('查看学习路线')}</span>
-          <ArrowRight aria-hidden />
-        </button>
-      )}
+
+      <div className={s.topMetrics}>
+        {studyMinutes > 0 && (
+          <div className={s.metricItem}>
+            <span className={s.metricLabel}>{tr('今日专注')}</span>
+            <strong className={`${s.metricValue} mx-num`}>{trf('{0} 分钟', [studyMinutes])}</strong>
+          </div>
+        )}
+        {activeDays > 0 && (
+          <div className={s.metricItem}>
+            <span className={s.metricLabel}>{tr('近月活跃')}</span>
+            <strong className={`${s.metricValue} mx-num`}>{trf('{0} 天', [activeDays])}</strong>
+          </div>
+        )}
+        {dueReviews > 0 && (
+          <Link to="/review" className={`${s.metricItem} ${s.metricLink}`}>
+            <span className={s.metricLabel}>{tr('待复习')}</span>
+            <strong className={`${s.metricValue} ${s.metricEvidence} mx-num`}>{trf('{0} 项', [dueReviews])}</strong>
+          </Link>
+        )}
+        {dueCards > 0 && (
+          <Link to="/anki" className={`${s.metricItem} ${s.metricLink}`}>
+            <span className={s.metricLabel}>{tr('记忆卡')}</span>
+            <strong className={`${s.metricValue} ${s.metricEvidence} mx-num`}>{trf('{0} 张', [dueCards])}</strong>
+          </Link>
+        )}
+        <Button
+          size="sm"
+          variant="editorial"
+          aria-label={tr('查看学习路线')}
+          iconRight={<ArrowRight size={13} />}
+          onClick={() => navigate('/roadmap')}
+        >
+          {tr('学习路线')}
+        </Button>
+      </div>
     </header>
   )
 }
 
 /* ============================================================================
-   One thing to do now — picked from what applies, never a list of steps
+   TodayTasksCard — unified today tasks + inline quick-add synced to Calendar
    ========================================================================== */
-function GreetingSummary({ data, hasTodayProgress }: { data: Data; hasTodayProgress: boolean }) {
-  if (data.criticalStates.tasks !== 'ready' || data.criticalStates.reviews !== 'ready') {
-    return <p className={s.helloSub}>{tr('部分安排尚未更新。')}</p>
-  }
-
-  const parts: string[] = []
-  if (!hasTodayProgress) {
-    const total = data.queue.length
-    const done = data.queue.filter(q => q.done).length
-    if (data.plan.minimumDone) parts.push(tr('今天的最小一步已经完成'))
-    else if (total === 0) parts.push(tr('今天还没有安排'))
-    else if (done === total) parts.push(tr('今天的安排都完成了'))
-    else parts.push(trf('今天完成 {0} / {1} 件', [done, total]))
-  }
-
-  const d = data.dashboard.data
-  if (d && d.due_review_count > 0) {
-    parts.push(trf('待复习 {0} 项', [d.due_review_count]))
-  }
-  const days = data.week.data ?? []
-  if (days.length > 0) {
-    const activeDays = days.filter(x => (x.total_minutes ?? 0) > 0).length
-    parts.push(trf('本周学习 {0} / 7 天', [activeDays]))
-  }
-
-  if (parts.length === 0) return null
-  return <p className={s.helloSub}>{parts.join(' · ')}</p>
-}
-
-function FrictionEscape({
-  focus,
-  userId,
+function TodayTasksCard({
+  data,
+  planContent,
+  planVersion,
+  planLoading,
+  onPlanSaved,
+  reviewSummary,
 }: {
-  focus: LearningFocusView | null
-  userId: number | undefined
-}) {
-  const navigate = useNavigate()
-  const friction = focus?.friction
-  const commitmentId = friction?.commitment_id || focus?.primary_focus.commitment_id || 'current'
-  const optOutKey = `mx_friction_optout:${userId ?? 0}:${commitmentId}`
-  const [optedOut, setOptedOut] = useState(() => {
-    try {
-      return localStorage.getItem(optOutKey) === '1'
-    } catch {
-      return false
-    }
-  })
-
-  if (!friction || friction.state !== 'suspected' || !friction.allow_one_minute_escape || optedOut) {
-    return null
-  }
-
-  const openProbe = (question: string, badge: string) => {
-    const qs = new URLSearchParams({
-      probe: question,
-      probe_title: focus.primary_focus.title,
-      probe_badge: badge,
-      probe_role: 'check',
-    })
-    if (focus.primary_focus.evidence_label) qs.set('probe_evidence', focus.primary_focus.evidence_label)
-    navigate(`/?${qs.toString()}`)
-  }
-
-  const dismissForever = () => {
-    try {
-      localStorage.setItem(optOutKey, '1')
-    } catch { /* ignore storage restrictions */ }
-    setOptedOut(true)
-  }
-
-  return (
-    <details className={s.frictionBox}>
-      <summary className={s.frictionSummary}>{tr('卡住了？先缩到 1 分钟起步')}</summary>
-      <div className={s.frictionBody}>
-        {friction.reason && <p className={s.frictionNote}>{friction.reason}</p>}
-        <div className={s.frictionActions}>
-          {friction.one_minute_prompt && (
-            <Button
-              size="sm"
-              variant="secondary"
-              onClick={() => openProbe(friction.one_minute_prompt!, '1 分钟破冰')}
-            >
-              {tr('缩到 1 分钟')}
-            </Button>
-          )}
-          {friction.alternate_prompt && (
-            <Button
-              size="sm"
-              variant="ghost"
-              onClick={() => openProbe(friction.alternate_prompt!, '换种练法')}
-            >
-              {tr('换种方式理解')}
-            </Button>
-          )}
-          <button type="button" className={s.frictionOptOut} onClick={dismissForever}>
-            {tr('不再建议换方法')}
-          </button>
-        </div>
-      </div>
-    </details>
-  )
-}
-
-function OneThing({ data, focus, current, pick, onPick, activeCite, onCite }: {
   data: Data
-  focus: LearningFocusView | null
-  current: Candidate | null
-  pick: number
-  onPick: () => void
-  activeCite: number | null
-  onCite: (n: number) => void
+  planContent: string
+  planVersion: number
+  planLoading: boolean
+  onPlanSaved: (saved: { date: string; content: string; version?: number }) => void
+  reviewSummary: UseQueryResult<ReviewSummary, Error>
 }) {
   const navigate = useNavigate()
-  const userId = useAuthStore(st => st.user?.id)
-  const focusMinutes = usePomodoroStore(st => st.focusDuration)
-  const { candidates, extras, minimumDone, setup } = data.plan
-  const progress = useDayProgress()
-  const focusLabel = `专注 ${focusMinutes} 分钟`
-
-  if (data.loading) {
-    return (
-      <section className={s.next} aria-busy="true" aria-label="今天这一件事">
-        <Skeleton width={90} height={12} />
-        <Skeleton width="62%" height={24} style={{ margin: '14px 0 20px' }} />
-        <div className={s.skelStack}>
-          <Skeleton height={16} />
-          <Skeleton height={16} width="74%" />
-        </div>
-      </section>
-    )
-  }
-
-  const authoritative =
-    focus?.primary_focus && (focus.primary_focus.priority_tier === 'P1' || focus.primary_focus.priority_tier === 'P2')
-      ? focus.primary_focus
-      : null
-
-  if (authoritative) {
-    const tierTag = authoritative.priority_tier === 'P1' ? tr('能力验收') : tr('上次断点')
-    return (
-      <section className={s.next} aria-labelledby="next-title">
-        <div className={s.nextHead}>
-          <Compass aria-hidden />
-          {tr('今天这一件事')}
-          <span className={s.nextHeadMuted}>{tierTag}</span>
-        </div>
-        <h2 id="next-title" className={s.nextTitle}>
-          {authoritative.title}
-        </h2>
-        {(authoritative.reason || authoritative.handoff_summary?.next_step) && (
-          <div className={s.rationale}>
-            {authoritative.reason && (
-              <div className={s.reason}>
-                <span className={s.reasonLabel}>{tr('为什么')}</span>
-                <span>{authoritative.reason}</span>
-              </div>
-            )}
-            {authoritative.handoff_summary?.next_step && (
-              <p className={s.recall}>
-                <strong>{tr('下次从这里继续')}</strong>
-                {authoritative.handoff_summary.next_step}
-              </p>
-            )}
-          </div>
-        )}
-        <div className={s.nextActions}>
-          <Button variant="primary" icon={<Play />} onClick={() => navigate(authoritative.route)}>
-            {tr(authoritative.label || '继续')}
-          </Button>
-          {authoritative.evidence_label && (
-            <span className={s.focusEvidence}>{authoritative.evidence_label}</span>
-          )}
-        </div>
-        <FrictionEscape focus={focus} userId={userId} />
-      </section>
-    )
-  }
-
-  if (!data.recommendationsReady) {
-    return <Notice title="今天的建议暂时不可用">请先重试上方未更新的数据。</Notice>
-  }
-
-  const todayProgress = progress.isSuccess && !progress.isError ? progress.data : undefined
-  if (setup && !todayProgress?.has_activity) {
-    return (
-      <section className={s.next} aria-labelledby="next-title">
-        <div className={s.nextHead}>
-          <Compass aria-hidden />
-          今天这一件事
-        </div>
-        <h2 id="next-title" className={s.nextTitle}>
-          {setup.title}
-        </h2>
-        <p className={s.helloSub} style={{ marginTop: -8, marginBottom: 18 }}>
-          {setup.reason}
-        </p>
-        <div className={s.nextActions}>
-          <Button variant="primary" onClick={() => navigate('/materials?upload=1')}>
-            导入资料
-          </Button>
-          <Button variant="secondary" onClick={() => useShell.getState().setOnboardingOpen(true)}>
-            用示例数据体验
-          </Button>
-        </div>
-      </section>
-    )
-  }
-
-  if (todayProgress && todayProgress.tasks_total > 0 && todayProgress.tasks_done === todayProgress.tasks_total && todayProgress.due_reviews > 0) {
-    return <section className={s.next} aria-labelledby="next-title" data-done>
-      <h2 id="next-title" className={s.nextTitle} data-feedback="result">{trf('任务都完成了，还有 {0} 项复习', [todayProgress.due_reviews])}</h2>
-      <div data-feedback="change"><ProgressTags progress={todayProgress} /></div>
-      <div data-feedback="next"><Button variant="primary" onClick={() => navigate('/review')}>开始复习</Button></div>
-    </section>
-  }
-  if (minimumDone && !todayProgress) {
-    return <Notice title="学习进展暂时没能更新" actions={<Button size="sm" onClick={() => void progress.refetch()}>重试</Button>} />
-  }
-  if (todayProgress?.has_activity && todayProgress.tasks_done === todayProgress.tasks_total && todayProgress.due_reviews === 0) {
-    return (
-      <section className={s.next} aria-labelledby="next-title" data-done>
-        <div className={s.nextHead}>
-          <Check aria-hidden />
-          今天
-        </div>
-        <h2 id="next-title" className={s.nextTitle} data-feedback="result">
-          今天全部完成
-        </h2>
-        <div data-feedback="change"><ProgressTags progress={todayProgress} />
-        <p>{trf('明天要复习 {0} 项', [todayProgress.tomorrow_reviews])}</p></div>
-        <p className={s.helloSub} style={{ marginTop: -8, marginBottom: 18 }}>
-          做到这里就够了。想多做一点的话，可以挑一件：
-        </p>
-        <div className={s.nextActions} data-feedback="next">
-          {extras.map(c => (
-            <Button key={c.key} size="sm" variant="secondary" onClick={() => navigate(c.route)}>
-              {c.title}
-            </Button>
-          ))}
-          <Button size="sm" variant="ghost" icon={<Timer />} onClick={() => navigate('/pomodoro')}>
-            {`再专注 ${focusMinutes} 分钟`}
-          </Button>
-        </div>
-      </section>
-    )
-  }
-
-  if (!current) {
-    return (
-      <section className={s.next} aria-labelledby="next-title">
-        <div className={s.nextHead}>
-          <Compass aria-hidden />
-          今天这一件事
-        </div>
-        <h2 id="next-title" className={s.nextTitle}>
-          从一件小事开始
-        </h2>
-        <p className={s.helloSub} style={{ marginTop: -8, marginBottom: 18 }}>
-          现在没有到期复习，也没有今天的计划。专注一段时间读读资料，或者先安排今天要做的事。
-        </p>
-        <div className={s.nextActions}>
-          <Button variant="secondary" onClick={() => navigate(`/plans?date=${data.today}`)}>
-            安排今天
-          </Button>
-        </div>
-      </section>
-    )
-  }
-
-  const index = pick % candidates.length
-  return (
-    <section className={s.next} aria-labelledby="next-title">
-      <div className={s.nextHead}>
-        <Compass aria-hidden />
-        今天这一件事
-        {candidates.length > 1 && (
-          <span className={s.nextHeadMuted}>
-            <span className="mx-num">{index + 1}</span> / <span className="mx-num">{candidates.length}</span>
-          </span>
-        )}
-      </div>
-      <h2 id="next-title" className={s.nextTitle}>
-        {current.title}
-      </h2>
-
-      {(current.reason || current.recall) && (
-        <div className={s.rationale}>
-          {current.reason && (
-            <div className={s.reason}>
-              <span className={s.reasonLabel}>为什么</span>
-              <span>
-                {current.reason}{' '}
-                {current.cites.map(c => (
-                  <Cite key={c} n={c} active={activeCite === c} onClick={() => onCite(c)} />
-                ))}
-              </span>
-            </div>
-          )}
-          {current.recall && (
-            <p className={s.recall}>
-              <strong>开始前先想一想</strong>
-              {current.recall}
-            </p>
-          )}
-        </div>
-      )}
-
-      <div className={s.nextActions}>
-        <Button variant="primary" icon={<Play />} onClick={() => navigate(current.route)}>
-          {current.cta}
-        </Button>
-        {shouldOfferFocusTimer(current) && (
-          <Button variant="secondary" icon={<Timer />} onClick={() => navigate('/pomodoro')}>
-            {focusLabel}
-          </Button>
-        )}
-        <span className={s.spacer} />
-        {candidates.length > 1 && (
-          <Button variant="ghost" size="sm" icon={<Shuffle />} onClick={onPick}>
-            换一件
-          </Button>
-        )}
-        <Button variant="ghost" size="sm" icon={<Pencil />} onClick={() => navigate('/plans')}>
-          调整计划
-        </Button>
-      </div>
-      <FrictionEscape focus={focus} userId={userId} />
-    </section>
-  )
-}
-
-/* ============================================================================
-   Queue — today's timeline
-   ========================================================================== */
-function Queue({ data }: { data: Data }) {
-  const navigate = useNavigate()
+  const askCoach = useCompanion(st => st.askAbout)
   const qc = useQueryClient()
-  const [pending, setPending] = useState<Record<string, boolean>>({})
+  const [newTask, setNewTask] = useState('')
+  const [savingPlan, setSavingPlan] = useState(false)
+  const [pendingTaskId, setPendingTaskId] = useState<number | null>(null)
   const [evalTask, setEvalTask] = useState<OfflineGoalTaskItem | null>(null)
-  const items = data.queue
-  const nowKey = items.find(q => !q.done)?.key
-  const left = items.filter(q => !q.done).length
 
-  const complete = async (item: QueueItem, skipEvaluation = false) => {
-    if (!item.taskId) return
-    const task = data.tasks.data?.find(task => task.id === item.taskId)
-    if (!task) { toast.warning('任务信息尚未更新，请刷新后重试'); return }
-    if (!skipEvaluation && requiresTaskEvaluation(task)) {
+  const goalTasks = useMemo(
+    () => prioritizeDailyTasks(data.tasks.data ?? []),
+    [data.tasks.data],
+  )
+  const goalTaskIds = useMemo(() => new Set(goalTasks.map(t => t.id)), [goalTasks])
+
+  // Markdown checklist items created in Today or Plans; hide duplicates already backed by goalTasks.
+  const planTasks = useMemo(() => {
+    const rawLines = planContent.split('\n')
+    return checklistOf(planContent).filter(item => {
+      const m = TASK_MARKER_RE.exec(rawLines[item.line] ?? '')
+      return !(m && goalTaskIds.has(Number(m[1])))
+    })
+  }, [planContent, goalTaskIds])
+
+  const totalCount = goalTasks.length + planTasks.length
+  const doneCount =
+    goalTasks.filter(t => t.status === 'completed').length +
+    planTasks.filter(t => t.done).length
+  const overdueCount = useMemo(
+    () => (data.goalTasks?.data ?? data.tasks.data ?? []).filter(t =>
+      t.status !== 'completed'
+      && typeof t.planned_date === 'string'
+      && t.planned_date.slice(0, 10) < data.today,
+    ).length,
+    [data.goalTasks?.data, data.tasks.data, data.today],
+  )
+
+  const persistPlanUpdate = async (buildNext: (currentContent: string) => string) => {
+    if (savingPlan) return
+    setSavingPlan(true)
+    try {
+      const saved = await savePlan(data.today, buildNext(planContent), planVersion)
+      onPlanSaved(saved)
+    } catch (error) {
+      if (error instanceof ApiRequestError && error.status === 409) {
+        try {
+          const fresh = await getPlan(data.today)
+          const saved = await savePlan(data.today, buildNext(fresh.content), fresh.version ?? 0)
+          onPlanSaved(saved)
+          return
+        } catch (retryErr) {
+          toast.error(retryErr instanceof Error ? retryErr.message : '同步今日任务失败')
+          return
+        }
+      }
+      toast.error(error instanceof Error ? error.message : '同步今日任务失败')
+    } finally {
+      setSavingPlan(false)
+    }
+  }
+
+  const handleAddTask = async () => {
+    const clean = newTask.trim()
+    if (!clean || savingPlan) return
+    await persistPlanUpdate(current => appendTasks(current, [clean]))
+    setNewTask('')
+  }
+
+  const toggleGoalTask = async (taskId: number, skipEvaluation = false) => {
+    const task = goalTasks.find(t => t.id === taskId)
+    if (!task) return
+    const nextStatus = task.status === 'completed' ? 'pending' : 'completed'
+    if (nextStatus === 'completed' && !skipEvaluation && requiresTaskEvaluation(task)) {
       setEvalTask(asEvaluationTask(task))
       return
     }
-    setPending(p => ({ ...p, [item.key]: true }))
+    setPendingTaskId(taskId)
     try {
-      const completed = await updateGoalTask(item.taskId, { status: 'completed' })
-      const progress = completed?.day_progress
-      toast.success(skipEvaluation ? '已完成。下次学完讲两句，就能看到自己掌握了多少。'
-        : task.is_carryover ? '已完成补学任务，接下来继续未完成的路线内容'
-        : progress ? trf('完成一项 · 今天 {0} / {1}', [progress.done, progress.total]) : '完成一项', {
-        description: item.title,
-        actions: [
-          {
-            label: '撤销',
-            onClick: () => {
-              void updateGoalTask(item.taskId!, { status: 'pending' }).then(() => {
-                void qc.invalidateQueries({ queryKey: qk.dailyTasks(data.today) })
-                void qc.invalidateQueries({ queryKey: qk.dashboard })
-              })
-            },
-          },
-        ],
-      })
+      await updateGoalTask(taskId, { status: nextStatus })
       await Promise.all([
         qc.invalidateQueries({ queryKey: qk.dailyTasks(data.today) }),
         qc.invalidateQueries({ queryKey: qk.dashboard }),
         qc.invalidateQueries({ queryKey: qk.goalContext() }),
+        qc.invalidateQueries({ queryKey: ['plans', 'day', data.today] }),
       ])
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : '更新任务失败')
+      if (isPilotGateError(error)) {
+        setEvalTask(asEvaluationTask(task))
+        toast.info('先完成试点验收，80 分以上才记为完成')
+      } else {
+        toast.error(error instanceof Error ? error.message : '更新任务失败')
+      }
     } finally {
-      setPending(p => ({ ...p, [item.key]: false }))
+      setPendingTaskId(null)
     }
   }
 
   return (
     <>
-    <EvalDialog open={!!evalTask} task={evalTask} onOpenChange={open => { if (!open) setEvalTask(null) }}
-      onEvaluated={() => { invalidateToday(qc) }}
-      onSkip={async () => {
-        const item = items.find(item => item.taskId === evalTask?._serverId)
-        if (item) await complete(item, true)
-      }} />
-    <Section
-      title="今日安排"
-      meta={items.length > 0 ? `${items.length - left} / ${items.length} 已完成` : undefined}
-      aside={
-        <span className={s.queueAside}>
-          <select
-            className={s.queueLimitSelect}
-            aria-label="今日路线任务上限"
-            value={data.dailyLimit}
-            onChange={e => data.setDailyLimit(e.target.value as TodayTaskLimitSetting)}
-          >
-            <option value="auto">默认 3–5 条</option>
-            <option value="3">最多 3 条</option>
-            <option value="4">最多 4 条</option>
-            <option value="5">最多 5 条</option>
-            <option value="all">显示全部</option>
-          </select>
-          <LinkButton onClick={() => navigate(`/plans?date=${data.today}`)}>查看计划</LinkButton>
-        </span>
-      }
-    >
-      {data.tasks.isLoading || data.reviews.isLoading ? (
-        <div className={s.skelStack}>
-          {[0, 1, 2].map(i => (
-            <Skeleton key={i} height={46} radius={10} />
-          ))}
+      {evalTask && (
+        <Suspense fallback={null}>
+          <LazyEvalDialog
+            open
+            task={evalTask}
+            onOpenChange={open => { if (!open) setEvalTask(null) }}
+            onEvaluated={() => { void invalidateToday(qc) }}
+            onSkip={async () => {
+              if (evalTask._serverId != null) {
+                await toggleGoalTask(evalTask._serverId, true)
+              }
+            }}
+          />
+        </Suspense>
+      )}
+
+      <section className={`${s.bentoCard} ${s.tasksCard}`} aria-label={tr('今日任务')}>
+        <div className={s.cardHead}>
+          <div className={s.cardTitleWrap}>
+            <h2 className={s.cardTitle}>{tr('今日任务')}</h2>
+            {totalCount > 0 && (
+              <span className={s.cardMeta}>
+                <span className="mx-num">{doneCount}</span> / <span className="mx-num">{totalCount}</span> {tr('已完成')}
+              </span>
+            )}
+          </div>
+          <Link to={`/plans?date=${data.today}`} className={s.cardActionLink}>
+            <span>{tr('日历计划')}</span>
+            <ArrowRight size={13} aria-hidden />
+          </Link>
         </div>
-      ) : items.length === 0 && !data.queueKnownEmpty ? (
-        <Notice title="今日安排暂时不可用">请先重试上方未更新的数据。</Notice>
-      ) : items.length === 0 ? (
-        <Empty
-          align="start"
-          icon={<Target />}
-          title="今天还没有安排"
-          body="从目标里挑一个任务，或者让教练根据资料生成今天的计划。"
-          actions={
-            <>
-              <Button size="sm" variant="secondary" onClick={() => navigate(`/plans?date=${data.today}`)}>
-                安排今天的学习
+
+        <form
+          className={s.taskAddForm}
+          data-has-value={newTask.trim() ? 'true' : undefined}
+          onSubmit={e => {
+            e.preventDefault()
+            void handleAddTask()
+          }}
+        >
+          <Plus size={15} className={s.taskAddIcon} aria-hidden />
+          <input
+            type="text"
+            className={s.taskAddInput}
+            placeholder={tr('写下今天要做的事，回车同步到日历…')}
+            aria-label={tr('新增今日任务')}
+            value={newTask}
+            disabled={savingPlan}
+            onChange={e => setNewTask(e.target.value)}
+          />
+          <button
+            type="submit"
+            className={s.taskAddSubmit}
+            disabled={savingPlan || !newTask.trim()}
+            aria-label={tr('添加今日任务')}
+          >
+            {tr('添加')}
+          </button>
+        </form>
+
+        {overdueCount > 0 && (
+          <div className={s.taskOverdue}>
+            <span>{trf('{0} 项逾期任务', [overdueCount])}</span>
+            <Button size="sm" variant="editorial" iconRight={<ArrowRight size={12} />} onClick={() => navigate('/plans')}>
+              {tr('去课程计划')}
+            </Button>
+          </div>
+        )}
+
+        {data.tasks.isLoading || (planLoading && totalCount === 0) ? (
+          <div className={s.skelStack}>
+            {[0, 1, 2].map(i => (
+              <Skeleton key={i} height={38} radius={8} />
+            ))}
+          </div>
+        ) : totalCount === 0 ? (
+          <div className={s.taskEmptyState}>
+            <p className={s.taskEmpty}>
+              {tr('今天还没有安排任务。在上方直接输入，即可同步到日历计划。')}
+            </p>
+            <div className={s.taskEmptyLinks}>
+              <Button size="sm" variant="editorial" iconRight={<ArrowRight size={12} />} onClick={() => navigate('/materials')}>
+                {tr('去资料库选一篇')}
               </Button>
-              <Button size="sm" variant="ghost" onClick={() => navigate('/goals')}>
-                打开目标
+              <Button size="sm" variant="editorial" iconRight={<ArrowRight size={12} />} onClick={() => navigate('/pomodoro')}>
+                {tr('开启一段专注')}
               </Button>
-            </>
-          }
-        />
-      ) : (
-        <ul className={s.queue}>
-          {items.map(q => {
-            const isNow = q.key === nowKey
-            return (
-              <li key={q.key} className={s.qItem} data-done={q.done || undefined} data-now={isNow || undefined}>
-                <span className={s.qTime} aria-hidden>
-                  {q.done ? tr('完成') : isNow ? tr('现在') : ''}
-                </span>
-                {q.taskId && !q.done ? (
+            </div>
+          </div>
+        ) : (
+          <ul className={s.taskList}>
+            {goalTasks.map(task => {
+              const done = task.status === 'completed'
+              const source = taskSourceRef(task)
+              return (
+                <li key={`goal-${task.id}`} className={`${s.taskRow} ${s.taskRowInteractive}`} data-done={done || undefined}>
                   <button
                     type="button"
-                    className={s.qDot}
-                    data-now={isNow || undefined}
-                    aria-label={`标记完成：${q.title}`}
-                    disabled={pending[q.key]}
-                    onClick={() => void complete(q)}
+                    className={s.taskCheck}
+                    aria-label={done ? trf('取消完成：{0}', [task.title]) : trf('标记完成：{0}', [task.title])}
+                    disabled={pendingTaskId === task.id}
+                    onClick={() => void toggleGoalTask(task.id)}
                   >
-                    {isNow ? QUEUE_ICON[q.kind] : <Check />}
+                    {done && <Check size={12} aria-hidden />}
                   </button>
-                ) : (
-                  <span className={s.qDot} aria-hidden>
-                    {q.done ? <Check /> : QUEUE_ICON[q.kind]}
-                  </span>
-                )}
-                <span className={s.qBody}>
-                  <span className={s.qTitle}>{q.title}</span>
-                  <span className={s.qDetail}>
-                    <span className={s.qKind} data-tone={q.tone}>
-                      {QUEUE_LABEL[q.kind]}
+                  <button
+                    type="button"
+                    className={s.taskRowMainBtn}
+                    aria-label={trf('打开：{0}', [task.title])}
+                    onClick={() => navigate(studyTaskRoute(task))}
+                  >
+                    <span className={s.taskBody}>
+                      <span className={s.taskTitle}>{task.title}</span>
+                      {task.chapter_title && (
+                        <span className={s.taskSub}>{task.chapter_title}</span>
+                      )}
                     </span>
-                    {q.detail && (
-                      <>
-                        ·<span className="mx-truncate">{q.detail}</span>
-                      </>
-                    )}
-                  </span>
-                </span>
-                <span className={s.qGo}>
-                  {!q.done &&
-                    (isNow ? (
-                      <Button size="sm" variant="secondary" iconRight={<ArrowRight />} onClick={() => navigate(q.route)}>
-                        开始
-                      </Button>
-                    ) : (
-                      <IconButton label={`打开：${q.title}`} size="sm" onClick={() => navigate(q.route)}>
-                        <ArrowRight />
-                      </IconButton>
-                    ))}
+                    <ArrowRight size={14} className={s.taskRowArrow} aria-hidden />
+                  </button>
+                  {source && (
+                    <Link
+                      className={s.taskSourceLink}
+                      to={source.to}
+                      title={taskSourceText(task)}
+                      aria-label={`${taskSourceText(task)}：${task.title}`}
+                    >
+                      原文{source.page ? ` P${source.page}` : ''} ↗
+                    </Link>
+                  )}
+                </li>
+              )
+            })}
+
+            {planTasks.map(item => (
+              <li key={`plan-${item.line}`} className={s.taskRow} data-done={item.done || undefined}>
+                <button
+                  type="button"
+                  className={s.taskCheck}
+                  aria-label={item.done ? trf('取消完成：{0}', [item.title]) : trf('标记完成：{0}', [item.title])}
+                  disabled={savingPlan}
+                  onClick={() => void persistPlanUpdate(current => toggleLine(current, item.line))}
+                >
+                  {item.done && <Check size={12} aria-hidden />}
+                </button>
+                <span className={s.taskBody}>
+                  <span className={s.taskTitle}>{item.title}</span>
                 </span>
               </li>
+            ))}
+          </ul>
+        )}
+
+        {(() => {
+          // Use review summary from API with fallback to existing due_review_count
+          const summary = reviewSummary.data
+          const cardsDue = summary?.cards_due ?? 0
+          const wrongDue = summary?.wrong_due ?? 0
+          const tasksDue = summary?.tasks_due ?? 0
+          const fallbackDue = data.reviews.data?.length ?? data.dashboard.data?.due_review_count ?? 0
+
+          // If API failed and we have fallback, distribute fallback to tasks (safest)
+          const effectiveCards = cardsDue || 0
+          const effectiveWrong = wrongDue || 0
+          const effectiveTasks = tasksDue || (reviewSummary.isError ? fallbackDue : 0)
+
+          // 复盘入口：只认「今天」完成的章节任务（东八区口径），隔天不再挂
+          const cstDay = (raw: string | null | undefined) => {
+            if (!raw) return ''
+            const ts = parseServerTime(raw)?.getTime()
+            if (!ts || Number.isNaN(ts)) return ''
+            return new Date(ts + 8 * 3600_000).toISOString().slice(0, 10)
+          }
+          const todayCst = cstDay(new Date().toISOString())
+          const completedChapterTasks = goalTasks.filter(t =>
+            t.status === 'completed' && t.chapter_id != null && t.chapter_title
+            && cstDay(t.completed_at) === todayCst
+          )
+          // 去重：取最近完成的一个
+          let reviewChip: React.ReactNode = null
+          if (completedChapterTasks.length > 0) {
+            const latest = completedChapterTasks.reduce((a, b) =>
+              new Date(a.completed_at ?? 0) > new Date(b.completed_at ?? 0) ? a : b
             )
-          })}
+            reviewChip = (
+              <Button
+                key={`review-${latest.chapter_id}`}
+                className={s.reviewChip}
+                variant="editorial"
+                onClick={() => {
+                  const materialTitle = data.courses.data?.courses
+                    ?.find(c => c.material_id != null && c.material_id === latest.material_id)?.material_title ?? ''
+                  const prompt = [
+                    `我刚刚学完这一课，帮我复盘。`,
+                    `本章：${latest.chapter_title}${materialTitle ? `（${materialTitle}）` : ''}`,
+                  ].join('\n')
+                  askCoach(prompt)
+                }}
+              >
+                <BookOpenCheck size={14} aria-hidden />
+                <span className={s.reviewChipText}>{trf('复盘 · {0}', [latest.chapter_title])}</span>
+                <ChevronRight size={14} aria-hidden />
+              </Button>
+            )
+          }
+
+          if (effectiveCards === 0 && effectiveWrong === 0 && effectiveTasks === 0 && !reviewChip) {
+            return null
+          }
+
+          const totalDue = typeof summary?.total_due === 'number' ? summary.total_due : null
+
+          return (
+            <>
+              {totalDue != null && totalDue > 0 && (
+                <div className={s.reviewTotal} aria-label={tr('复习汇总')}>
+                  {trf('共 {0} 项到期', [totalDue])}
+                </div>
+              )}
+            <div className={s.reviewChips} role="list" aria-label={tr('到期复习')}>{
+              effectiveCards > 0 && (
+                <Link
+                  to="/anki"
+                  className={s.reviewChip}
+                  role="listitem"
+                  aria-label={trf('到期记忆卡 {0} 张', [effectiveCards])}
+                >
+                  <BookOpenCheck size={14} aria-hidden />
+                  <span className={s.reviewChipText}>{trf('到期记忆卡 {0} 张', [effectiveCards])}</span>
+                  <ChevronRight size={14} aria-hidden />
+                </Link>
+              )}
+              {effectiveWrong > 0 && (
+                <Link
+                  to="/wrong-questions"
+                  className={s.reviewChip}
+                  role="listitem"
+                  aria-label={trf('错题 {0} 道', [effectiveWrong])}
+                >
+                  <BookOpenCheck size={14} aria-hidden />
+                  <span className={s.reviewChipText}>{trf('错题 {0} 道', [effectiveWrong])}</span>
+                  <ChevronRight size={14} aria-hidden />
+                </Link>
+              )}
+              {effectiveTasks > 0 && (
+                <Link
+                  to="/review"
+                  className={s.reviewChip}
+                  role="listitem"
+                  aria-label={trf('复习任务 {0} 条', [effectiveTasks])}
+                >
+                  <BookOpenCheck size={14} aria-hidden />
+                  <span className={s.reviewChipText}>{trf('复习任务 {0} 条', [effectiveTasks])}</span>
+                  <ChevronRight size={14} aria-hidden />
+                </Link>
+              )}
+              {reviewChip}
+            </div>
+            </>
+          )
+        })()}
+      </section>
+    </>
+  )
+}
+
+/* ============================================================================
+   ProjectProgressCard — concise project & goal progress overview
+   ========================================================================== */
+function ProjectProgressCard({
+  goals,
+  projects,
+  roadmap,
+  activeGoalCtx,
+  loading,
+}: {
+  goals: Array<{ id: number; title: string; status: string }>
+  projects: Array<{ id: number; name: string; color: string; conversation_count: number; material_ids?: number[] }>
+  roadmap: {
+    goal?: { id: number; title: string } | null
+    summary?: { required_total: number; mastered: number }
+  } | null
+  activeGoalCtx: { id: number; title: string; progress?: { pending_task_count?: number } } | null
+  loading: boolean
+}) {
+  const items = useMemo(() => {
+    const out: Array<{
+      key: string
+      title: string
+      to: string
+      meta: string
+      ratio: number | null
+      color?: string
+    }> = []
+    const seenNames = new Set<string>()
+
+    for (const g of goals) {
+      seenNames.add(g.title.trim())
+      let ratio: number | null = null
+      let meta = tr('暂无进度')
+      if (roadmap?.goal?.id === g.id && roadmap.summary && roadmap.summary.required_total > 0) {
+        const mastered = roadmap.summary.mastered
+        const total = roadmap.summary.required_total
+        ratio = Math.min(1, Math.max(0, mastered / total))
+        meta = `${mastered}/${total}`
+      } else if (activeGoalCtx?.id === g.id && activeGoalCtx.progress?.pending_task_count != null) {
+        const pending = activeGoalCtx.progress.pending_task_count
+        meta = pending > 0 ? trf('待学 {0} 项', [pending]) : tr('已清空待办')
+        ratio = pending === 0 ? 1 : 0
+      }
+      out.push({
+        key: `goal-${g.id}`,
+        title: g.title,
+        to: roadmap?.goal?.id === g.id ? '/roadmap' : '/goals',
+        meta,
+        ratio,
+      })
+    }
+
+    for (const p of projects) {
+      if (seenNames.has(p.name.trim())) continue
+      const materials = p.material_ids?.length ?? 0
+      const convs = p.conversation_count ?? 0
+      const hasAny = materials > 0 || convs > 0
+      out.push({
+        key: `proj-${p.id}`,
+        title: p.name,
+        to: `/coach?project=${p.id}`,
+        meta: hasAny ? trf('{0} 资料 · {1} 对话', [materials, convs]) : tr('暂无进度'),
+        ratio: null,
+        color: p.color,
+      })
+    }
+
+    return out.slice(0, 5)
+  }, [goals, projects, roadmap, activeGoalCtx])
+
+  return (
+    <section className={s.bentoCard} aria-label={tr('项目进度')}>
+      <div className={s.cardHead}>
+        <div className={s.cardTitleWrap}>
+          <h2 className={s.cardTitle}>{tr('项目进度')}</h2>
+        </div>
+        <Link to="/goals" className={s.cardActionLink}>
+          <span>{tr('全部目标')}</span>
+          <ArrowRight size={13} aria-hidden />
+        </Link>
+      </div>
+
+      {loading ? (
+        <div className={s.skelStack}>
+          <Skeleton height={34} radius={8} />
+          <Skeleton height={34} radius={8} />
+        </div>
+      ) : items.length === 0 ? (
+        <div className={s.projEmpty}>
+          <Target size={15} aria-hidden />
+          <span>{tr('暂无进行中的项目，去「目标」或「对话」创建后会自动同步到这里。')}</span>
+        </div>
+      ) : (
+        <ul className={s.projList}>
+          {items.map(item => (
+            <li key={item.key}>
+              <Link to={item.to} className={s.projRow}>
+                <div className={s.projTop}>
+                  <span className={s.projNameWrap}>
+                    {item.color && (
+                      <i
+                        className={s.projDot}
+                        style={{ backgroundColor: item.color }}
+                        aria-hidden="true"
+                      />
+                    )}
+                    <span className={s.projName}>{item.title}</span>
+                  </span>
+                  <span className={s.projMeta}>{item.meta}</span>
+                </div>
+                {item.ratio !== null && (
+                  <div className={s.projTrack} aria-hidden="true">
+                    <div
+                      className={s.projFill}
+                      style={{ width: `${Math.round(item.ratio * 100)}%` }}
+                    />
+                  </div>
+                )}
+              </Link>
+            </li>
+          ))}
         </ul>
       )}
-      {items.length > 0 &&
-        data.dailyLimit !== 'all' &&
-        data.tasks.data?.some(t => t.is_carryover && t.status !== 'completed') && (
-          <p className={s.queueHint}>
-            未完成路线内容会停留在当前进度，不会持续堆积；完成当前几项后会自动衔接后续内容。
-          </p>
-        )}
-    </Section>
-    </>
+    </section>
   )
 }
 
@@ -887,21 +1154,14 @@ function Drafts({ data, onCite, compact = false }: { data: Data; onCite: (n: num
   if (compact) return list
 
   return (
-    <Section title="待你确认" meta="教练的建议，确认后才会写入">
+    <section className={s.bentoCard} aria-label={tr('待你确认')}>
+      <div className={s.cardHead}>
+        <div className={s.cardTitleWrap}>
+          <h2 className={s.cardTitle}>{tr('待你确认')}</h2>
+          <span className={s.cardMeta}>{tr('教练的建议，确认后才会写入')}</span>
+        </div>
+      </div>
       {list}
-    </Section>
-  )
-}
-
-/* ============================================================================
-   Quote — a single line, in the serif voice
-   ========================================================================== */
-function DailyQuote({ data }: { data: Data }) {
-  const q = data.quote.data
-  if (!q?.content) return null
-  return (
-    <blockquote className={s.quote}>
-      <MotivationQuoteContent quote={q} author />
-    </blockquote>
+    </section>
   )
 }

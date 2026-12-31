@@ -1,5 +1,5 @@
 import { create } from 'zustand'
-import { useLayoutEffect, type ReactNode } from 'react'
+import { useEffect, useLayoutEffect, type ReactNode } from 'react'
 
 /*
  * Shell UI state: sidebar collapse, the right-hand context panel (evidence /
@@ -11,7 +11,7 @@ const SIDEBAR_KEY = 'mx_sidebar_collapsed'
 const IMMERSIVE_KEY = 'mx_immersive'
 const COACH_CHAT_OPEN_KEY = 'mx_sidebar_coach_open'
 
-export type SettingsSection = 'home' | 'appearance' | 'ai' | 'coach' | 'prompts' | 'skills' | 'motivation' | 'connections' | 'system' | 'account' | 'admin'
+export type SettingsSection = 'home' | 'appearance' | 'ai' | 'budget' | 'ai-permission' | 'coach' | 'prompts' | 'skills' | 'motivation' | 'connections' | 'system' | 'account' | 'admin'
 
 export interface AISettingsFocusTarget {
   providerName?: string | null
@@ -36,6 +36,12 @@ interface ShellState {
   coachChatOpen: boolean
   /** True once the user explicitly toggles/persists coachChatOpen instead of following route default. */
   coachChatPinned: boolean
+  /** Count of active right-edge rails/sidebars occupying the viewport's right edge. */
+  rightRailCount: number
+  /** True when the quick-note utility panel is pinned as a persistent docked right drawer. */
+  quickNotePinned: boolean
+  /** Shared by the desktop rail and the narrow-screen top bar. */
+  splitNotesOpen: boolean
   toggleSidebar: () => void
   setSidebarCollapsed: (v: boolean) => void
   setMobileNav: (v: boolean) => void
@@ -51,6 +57,9 @@ interface ShellState {
   setConflictsOpen: (v: boolean) => void
   toggleCoachChatOpen: () => void
   setCoachChatOpen: (v: boolean) => void
+  setQuickNotePinned: (v: boolean) => void
+  setSplitNotesOpen: (v: boolean) => void
+  registerRightRail: () => () => void
 }
 
 const hasStoredKey = (key: string) => {
@@ -91,6 +100,9 @@ export const useShell = create<ShellState>(set => ({
   conflictsOpen: false,
   coachChatOpen: readBool(COACH_CHAT_OPEN_KEY, false),
   coachChatPinned: hasStoredKey(COACH_CHAT_OPEN_KEY),
+  rightRailCount: 0,
+  quickNotePinned: false,
+  splitNotesOpen: false,
   toggleSidebar: () =>
     set(s => {
       writeBool(SIDEBAR_KEY, !s.sidebarCollapsed)
@@ -130,7 +142,26 @@ export const useShell = create<ShellState>(set => ({
     writeBool(COACH_CHAT_OPEN_KEY, v)
     set({ coachChatOpen: v, coachChatPinned: true })
   },
+  setQuickNotePinned: v => set({ quickNotePinned: v }),
+  setSplitNotesOpen: v => set({ splitNotesOpen: v }),
+  registerRightRail: () => {
+    set(s => ({ rightRailCount: s.rightRailCount + 1 }))
+    let released = false
+    return () => {
+      if (released) return
+      released = true
+      set(s => ({ rightRailCount: Math.max(0, s.rightRailCount - 1) }))
+    }
+  },
 }))
+
+/** Declare that the current view renders a right-edge rail/panel so floating controls tuck aside. */
+export function useRightRailObstruction(active: boolean) {
+  useEffect(() => {
+    if (!active) return
+    return useShell.getState().registerRightRail()
+  }, [active])
+}
 
 /* ---------------------------------------------------------------------------
    Page chrome slots: a page declares its title, top-bar actions and aside
@@ -138,12 +169,22 @@ export const useShell = create<ShellState>(set => ({
    the chrome re-renders only the top bar / aside, never the page itself.
 --------------------------------------------------------------------------- */
 
+export interface RailAction {
+  id: string
+  label: string
+  icon: ReactNode
+  active: boolean
+  onToggle: () => void
+}
+
 export interface PageChrome {
   title?: ReactNode
   /** Actions visually owned by the page title/secondary navigation. */
   titleActions?: ReactNode
   /** Global page actions rendered at the far right of the shell top bar. */
   actions?: ReactNode
+  /** Page-contextual tool icon pinned to the top cluster of the desktop right utility rail. */
+  railAction?: RailAction
   aside?: ReactNode
   asideLabel?: string
   /** Page manages its own scrolling (chat, editors). */
@@ -164,8 +205,21 @@ export function resetShellSession(): void {
     settingsFocus: null,
     onboardingOpen: false,
     conflictsOpen: false,
+    quickNotePinned: false,
   })
   useChrome.setState({}, true)
+}
+
+function sameRailAction(a?: RailAction, b?: RailAction): boolean {
+  if (a === b) return true
+  if (!a || !b) return false
+  return (
+    a.id === b.id
+    && a.label === b.label
+    && a.active === b.active
+    && Object.is(a.icon, b.icon)
+    && Object.is(a.onToggle, b.onToggle)
+  )
 }
 
 function sameChrome(a: PageChrome, b: PageChrome): boolean {
@@ -173,6 +227,7 @@ function sameChrome(a: PageChrome, b: PageChrome): boolean {
     Object.is(a.title, b.title)
     && Object.is(a.titleActions, b.titleActions)
     && Object.is(a.actions, b.actions)
+    && sameRailAction(a.railAction, b.railAction)
     && Object.is(a.aside, b.aside)
     && Object.is(a.asideLabel, b.asideLabel)
     && Object.is(a.bare, b.bare)

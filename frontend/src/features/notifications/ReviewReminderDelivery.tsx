@@ -4,14 +4,15 @@ import { useAuthStore } from '../../stores/authStore'
 import { getCoachPreferences, type CoachPreferences } from '../../services/coachApi'
 import { listNotifications, markNotificationRead, type UserNotification } from '../../services/notificationApi'
 import { captureApiSession } from '../../services/sessionScope'
+import { isBrowserNotificationsEnabled } from '../../services/systemPreferences'
 import { isDesktopCoachNotificationAvailable, showDesktopCoachNotification } from '../../services/desktopCoach'
 import { parseServerTime } from '../../lib/dates'
 import { useCompanion } from '../companion/companionStore'
 
 const FRESH_FOR_MS = 60 * 60_000
 
-function browserAllowed() {
-  return localStorage.getItem('sys_notif') !== 'false'
+function browserAllowed(userId: number) {
+  return isBrowserNotificationsEnabled(userId)
     && 'Notification' in window && Notification.permission === 'granted'
 }
 
@@ -55,13 +56,13 @@ export async function deliverReviewReminder(item: UserNotification, userId: numb
   }
 
   const desktop = preferences.desktop_notifications_enabled && isDesktopCoachNotificationAvailable()
-  if (!desktop && !browserAllowed()) return false
+  if (!desktop && !browserAllowed(userId)) return false
   // Reserve before handing off to the user's existing background delivery channel.
   localStorage.setItem(key, String(item.id))
   if (desktop && await showDesktopCoachNotification({
     id: 'review:' + item.id, title: item.title, body: item.body, route: '/review',
   })) return true
-  if (document.visibilityState !== 'hidden' || !browserAllowed()) {
+  if (document.visibilityState !== 'hidden' || !browserAllowed(userId)) {
     if (localStorage.getItem(key) === String(item.id)) localStorage.removeItem(key)
     return false
   }
@@ -82,7 +83,7 @@ export function ReviewReminderDelivery() {
     let busy = false
     const check = async () => {
       const canDeliver = document.visibilityState === 'hidden'
-        ? isDesktopCoachNotificationAvailable() || browserAllowed()
+        ? isDesktopCoachNotificationAvailable() || browserAllowed(userId)
         : useCompanion.getState().enabled
       if (!active || busy || !canDeliver) return
       busy = true

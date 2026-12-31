@@ -1,10 +1,11 @@
-import { memo, useCallback, useEffect, useMemo, useState, type ReactNode, type RefObject } from 'react'
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react'
 import { useShell } from '../../app/shell/shellStore'
 import { tr, trf } from '../../i18n'
 import { useNavigate } from 'react-router-dom'
 import { Brain, Check, Copy, FileInput, FileText, GitBranch, Globe, Library, Loader2, MessageCircleQuestion, MoreHorizontal, NotebookPen, Pencil, RefreshCw, X } from 'lucide-react'
-import { BrandMark, Button, IconButton, Textarea, toast } from '../../ui'
+import { ActionStrip, BrandMark, Button, IconButton, Menu, Textarea, toast, type MenuEntry } from '../../ui'
 import { Prose } from '../../ui/Prose'
+import { materialAssetUrl } from '../../services/materialApi'
 import type { ChatMessage } from '../../services/chatApi'
 import type { TurnContext } from './useChatController'
 import s from './coach.module.css'
@@ -16,6 +17,7 @@ import { ActionDraftCards } from './ActionDraftCards'
 import { PracticeFeedback, type CoachPracticeFeedback } from './PracticeFeedback'
 import type { SelectionTarget } from './SelectionPopover'
 import type { MemoryEvent, ChatActionDraft } from '../../services/chatApi'
+import { getStoredChatModelSelection } from './chatModelOptions'
 
 export interface CoachSelectionTarget extends SelectionTarget {
   turnIndex?: number
@@ -219,7 +221,7 @@ export const UserTurn = memo(function UserTurn({
         {message.image_data && message.image_data.length > 0 && (
           <div className={s.userImages}>
             {message.image_data.map((img, i) => (
-              <img key={i} src={imageSrc(img)} alt={`附图 ${i + 1}`} />
+              <img key={i} src={imageSrc(img)} alt={`附图 ${i + 1}`} loading="lazy" decoding="async" />
             ))}
           </div>
         )}
@@ -313,8 +315,46 @@ export const CoachTurn = memo(function CoachTurn({
   questionSets?: { userId: number; messageId: number; blocks: unknown; onAppend: (text: string, source: string) => boolean }
 }) {
   const [copied, setCopied] = useState(false)
+  const copyTimerRef = useRef<number | null>(null)
+  useEffect(() => () => {
+    if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current)
+  }, [])
   const draftPreviewPath = content.match(/\/roadmap\?goal_id=\d+&draft=\d+/)?.[0] ?? null
   const needsAI = status === 'needs_ai'
+  const showImportRoadmap = Boolean(
+    onImportRoadmap && /(?:["']stages["']\s*:|^#{1,2}\s*(?:阶段|S\d|Stage))/im.test(content),
+  )
+  const overflowItems = useMemo<MenuEntry[]>(() => {
+    const items: MenuEntry[] = []
+    if (onSideAsk) {
+      items.push({
+        key: 'sideAsk',
+        label: tr('整段临时追问'),
+        icon: <MessageCircleQuestion aria-hidden />,
+        onSelect: () => {
+          const firstLine = content.split(/\r?\n/).map(l => l.replace(/^[#*\-\s>`]+/, '').trim()).find(Boolean) || tr('概念追问')
+          onSideAsk(firstLine.slice(0, 40), content.slice(0, 900))
+        },
+      })
+    }
+    if (onBranch) {
+      items.push({
+        key: 'branch',
+        label: tr('从这里新开分支'),
+        icon: <GitBranch aria-hidden />,
+        onSelect: onBranch,
+      })
+    }
+    if (showImportRoadmap && onImportRoadmap) {
+      items.push({
+        key: 'importRoadmap',
+        label: tr('导入路线画布'),
+        icon: <FileInput aria-hidden />,
+        onSelect: onImportRoadmap,
+      })
+    }
+    return items
+  }, [content, onBranch, onImportRoadmap, onSideAsk, showImportRoadmap])
   const blocks = !streaming && questionSets && conversationId ? readQuestionSets(questionSets.blocks) : []
   const incomplete = !streaming && !needsAI && (status === 'interrupted' || status === 'streaming')
   const timeline = context?.timeline?.length ? context.timeline : null
@@ -332,6 +372,21 @@ export const CoachTurn = memo(function CoachTurn({
     && context
     && ((context.process?.length ?? 0) > 0 || !!context.stopReason || !!context.execution?.needsConfirmation
       || (!!streaming && context.execution?.phase === 'tool_execution')),
+  )
+  const singleMaterialId = context?.materials?.length === 1 ? context.materials[0].id : null
+  const citationMaterialByPage = useMemo(
+    () => buildCitationMaterialMap(context?.materials, extractCitedPages(content)),
+    [content, context?.materials],
+  )
+  const resolveCoachImageSrc = useMemo(
+    () => (singleMaterialId != null ? (src: string) => materialAssetUrl(singleMaterialId, src) : undefined),
+    [singleMaterialId],
+  )
+  const openCitedMaterial = useCallback(
+    (materialId: number) => {
+      onOpenMaterial?.(materialId)
+    },
+    [onOpenMaterial],
   )
   return (
     <div className={s.turnCoach} data-last={last || undefined}>
@@ -387,7 +442,14 @@ export const CoachTurn = memo(function CoachTurn({
                     {prev && (prev.type === 'tools' || prev.type === 'thinking') && (
                       <div className={timelineStyles.segmentDivider} aria-hidden />
                     )}
-                    <Prose streaming={!!streaming && idx === timeline.length - 1}>{item.text}</Prose>
+                    <Prose
+                      streaming={!!streaming && idx === timeline.length - 1}
+                      resolveImageSrc={resolveCoachImageSrc}
+                      onOpenMaterial={onOpenMaterial ? openCitedMaterial : undefined}
+                      citationMaterialByPage={citationMaterialByPage}
+                    >
+                      {item.text}
+                    </Prose>
                   </div>
                 )
               })}
@@ -416,7 +478,14 @@ export const CoachTurn = memo(function CoachTurn({
             {content ? (
               <div className={s.proseWrap}>
                 <div data-coach-prose-body={!streaming ? 'true' : undefined} data-turn-index={turnIndex}>
-                  <Prose streaming={streaming}>{content}</Prose>
+                  <Prose
+                    streaming={streaming}
+                    resolveImageSrc={resolveCoachImageSrc}
+                    onOpenMaterial={onOpenMaterial ? openCitedMaterial : undefined}
+                    citationMaterialByPage={citationMaterialByPage}
+                  >
+                    {content}
+                  </Prose>
                 </div>
               </div>
             ) : incomplete ? <p>这次回复未能生成正文。</p> : !hasLegacyProcess ? (
@@ -429,14 +498,20 @@ export const CoachTurn = memo(function CoachTurn({
         )}
         {incomplete && failure && (
           <div className={s.failure}>
-            <p role="alert">{failure}</p>
+            <p role="alert">
+              {failure}
+              {failureModel && <span className={s.failureModel}> · {failureModel}</span>}
+            </p>
             <div className={s.failureActions}>
-              <Button size="sm" variant="soft" onClick={() => useShell.getState().openAISettings({
-                providerName: failureProvider ?? null,
-                model: failureModel ?? null,
-                scenario: 'chat_main',
-                title: tr('教练对话'),
-              })}>{tr('检查模型设置')}</Button>
+              <Button size="sm" variant="soft" onClick={() => {
+                const currentSelection = getStoredChatModelSelection()
+                useShell.getState().openAISettings({
+                  providerName: failureProvider ?? currentSelection.providerName ?? null,
+                  model: failureModel ?? currentSelection.model ?? null,
+                  scenario: 'chat_main',
+                  title: tr('教练对话'),
+                })
+              }}>{tr('检查模型设置')}</Button>
               {onRegenerate && <Button size="sm" variant="ghost" onClick={onRegenerate}>{tr('重新尝试')}</Button>}
             </div>
           </div>
@@ -462,57 +537,67 @@ export const CoachTurn = memo(function CoachTurn({
         {!streaming && !!practiceFeedback?.length && <PracticeFeedback records={practiceFeedback} />}
         {!streaming && !!memoryEvents?.length && <MemoryChips events={memoryEvents} />}
         {!!(drafts?.length || context?.drafts?.length) && <ActionDraftCards drafts={drafts?.length ? drafts : context!.drafts} />}
+        {!streaming && draftPreviewPath && onOpenRoadmapDraft && (
+          <div className={s.roadmapDraftStrip}>
+            <ActionStrip
+              tone="evidence"
+              icon={<FileInput size={16} />}
+              title={tr('检查 AI 修改的路线草案')}
+              detail={tr('校对后再决定是否应用到正式路线，当前路线未变动')}
+              onClick={() => onOpenRoadmapDraft(draftPreviewPath)}
+            />
+          </div>
+        )}
         {!streaming && (content || incomplete) && (
-          <div className={s.coachTools}>
+          <div className={s.coachTools} role="toolbar" aria-label={tr('回复操作')}>
             <IconButton
-              label={copied ? '已复制' : '复制'}
+              label={copied ? tr('已复制') : tr('复制')}
               size="sm"
+              className={s.toolBtn}
+              data-copied={copied || undefined}
               onClick={() => {
                 void navigator.clipboard?.writeText(content).then(() => {
                   setCopied(true)
-                  window.setTimeout(() => setCopied(false), 1400)
+                  if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current)
+                  copyTimerRef.current = window.setTimeout(() => {
+                    setCopied(false)
+                    copyTimerRef.current = null
+                  }, 1600)
                 })
               }}
             >
-              {copied ? <Check /> : <Copy />}
+              <span className={s.copyMorph} data-copied={copied || undefined} aria-hidden="true">
+                <Copy className={s.copyIcon} />
+                <Check className={s.checkIcon} />
+              </span>
             </IconButton>
             {onQuote && (
-              <IconButton label="摘录到笔记" size="sm" onClick={onQuote}>
+              <IconButton label={tr('摘录到笔记')} size="sm" className={s.toolBtn} onClick={onQuote}>
                 <NotebookPen />
               </IconButton>
             )}
-            {onSideAsk && (
-              <IconButton
-                label="开临时小窗追问概念"
-                size="sm"
-                onClick={() => {
-                  const firstLine = content.split(/\r?\n/).map(l => l.replace(/^[#*\-\s>`]+/, '').trim()).find(Boolean) || '概念追问'
-                  onSideAsk(firstLine.slice(0, 40), content.slice(0, 900))
-                }}
-              >
-                <MessageCircleQuestion />
-              </IconButton>
-            )}
-            {onImportRoadmap && /(?:["']stages["']\s*:|^#{1,2}\s*(?:阶段|S\d|Stage))/im.test(content) && (
-              <IconButton label="导入路线画布" size="sm" onClick={onImportRoadmap}>
-                <FileInput />
-              </IconButton>
-            )}
-            {draftPreviewPath && onOpenRoadmapDraft && (
-              <Button variant="secondary" size="sm"
-                onClick={() => onOpenRoadmapDraft(draftPreviewPath)}>
-                <FileInput size={15}/> 检查 AI 修改的路线草案
-              </Button>
-            )}
             {onRegenerate && !failure && (
-              <IconButton label="重新生成" size="sm" onClick={onRegenerate}>
+              <IconButton label={tr('重新生成')} size="sm" className={s.toolBtn} onClick={onRegenerate}>
                 <RefreshCw />
               </IconButton>
             )}
-            {onBranch && (
-              <IconButton label="从这里创建分支" size="sm" onClick={onBranch}>
-                <GitBranch />
-              </IconButton>
+            {overflowItems.length > 0 && (
+              <Menu
+                align="start"
+                side="top"
+                items={overflowItems}
+                trigger={
+                  <IconButton
+                    label={tr('更多回复操作')}
+                    title={tr('更多回复操作')}
+                    size="sm"
+                    className={s.toolBtn}
+                    noTooltip
+                  >
+                    <MoreHorizontal />
+                  </IconButton>
+                }
+              />
             )}
           </div>
         )}
@@ -524,7 +609,7 @@ export const CoachTurn = memo(function CoachTurn({
 function extractCitedPages(content: string): number[] {
   const pages: number[] = []
   const seen = new Set<number>()
-  for (const m of content.matchAll(/(?:\[P\.(\d{1,5})\]|第\s*(\d{1,5})\s*页)/gi)) {
+  for (const m of content.matchAll(/(?:\[{1,2}\s*P\.\s*(\d{1,5})\s*\]{1,2}|第\s*(\d{1,5})\s*页)/gi)) {
     const num = Number(m[1] || m[2])
     if (Number.isInteger(num) && num >= 1 && num <= 20000 && !seen.has(num)) {
       seen.add(num)
@@ -533,6 +618,29 @@ function extractCitedPages(content: string): number[] {
     }
   }
   return pages
+}
+
+/** Resolve a cited page to the one consulted material that owns it, if unique. */
+function buildCitationMaterialMap(
+  materials: TurnContext['materials'] | undefined,
+  replyPages: number[],
+): Record<number, number> {
+  const owners = new Map<number, Set<number>>()
+  for (const material of materials ?? []) {
+    for (const page of material.pages ?? []) {
+      if (!owners.has(page)) owners.set(page, new Set())
+      owners.get(page)?.add(material.id)
+    }
+  }
+  const map: Record<number, number> = {}
+  for (const [page, ids] of owners) {
+    if (ids.size === 1) map[page] = [...ids][0]
+  }
+  const only = materials?.length === 1 ? materials[0] : null
+  if (only) {
+    for (const page of [...(only.pages ?? []), ...replyPages]) map[page] = only.id
+  }
+  return map
 }
 
 const CONSULTED_PREVIEW_LIMIT = 3
@@ -572,7 +680,7 @@ function Consulted({
               type="button"
               className={s.pageChip}
               title={tr('打开右侧精读定位到该页')}
-              onClick={() => (onOpenMaterial ? onOpenMaterial(m.id, page) : navigate(`/?material_id=${m.id}&reader=1`))}
+              onClick={() => (onOpenMaterial ? onOpenMaterial(m.id, page) : navigate(`/coach?material_id=${m.id}&reader=1`))}
             >
               P.{page}
             </button>

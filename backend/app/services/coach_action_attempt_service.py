@@ -25,6 +25,67 @@ TERMINAL_ATTEMPT_STATUSES = {"completed", "abandoned", "expired"}
 TERMINAL_NUDGE_STATUSES = {"completed", "abandoned", "dismissed", "expired"}
 
 
+async def record_opening_probe_answer(
+    db: AsyncSession, user_id: int, *, hook_id: str, conversation_id: int,
+    turn_id: str, user_answer: str, role: str = "check", concept_id: int | None = None,
+    commitment_id: str | None = None, nudge_id: str | None = None,
+    prompt_question: str | None = None, now: datetime | None = None,
+) -> dict:
+    """Record an actual answer, not a navigation; never close a commitment."""
+    from app.models.chat import ChatConversation
+    from app.utils.mutation_lock import lock_user_mutation
+
+    await lock_user_mutation(db, user_id)
+    conversation = await db.scalar(select(ChatConversation.id).where(
+        ChatConversation.user_id == user_id, ChatConversation.id == conversation_id))
+    if conversation is None:
+        raise ValueError("conversation_not_owned")
+    if not user_answer.strip() or not hook_id.strip() or not str(turn_id).strip():
+        raise ValueError("empty_probe_answer")
+    if nudge_id:
+        nudge = await db.scalar(select(CoachNudge).where(
+            CoachNudge.user_id == user_id, CoachNudge.id == nudge_id))
+        if nudge is None:
+            raise ValueError("nudge_not_owned")
+    key = f"coach.probe.answered:{user_id}:{hook_id}:{turn_id}"
+    if len(key) > 160:
+        # The existing ledger has a 160-character key column. Preserve exact
+        # keys for ordinary hooks and avoid truncation collisions for clients
+        # supplying the maximum-length identifiers (no schema migration).
+        import hashlib
+        key = f"coach.probe.answered:{user_id}:{hashlib.sha256(key.encode()).hexdigest()}"
+    event_type = CanonicalEventType.COACH_PROBE_ANSWERED
+    event = await db.scalar(select(LearningEvent).where(
+        LearningEvent.user_id == user_id, LearningEvent.event_type == event_type,
+        LearningEvent.dedupe_key == key))
+    idempotent = event is not None
+    if event is None:
+        event = LearningEvent(user_id=user_id, event_type=event_type, event_category="practice",
+            source="coach", dedupe_key=key, timestamp=to_db_utc(now) if now else utc_now_db(),
+            event_data={"hook_id": hook_id[:120], "role": role if role in {"check", "explore"} else "check",
+                "conversation_id": int(conversation_id), "turn_id": str(turn_id)[:64],
+                "concept_id": int(concept_id) if concept_id else None,
+                "commitment_id": str(commitment_id)[:80] if commitment_id else None,
+                "nudge_id": str(nudge_id)[:40] if nudge_id else None,
+                "hint_exposure": "no_system_hint_shown", "external_aid": "unknown",
+                "answer_chars": len(user_answer.strip()), "outcome": "completed"})
+        db.add(event)
+        await db.flush()
+        if nudge_id:
+            attempt = await _latest_active_attempt(db, user_id, nudge_id)
+            if attempt is None:
+                attempt = CoachActionAttempt(id=f"ca_{uuid4().hex[:24]}", user_id=user_id,
+                    nudge_id=nudge_id, action_type="opening_probe", status="started",
+                    action_payload={"hook_id": hook_id}, started_at=event.timestamp)
+                db.add(attempt)
+                await db.flush()
+            await bind_coach_attempt_to_domain_event(db, user_id, attempt.id,
+                event_id=event.id, event_type=event_type, outcome="completed")
+    return {"ok": True, "idempotent": idempotent, "event_id": event.id, "hook_id": hook_id,
+            "hint_exposure": "no_system_hint_shown", "external_aid": "unknown",
+            "commitment_closed": False}
+
+
 def coach_action_attempt_to_dict(row: CoachActionAttempt) -> dict[str, Any]:
     return {
         "id": row.id,
@@ -56,6 +117,8 @@ def _attempt_accepts_domain_event(
 
     route = str(attempt.route or "")
     action_type = str(attempt.action_type or "")
+    if event_type == "coach.probe.answered":
+        return action_type in {"open_coach_prompt", "opening_probe"} or route.startswith("/?")
     if event_type.startswith("pomodoro."):
         return route == "/pomodoro" or action_type == "start_focus"
     if event_type.startswith("review."):

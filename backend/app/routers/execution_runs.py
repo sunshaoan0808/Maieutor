@@ -15,6 +15,7 @@ from app.models.chat import ChatConversation, ChatExecutionResume, ChatToolCall,
 from app.models.user import User
 from app.utils.utc import to_utc_iso, utc_now_db
 from app.services.execution_journal import list_execution_events
+from app.services.tool_registry import SESSION_STATE_TOOLS
 from datetime import timedelta
 
 router = APIRouter()
@@ -85,6 +86,7 @@ async def get_execution_snapshot(
     if turn is None:
         raise HTTPException(404, "执行记录不存在")
     rows = (await db.scalars(select(ChatToolCall).where(
+        ChatToolCall.tool_name.not_in(tuple(SESSION_STATE_TOOLS)),
         ChatToolCall.user_id == uid,
         ChatToolCall.conversation_id == conversation_id,
         ChatToolCall.turn_id == run_id,

@@ -4,7 +4,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter, useLocation } from 'react-router-dom'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '../../ui'
-import { useShell } from '../../app/shell/shellStore'
+import { useRightRailObstruction, useShell } from '../../app/shell/shellStore'
 import { setApiSessionUser } from '../../services/sessionScope'
 import type { UserNotification } from '../../services/notificationApi'
 import { CoachOrb, orbBox, snapPosition } from './CoachOrb'
@@ -71,8 +71,8 @@ beforeEach(() => {
   localStorage.clear()
   auth.user = { id: 7, created_at: '2026-01-01 08:00:00' }
   setApiSessionUser(7)
-  useShell.setState({ immersive: false })
-  useCompanion.setState({ enabled: true, open: false, mode: 'quick', sideThreadId: null, speech: null, queue: [], context: null, userId: null, said: [], position: { side: 'right', y: 1 }, orbName: null, orbAvatarUrl: null, orbStyle: 'lantern' })
+  useShell.setState({ immersive: false, asideOpen: false, rightRailCount: 0 })
+  useCompanion.setState({ enabled: true, open: false, mode: 'quick', sideThreadId: null, speech: null, queue: [], context: null, userId: null, said: [], position: { side: 'right', y: 0.84 }, orbName: null, orbAvatarUrl: null, orbStyle: 'lantern' })
   feed = []
   notes.markNotificationRead.mockReset().mockResolvedValue({ ok: true, unread_count: 0 })
   notes.getNotificationUnreadCount.mockImplementation(async () => feed.filter(n => !n.read).length)
@@ -87,26 +87,44 @@ afterEach(() => {
   act(() => root.unmount()); host.remove(); client.clear(); setApiSessionUser(null); vi.restoreAllMocks()
 })
 
-it('places the orb on its side and snaps a dropped orb to the nearer edge', () => {
-  expect(orbBox({ side: 'right', y: 1 }, VP)).toMatchObject({ left: 1440 - 56 - 20, top: 900 - 56 - 20, size: 56 })
-  expect(orbBox({ side: 'left', y: 0 }, VP)).toMatchObject({ left: 20, top: 20 })
-  expect(snapPosition(300, 450, VP)).toEqual({ side: 'left', y: (450 - 20) / (824 - 20) })
-  expect(snapPosition(1000, 5000, VP)).toEqual({ side: 'right', y: 1 })
-  expect(orbBox({ side: 'right', y: 1 }, { w: 390, h: 844 })).toMatchObject({ size: 48, narrow: true })
+it('places docked or freely positioned orbs and snaps only near viewport edges on desktop', () => {
+  expect(orbBox({ side: 'right', y: 1 }, VP)).toMatchObject({ left: 1440 - 56, top: 900 - 56 - 20, size: 56 })
+  expect(orbBox({ side: 'left', y: 0 }, VP)).toMatchObject({ left: 0, top: 20 })
+  expect(orbBox({ side: 'left', x: 0.5, y: 0.5 }, VP)).toMatchObject({ left: Math.round(0.5 * (1440 - 56)) })
+  // Near left/right edge (<= 36px) snaps to half-hidden dock (x: undefined)
+  expect(snapPosition(20, 450, VP)).toEqual({ side: 'left', y: (450 - 20) / (824 - 20) })
+  expect(snapPosition(1360, 5000, VP)).toEqual({ side: 'right', y: 1 })
+  // Interior drop keeps free x-ratio on desktop
+  expect(snapPosition(300, 450, VP)).toEqual({
+    side: 'left',
+    x: 300 / (1440 - 56),
+    y: (450 - 20) / (824 - 20),
+  })
+  expect(snapPosition(1000, 5000, VP)).toEqual({
+    side: 'right',
+    x: 1000 / (1440 - 56),
+    y: 1,
+  })
+  // Narrow mobile stays side-snapped with margin for ergonomics
+  expect(orbBox({ side: 'right', y: 1 }, { w: 390, h: 844 })).toMatchObject({ size: 48, narrow: true, left: 390 - 48 - 16 })
+  expect(snapPosition(180, 400, { w: 390, h: 844 })).toEqual({ side: 'right', y: (400 - 16) / (780 - 16) })
 })
 
-it('shows the redesigned study lantern companion by default and opens the quick chat on click', async () => {
+it('shows the redesigned study lantern companion half-hidden at the right edge by default and opens quick chat on click', async () => {
   await render()
   expect(orb()?.getAttribute('aria-label')).toBe('和教练聊天')
   expect(orb()?.getAttribute('data-orb-style')).toBe('lantern')
+  expect(orb()?.dataset.peeking).toBe('right')
   expect(orb()?.querySelector('svg')).not.toBeNull()
   await click(orb()!)
+  expect(orb()?.dataset.peeking).toBeUndefined()
   expect(host.querySelector('[role="dialog"][aria-label="和教练聊天"]')).not.toBeNull()
   await click(button('收起聊天'))
   expect(host.querySelector('[role="dialog"]')).toBeNull()
+  expect(orb()?.dataset.peeking).toBe('right')
 })
 
-it.each([['/', '教练对话页', 'none'], ['/conversations/3', '对话详情', '3']])('stays loaded on %s (%s) and opens fused side-thread panel on click', async (path, _label, expectedConv) => {
+it.each([['/coach', '教练对话页', 'none'], ['/conversations/3', '对话详情', '3']])('stays loaded on %s (%s) and opens fused side-thread panel on click', async (path, _label, expectedConv) => {
   await render(path)
   expect(orb()).not.toBeNull()
   await click(orb()!)
@@ -200,7 +218,14 @@ it('syncs orb position when another tab moves it', async () => {
     key: 'mx_orb_position', newValue: JSON.stringify({ side: 'left', y: 0.25 }),
   })))
   expect(useCompanion.getState().position).toEqual({ side: 'left', y: 0.25 })
-  expect(orb()!.style.left).toBe('20px')
+  expect(orb()!.style.left).toBe('0px')
+  expect(orb()?.dataset.peeking).toBe('left')
+
+  await act(async () => window.dispatchEvent(new StorageEvent('storage', {
+    key: 'mx_orb_position', newValue: JSON.stringify({ side: 'right', x: 0.65, y: 0.4 }),
+  })))
+  expect(useCompanion.getState().position).toEqual({ side: 'right', x: 0.65, y: 0.4 })
+  expect(orb()?.dataset.peeking).toBeUndefined()
 })
 
 it('starts the suggested action from the bubble, carrying the attempt into the page', async () => {
@@ -214,13 +239,24 @@ it('starts the suggested action from the bubble, carrying the attempt into the p
   expect(useCompanion.getState().speech).toBeNull()
 })
 
-it('records 稍后 / 太打扰 as feedback on the nudge', async () => {
+it('records 稍后 / 太打扰 as feedback via the compact nudge overflow menu', async () => {
+  const selectFeedback = async (label: string) => {
+    const trigger = host.querySelector<HTMLButtonElement>('[role="status"] button[aria-label="更多反馈"]')!
+    expect(trigger).not.toBeNull()
+    await act(async () => {
+      trigger.focus()
+      trigger.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true }))
+    })
+    const item = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(el => el.textContent?.trim() === label)
+    expect(item, label).toBeDefined()
+    await click(item!)
+  }
   await render()
   await act(async () => { useCompanion.getState().say({ kind: 'coach', nudgeId: 'cn_2', title: 'A', body: '', route: null, actionLabel: null }) })
-  await click(button('太打扰'))
+  await selectFeedback('太打扰')
   expect(coach.recordCoachNudgeFeedback).toHaveBeenCalledWith('cn_2', { outcome: 'too_disruptive' })
   await act(async () => { useCompanion.getState().say({ kind: 'coach', nudgeId: 'cn_3', title: 'B', body: '', route: null, actionLabel: null }) })
-  await click(button('稍后'))
+  await selectFeedback('稍后')
   expect(coach.recordCoachNudgeFeedback).toHaveBeenCalledWith('cn_3', { outcome: 'later' })
 })
 
@@ -261,21 +297,46 @@ it('does not spend the reading time or mark a nudge shown while the window is hi
   } finally { vi.useRealTimers() }
 })
 
-it('can be dragged to the other side, remembers it, and a drag is not a click', async () => {
+it('supports free dragging into the interior and snaps back to half-hidden dock near left or right edge', async () => {
   await render()
   const el = orb()!
   el.setPointerCapture = () => {}
   const pointer = (type: string, x: number, y: number) => act(async () => {
     el.dispatchEvent(new PointerEvent(type, { bubbles: true, clientX: x, clientY: y, button: 0, pointerId: 1 }))
   })
-  await pointer('pointerdown', 1390, 850)
-  await pointer('pointermove', 300, 400)
-  await pointer('pointerup', 300, 400)
+  // Default docked right position peeks half-hidden
+  expect(el.dataset.peeking).toBe('right')
+
+  // Drag into interior: stores free x ratio, disables edge peeking, and is not a click
+  await pointer('pointerdown', 1400, 700)
+  await pointer('pointermove', 600, 400)
+  await pointer('pointerup', 600, 400)
   await click(el)
   expect(host.querySelector('[role="dialog"]')).toBeNull()
+  const interiorPos = useCompanion.getState().position
+  expect(interiorPos.x).toBeGreaterThan(0.1)
+  expect(interiorPos.x).toBeLessThan(0.9)
+  expect(JSON.parse(localStorage.getItem('mx_orb_position')!).x).toBeCloseTo(interiorPos.x!, 4)
+  expect(orb()?.dataset.peeking).toBeUndefined()
+
+  // Drag near left edge -> snaps to left half-hidden dock (x: undefined)
+  await pointer('pointerdown', 600, 400)
+  await pointer('pointermove', 5, 400)
+  await pointer('pointerup', 5, 400)
   expect(useCompanion.getState().position.side).toBe('left')
-  expect(JSON.parse(localStorage.getItem('mx_orb_position')!).side).toBe('left')
-  expect(orb()!.style.left).toBe('20px')
+  expect(useCompanion.getState().position.x).toBeUndefined()
+  expect(JSON.parse(localStorage.getItem('mx_orb_position')!).x).toBeUndefined()
+  expect(orb()!.style.left).toBe('0px')
+  expect(orb()?.dataset.peeking).toBe('left')
+
+  // Drag near right edge -> snaps back to right half-hidden dock (x: undefined)
+  await pointer('pointerdown', 10, 400)
+  await pointer('pointermove', 1420, 400)
+  await pointer('pointerup', 1420, 400)
+  expect(useCompanion.getState().position.side).toBe('right')
+  expect(useCompanion.getState().position.x).toBeUndefined()
+  expect(orb()!.style.left).toBe(`${1440 - 56}px`)
+  expect(orb()?.dataset.peeking).toBe('right')
 })
 
 it('suppresses click even after a brief drag within the same render frame', async () => {
@@ -310,4 +371,58 @@ it('applies custom orb name, uploaded avatar image, and dynamic style from prefe
   })
   expect(host.querySelector('[role="status"]')?.textContent).toContain('小启')
   expect(host.querySelector('[role="status"]')?.textContent).toContain('问问小启')
+})
+
+it('tucks to peeking mode when a right rail or aside obstructs a freely placed right-side orb', async () => {
+  function RailProbe({ active }: { active: boolean }) {
+    useRightRailObstruction(active)
+    return null
+  }
+  const renderWithRail = async (active: boolean) => {
+    await act(async () => root.render(
+      <QueryClientProvider client={client}><MemoryRouter initialEntries={['/today']}><TooltipProvider>
+        <RailProbe active={active} />
+        <CoachOrb ready />
+      </TooltipProvider></MemoryRouter></QueryClientProvider>,
+    ))
+    await settle()
+  }
+
+  // Place freely on the right half (no edge peeking by itself)
+  useCompanion.getState().setPosition({ side: 'right', x: 0.72, y: 0.5 })
+  await renderWithRail(false)
+  expect(orb()?.dataset.peeking).toBeUndefined()
+
+  await renderWithRail(true)
+  expect(useShell.getState().rightRailCount).toBe(1)
+  expect(orb()?.dataset.peeking).toBe('right')
+
+  // Speaking or opening chat brings the orb back out.
+  await act(async () => {
+    useCompanion.getState().say({ kind: 'coach', nudgeId: 'cn_peek', title: '提醒', body: '', route: null, actionLabel: null })
+  })
+  expect(orb()?.dataset.peeking).toBeUndefined()
+  await act(async () => useCompanion.getState().hush())
+  expect(orb()?.dataset.peeking).toBe('right')
+
+  // Left-side freely positioned orb never peeks on right-rail obstruction.
+  await act(async () => useCompanion.getState().setPosition({ side: 'left', x: 0.25, y: 0.5 }))
+  expect(orb()?.dataset.peeking).toBeUndefined()
+  await act(async () => useCompanion.getState().setPosition({ side: 'right', x: 0.72, y: 0.5 }))
+  expect(orb()?.dataset.peeking).toBe('right')
+
+  // Releasing obstruction restores normal state; cleanup is idempotent & clamped >= 0.
+  await renderWithRail(false)
+  expect(useShell.getState().rightRailCount).toBe(0)
+  expect(orb()?.dataset.peeking).toBeUndefined()
+
+  const release = useShell.getState().registerRightRail()
+  expect(useShell.getState().rightRailCount).toBe(1)
+  release()
+  release()
+  expect(useShell.getState().rightRailCount).toBe(0)
+
+  // asideOpen also triggers peeking.
+  await act(async () => useShell.setState({ asideOpen: true }))
+  expect(orb()?.dataset.peeking).toBe('right')
 })

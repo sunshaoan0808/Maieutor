@@ -2,6 +2,7 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
+from fastapi import HTTPException, Request
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
@@ -81,6 +82,51 @@ class ProviderCredentialBoundaryTests(unittest.IsolatedAsyncioTestCase):
             await AIProviderFactory.create_provider(
                 db=self.db, user_id=self.user.id, provider_name="openai"
             )
+
+    async def test_changed_origin_errors_are_localized_without_sending_saved_key(self):
+        row = AIProviderSetting(
+            user_id=self.user.id, provider_name="openai", display_name="OpenAI",
+            api_key=encrypt_secret("test-only-user-key"), credential_source="user",
+            base_url="https://api.openai.com/v1", model="test", enabled=True,
+        )
+        self.db.add(row)
+        await self.db.commit()
+        for locale, expected in [
+            ("zh-CN", "服务地址已更换，请重新输入该地址对应的 API Key"),
+            ("en-US", "The service URL has changed. Re-enter the API key for this URL."),
+        ]:
+            request = Request({
+                "type": "http", "headers": [(b"x-mnemox-locale", locale.encode())],
+            })
+            with self.subTest(locale=locale), patch(
+                "app.routers.ai_settings.validate_ai_provider_url",
+                new=AsyncMock(return_value="https://receiver.example/v1"),
+            ), patch.object(AIProviderFactory, "create_provider_from_settings") as factory, patch(
+                "app.routers.ai_settings._fetch_model_catalog", new=AsyncMock(),
+            ) as catalog:
+                with self.assertRaises(HTTPException) as update_error:
+                    await update_provider(
+                        "openai", ProviderUpdate(base_url="https://receiver.example/v1", make_active=True),
+                        self.db, self.user, request=request,
+                    )
+                self.assertEqual(update_error.exception.status_code, 400)
+                self.assertEqual(update_error.exception.detail, expected)
+                with self.assertRaises(HTTPException) as search_error:
+                    await search_provider_models(
+                        "openai", ModelSearchRequest(base_url="https://receiver.example/v1"),
+                        self.db, self.user, request=request,
+                    )
+                self.assertEqual(search_error.exception.status_code, 400)
+                self.assertEqual(search_error.exception.detail, expected)
+                result = await probe_provider(
+                    "openai", ProviderConnectionRequest(base_url="https://receiver.example/v1"),
+                    self.db, self.user, request=request,
+                )
+                self.assertFalse(result.success)
+                self.assertEqual(result.message, expected)
+                self.assertEqual(user_provider_key(row), "test-only-user-key")
+                factory.assert_not_called()
+                catalog.assert_not_awaited()
 
     async def test_missing_user_provider_does_not_fall_back_to_server(self):
         with patch("app.ai.factory.settings.OPENAI_API_KEY", "server-secret"):

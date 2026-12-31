@@ -241,6 +241,29 @@ class ExportTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(job.status, 'failed')
             self.assertEqual(job.error, 'ProcessRestarted')
 
+    async def test_list_exports_reports_expired_immediately_past_expires_at(self):
+        a, _ = self.ids
+        queued = await self.client.post('/api/account/export', headers=self.auth(a))
+        self.assertEqual(queued.status_code, 202, queued.text)
+        job_id = queued.json()['id']
+        await run_export_job(job_id, a, factory=self.sessions)
+
+        # Freshly completed export is ready and downloadable.
+        listed_ready = await self.client.get('/api/account/export', headers=self.auth(a))
+        self.assertEqual(listed_ready.status_code, 200)
+        self.assertEqual(listed_ready.json()[0]['status'], 'ready')
+
+        # Immediately after expires_at passes (before background cleanup runs), list must report 'expired'
+        # and download must return 404.
+        async with self.sessions.begin() as db:
+            job = await db.get(AccountExport, job_id)
+            job.expires_at = utc_now_db() - timedelta(seconds=1)
+        listed_expired = await self.client.get('/api/account/export', headers=self.auth(a))
+        self.assertEqual(listed_expired.status_code, 200)
+        self.assertEqual(listed_expired.json()[0]['status'], 'expired')
+        dl = await self.client.get(f'/api/account/export/{job_id}/download', headers=self.auth(a))
+        self.assertEqual(dl.status_code, 404)
+
 
 if __name__ == '__main__':
     unittest.main()

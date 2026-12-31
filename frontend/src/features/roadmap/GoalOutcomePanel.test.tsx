@@ -101,10 +101,39 @@ it('uses a real due question and does not silently answer a past paper', async (
     nativeSetter?.call(answer, 'B')
     answer.dispatchEvent(new Event('input', { bubbles: true }))
   })
-  const checkboxes = host.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')
-  const consent = checkboxes[checkboxes.length - 1]
-  await act(async () => consent.click())
+  expect(host.textContent).not.toContain('本次没有使用提示')
   const submit = Array.from(host.querySelectorAll('button')).find(node => node.textContent?.includes('提交复测回答'))!
   await act(async () => submit.click())
-  expect(submitOutcomeRetest).toHaveBeenCalledWith(4, 'B', true, undefined, undefined)
+  expect(submitOutcomeRetest).toHaveBeenCalledWith(4, 'B', undefined, undefined)
+})
+
+it('does not reopen a skipped record in management even when its due date has passed', async () => {
+  vi.mocked(getGoalOutcomeRetests).mockResolvedValue([{
+    id: 5, goal_id: 42, status: 'skipped', due_date: '2000-01-01', question_text: '已跳过的题目',
+    readiness: { ready: true },
+  } as unknown as OutcomeRetest])
+  await render()
+  expect(host.querySelector('details')?.open).toBe(false)
+  expect(host.textContent).not.toContain('已跳过的题目')
+  expect(host.querySelector('textarea')).toBeNull()
+})
+
+it.each([
+  [null, 'retest_unscored', '未评分'],
+  [0, 'ai_below_threshold', 'AI 评估未通过'],
+  [79, 'ai_below_threshold', 'AI 评估未通过'],
+  [80, 'provisional_needs_independent_evidence', '初步通过'],
+] as const)('renders a pending AI evaluation of %s honestly', async (score, mastery_status, label) => {
+  vi.mocked(getGoalOutcomeRetests).mockResolvedValue([{
+    id: 5, goal_id: 42, task_id: 2, evaluation_id: 1, mode: 'practice', status: 'awaiting_review',
+    due_date: '2000-01-01', question_id: null, question_text: '实践题', source_ref: null,
+    response_score: score, answer_without_hints: null, evidence_kind: null, evidence_quality: 'ai_assessed', mastery_status,
+  }])
+  await render()
+  expect(host.textContent).toContain(label)
+  expect(host.textContent).not.toContain('独立复测通过')
+  if (score !== 80) expect(host.textContent).not.toContain('初步通过')
+  if (score != null) expect(host.textContent).toContain(`AI 建议分：${score}/100`)
+  else expect(host.textContent).not.toContain('0/100')
+  expect(host.textContent?.includes('关联 AI 评估')).toBe(score == null)
 })

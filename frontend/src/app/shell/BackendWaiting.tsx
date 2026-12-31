@@ -1,4 +1,4 @@
-import { Spinner } from '../../ui'
+import { Spinner } from '../../ui/controls'
 
 /** Shown while the local backend starts (desktop cold start). */
 export function BackendWaiting() {

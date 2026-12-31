@@ -106,9 +106,16 @@ describe('ReportPage heatmap peak window integration', () => {
   let host: HTMLDivElement
   let root: Root
   let client: QueryClient
+  let scrollIntoViewDescriptor: PropertyDescriptor | undefined
 
   beforeEach(() => {
     Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
+    vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => {
+      callback(0)
+      return 1
+    })
+    scrollIntoViewDescriptor = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'scrollIntoView')
+    Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', { configurable: true, value: vi.fn() })
     vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
     vi.stubGlobal('matchMedia', vi.fn(() => ({
       matches: false,
@@ -133,6 +140,9 @@ describe('ReportPage heatmap peak window integration', () => {
     host.remove()
     client.clear()
     vi.unstubAllGlobals()
+    vi.restoreAllMocks()
+    if (scrollIntoViewDescriptor) Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', scrollIntoViewDescriptor)
+    else Reflect.deleteProperty(HTMLElement.prototype, 'scrollIntoView')
     vi.clearAllMocks()
   })
 
