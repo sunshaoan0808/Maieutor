@@ -20,6 +20,10 @@ export interface PdfPageMark {
 
 interface PdfViewerProps {
   materialId: number
+  /** Optional custom PDF endpoint (e.g. preview-pdf for Word/PPT original layout). */
+  sourceUrl?: string
+  /** Auto-fallback to extracted text silently when preview PDF is unavailable (404). */
+  autoFallbackOn404?: boolean
   targetPage?: number | null
   targetPageKey?: number
   onPageChange?: (page: number, total: number) => void
@@ -53,7 +57,7 @@ async function loadPdfjs(): Promise<PdfModule> {
   return pdfjsPromise
 }
 
-export function PdfCanvasViewer({ materialId, targetPage, targetPageKey, onPageChange, onFallbackText, onSelection, marks, onSelectRange, onAskCurrentPage, embedded = false }: PdfViewerProps) {
+export function PdfCanvasViewer({ materialId, sourceUrl, autoFallbackOn404 = false, targetPage, targetPageKey, onPageChange, onFallbackText, onSelection, marks, onSelectRange, onAskCurrentPage, embedded = false }: PdfViewerProps) {
   const [doc, setDoc] = useState<PdfDocumentProxy | null>(null)
   const [numPages, setNumPages] = useState(0)
   const [page, setPage] = useState(1)
@@ -147,13 +151,19 @@ export function PdfCanvasViewer({ materialId, targetPage, targetPageKey, onPageC
       // 注意：不先告诉 pdf.js 文件大小，它首包会走无 Range 的普通 GET，等于又把
       // 40MB 整本拖下来（实测 40387439 字节）。先发一个 bytes=0-0 的探针，
       // 拿 Content-Range 里的总长度传进去，pdf.js 才会一上来就按分片取。
-      const fileUrl = materialFileUrl(materialId)
+      const fileUrl = sourceUrl || materialFileUrl(materialId)
       const probe = await fetch(fileUrl, {
         credentials: 'include',
         headers: { ...headers, Range: 'bytes=0-0' },
         signal: abort.signal,
       })
-      if (!probe.ok) throw Object.assign(new Error(`HTTP ${probe.status}`), { status: probe.status })
+      if (!probe.ok) {
+        if (probe.status === 404 && autoFallbackOn404 && onFallbackText) {
+          if (active && !abort.signal.aborted) onFallbackText()
+          return
+        }
+        throw Object.assign(new Error(`HTTP ${probe.status}`), { status: probe.status })
+      }
       // 某些代理/测试桩不返回 headers，缺了只退化成不带 length 的普通加载。
       const totalBytes = Number((probe.headers?.get('content-range') || '').split('/')[1]) || 0
       if (!active || abort.signal.aborted) return

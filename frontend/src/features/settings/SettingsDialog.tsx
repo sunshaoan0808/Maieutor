@@ -1,6 +1,6 @@
 import { Suspense, lazy, useCallback, useRef, useState, type ReactNode } from 'react'
 import * as RDialog from '@radix-ui/react-dialog'
-import { Bell, ChevronLeft, ChevronRight, Cpu, Gauge, Link2, Palette, Quote, ScrollText, WandSparkles, ServerCog, UserRound, ShieldCheck, X } from 'lucide-react'
+import { Bell, ChevronLeft, ChevronRight, Cpu, Gauge, Link2, Palette, ScrollText, WandSparkles, ServerCog, UserRound, ShieldCheck, X } from 'lucide-react'
 import { Confirm, IconButton, Segmented, Skeleton } from '../../ui'
 import { useThemeStore, type ThemeMode } from '../../stores/themeStore'
 import { useAuthStore } from '../../stores/authStore'
@@ -16,7 +16,6 @@ const AiPermissionSection = lazy(() => import('./sections/AiPermissionPanel').th
 const CoachSection = lazy(() => import('./sections/CoachSection').then(m => ({ default: m.CoachSection })))
 const PromptsSection = lazy(() => import('./sections/PromptsSection').then(m => ({ default: m.PromptsSection })))
 const SkillsSection = lazy(() => import('./sections/SkillsSection').then(m => ({ default: m.SkillsSection })))
-const MotivationSection = lazy(() => import('./sections/MotivationSection').then(m => ({ default: m.MotivationSection })))
 const SystemSection = lazy(() => import('./sections/SystemSection').then(m => ({ default: m.SystemSection })))
 const AccountSection = lazy(() => import('./sections/AccountSection').then(m => ({ default: m.AccountSection })))
 const AdminSection = lazy(() => import('./sections/AdminSection').then(m => ({ default: m.AdminSection })))
@@ -31,7 +30,6 @@ const SECTIONS: Array<{ key: SettingsSection; label: string; icon: ReactNode; ti
   { key: 'coach', get label() { return tr('教练与提醒') }, icon: <Bell />, get title() { return tr('教练与提醒') }, get desc() { return tr('教练怎么说话、什么时候主动找你、多频繁。') } },
   { key: 'prompts', get label() { return tr('提示词') }, icon: <ScrollText />, get title() { return tr('提示词') }, get desc() { return tr('每种学习场景都有独立的提示词。自定义之后会优先使用你的版本。') } },
   { key: 'skills', get label() { return tr('聊天技能') }, icon: <WandSparkles />, get title() { return tr('Skill 管理') }, get desc() { return tr('通过 / 指令选择内置或自定义工作流。自定义指令无法执行任意代码，也不能绕过写入确认。') } },
-  { key: 'motivation', get label() { return tr('激励语录') }, icon: <Quote />, get title() { return tr('激励语录') }, get desc() { return tr('「今天」页面和专注页面展示的那一句话。') } },
   { key: 'connections', get label() { return tr('已连接应用') }, icon: <Link2 />, get title() { return tr('已连接的应用') }, get desc() { return tr('ChatGPT 等应用经你授权后，可以读取学习数据、同步聊天。断开后对方立即失去访问。') } },
   { key: 'admin', get label() { return tr('用户管理') }, icon: <ShieldCheck />, get title() { return tr('用户管理') }, get desc() { return tr('这个站点的注册方式和用户。只有管理员能看到。') } },
   { key: 'system', get label() { return tr('系统与更新') }, icon: <ServerCog />, get title() { return tr('系统与更新') }, get desc() { return tr('版本、更新检查和通知。') } },
@@ -123,7 +121,6 @@ export function SettingsDialog() {
                 {current.key === 'coach' && <CoachSection />}
                 {current.key === 'prompts' && <PromptsSection initialKey={arg ?? undefined} onDirtyChange={registerDirty} />}
                 {current.key === 'skills' && <SkillsSection />}
-                {current.key === 'motivation' && <MotivationSection />}
                 {current.key === 'connections' && <ConnectionsSection />}
                 {current.key === 'system' && <SystemSection />}
               </Suspense>

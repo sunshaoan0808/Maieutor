@@ -1,15 +1,25 @@
-import { Suspense, lazy, useEffect, useMemo, useRef, useState, type DragEvent } from 'react'
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState, type DragEvent } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
-import { BookOpen, CheckCircle2, ChevronRight, ChevronsDownUp, ChevronsUpDown, CircleAlert, FilePlus2, FileSearch, FileUp, Folder, FolderInput, FolderPlus, FolderUp, GitBranch, Library, Link2, ListChecks, Loader2, MessageSquareText, MoreHorizontal, Pencil, Plus, RefreshCw, Search, SquarePen, TextSearch, Trash2, Upload, X } from 'lucide-react'
+import { useQueryClient } from '@tanstack/react-query'
+import { qk } from '../../app/queryClient'
+import { ArrowUpDown, BookOpen, Check, CheckCircle2, ChevronRight, ChevronsDownUp, ChevronsUpDown, CircleAlert, FilePlus2, FileSearch, FileUp, Folder, FolderInput, FolderPlus, FolderUp, GitBranch, Library, Link2, ListChecks, Loader2, MessageSquareText, MoreHorizontal, Pencil, Plus, RefreshCw, Search, SquarePen, TextSearch, Trash2, Upload, X } from 'lucide-react'
 import { tr, trf } from '../../i18n'
 import { useAuthStore } from '../../stores/authStore'
 import { Button, IconButton, Skeleton } from '../../ui/controls'
 import { Field, Input } from '../../ui/forms'
 import { Empty, Notice } from '../../ui/layout'
-import { Confirm, Dialog, Menu } from '../../ui/overlays'
+import { Confirm, Dialog, Menu, type MenuEntry } from '../../ui/overlays'
 import { toast } from '../../ui/toast'
 import { getApiErrorMessage } from '../../services/apiClient'
-import type { MaterialItem } from '../../services/materialApi'
+import {
+  autoFileMaterials,
+  undoAutoFileMaterials,
+  type AutoFileBatchResponse,
+  type AutoFileMovedItem,
+  type MaterialItem,
+  type MaterialSortMode,
+  type MaterialSortPreferences,
+} from '../../services/materialApi'
 import { usePageChrome } from '../../app/shell/shellStore'
 import { shortDate } from '../../lib/dates'
 import { isNativeShell, onNative, postNative } from '../../lib/nativeBridge'
@@ -32,10 +42,14 @@ import {
   extractDroppedFilesWithMeta,
   normalizeFolderPath,
   parseMaterialPath,
+  resolveFolderSortMode,
   type CollectedUploadFile,
   type MaterialTreeNode,
 } from './folderDrop'
 import { MATERIAL_LIMIT, useContentSearch, useMaterialsLibrary, type UploadJob } from './useMaterials'
+import { MAIEUTOR_MATERIAL_DRAG_MIME } from './NoteTreeSection'
+import { AutoFilingBar } from './AutoFilingBar'
+import { DistillationUpgradeBanner } from './DistillationProgressBar'
 import { useMaterialUploadStore } from './materialUploadStore'
 import s from './materials.module.css'
 
@@ -47,10 +61,67 @@ const MaterialBulkTools = lazy(() => import('./MaterialBulkTools').then(m => ({ 
 
 type ProjectFilter = 'all' | 'none' | number
 
+type MaterialSortGroup = 'name' | 'updated' | 'created'
+
+const MATERIAL_SORT_OPTIONS: ReadonlyArray<{
+  value: MaterialSortMode
+  group: MaterialSortGroup
+  label: string
+  shortLabel: string
+  badge: string
+}> = [
+  { value: 'name_asc', group: 'name', label: '文件名（数字 / A→Z）', shortLabel: 'A→Z', badge: 'A→Z' },
+  { value: 'name_desc', group: 'name', label: '文件名（Z→A）', shortLabel: 'Z→A', badge: 'Z→A' },
+  { value: 'updated_desc', group: 'updated', label: '编辑时间（从新到旧）', shortLabel: '编辑↓', badge: '编辑↓' },
+  { value: 'updated_asc', group: 'updated', label: '编辑时间（从旧到新）', shortLabel: '编辑↑', badge: '编辑↑' },
+  { value: 'created_desc', group: 'created', label: '创建时间（从新到旧）', shortLabel: '创建↓', badge: '创建↓' },
+  { value: 'created_asc', group: 'created', label: '创建时间（从旧到新）', shortLabel: '创建↑', badge: '创建↑' },
+]
+
+function getMaterialSortOption(mode: MaterialSortMode) {
+  return MATERIAL_SORT_OPTIONS.find(opt => opt.value === mode) ?? MATERIAL_SORT_OPTIONS[0]
+}
+
+function buildGroupedSortMenuEntries(
+  keyPrefix: string,
+  activeMode: MaterialSortMode | null,
+  onSelectMode: (mode: MaterialSortMode) => void,
+): MenuEntry[] {
+  const entries: MenuEntry[] = []
+  let sepCount = 0
+  let prevGroup: MaterialSortGroup | null = null
+
+  for (const opt of MATERIAL_SORT_OPTIONS) {
+    if (prevGroup !== null && prevGroup !== opt.group) {
+      sepCount += 1
+      entries.push({ key: `sort-sep-${sepCount}`, type: 'separator' })
+    }
+    prevGroup = opt.group
+    entries.push({
+      key: `${keyPrefix}-${opt.value}`,
+      label: opt.label,
+      icon:
+        activeMode === opt.value ? (
+          <Check strokeWidth={1.75} className={s.sortCheckIcon} />
+        ) : (
+          <span className={s.sortCheckSpacer} aria-hidden />
+        ),
+      onSelect: () => {
+        if (activeMode !== opt.value) onSelectMode(opt.value)
+      },
+    })
+  }
+
+  return entries
+}
+
 export function MaterialsPage() {
   const navigate = useNavigate()
   const [params, setParams] = useSearchParams()
+  const qc = useQueryClient()
   const lib = useMaterialsLibrary({ subscribeUploadBatch: false })
+  const defaultSort = lib.sortPreferences.default_sort
+  const defaultSortOption = getMaterialSortOption(defaultSort)
   const nativeShell = isNativeShell()
   const refreshList = lib.refresh
 
@@ -106,6 +177,11 @@ export function MaterialsPage() {
   const [moveCustomFolder, setMoveCustomFolder] = useState('')
   const [draggingMaterialId, setDraggingMaterialId] = useState<number | null>(null)
   const [dropFolderPath, setDropFolderPath] = useState<string | null>(null)
+  const [autoFilingCount, setAutoFilingCount] = useState(0)
+  const [autoFilingBatch, setAutoFilingBatch] = useState<AutoFileBatchResponse | null>(null)
+  const [autoFilingUndoing, setAutoFilingUndoing] = useState<string | null>(null)
+  const [autoFiledFolders, setAutoFiledFolders] = useState<Set<string>>(() => new Set())
+  const autoFiledPulseTimerRef = useRef<number | null>(null)
   const [urlImporting, setUrlImporting] = useState(false)
   const [qcReportOpen, setQcReportOpen] = useState<{ id: number; title: string } | null>(null)
 
@@ -131,10 +207,11 @@ export function MaterialsPage() {
   }, [])
 
   useEffect(() => {
-    const el = folderRef.current
-    if (!el) return
-    el.setAttribute('webkitdirectory', '')
-    el.setAttribute('directory', '')
+    for (const el of [folderRef.current]) {
+      if (!el) continue
+      el.setAttribute('webkitdirectory', '')
+      el.setAttribute('directory', '')
+    }
   }, [])
 
   const items = lib.list.data ?? []
@@ -181,8 +258,11 @@ export function MaterialsPage() {
     const openNewest = () => {
       if (cancelled) return
       const next = new URLSearchParams(params)
-      next.set('id', String(sortMaterials(items, 'recent')[0].id))
-      setParams(next, { replace: true })
+      const first = sortMaterials(items, defaultSort)[0]
+      if (first) {
+        next.set('id', String(first.id))
+        setParams(next, { replace: true })
+      }
     }
     if (typeof window.requestIdleCallback === 'function') {
       idleHandle = window.requestIdleCallback(openNewest, { timeout: 1500 })
@@ -206,8 +286,8 @@ export function MaterialsPage() {
   }, [])
 
   const shown = useMemo(
-    () => sortMaterials(filterMaterials(items, { query: mode === 'title' ? query : '', kind: 'all', projectId: project }), 'recent'),
-    [items, query, mode, project],
+    () => sortMaterials(filterMaterials(items, { query: mode === 'title' ? query : '', kind: 'all', projectId: project }), defaultSort),
+    [items, query, mode, project, defaultSort],
   )
   const search = useContentSearch(query, mode === 'content')
   const toggleBulkSelected = (id: number, checked: boolean) => {
@@ -223,6 +303,118 @@ export function MaterialsPage() {
     bare: true,
   })
 
+  const pulseAutoFiledFolders = useCallback((folders: string[]) => {
+    const unique = Array.from(new Set(folders.map(f => normalizeFolderPath(f)).filter(Boolean)))
+    if (unique.length === 0) return
+    const toExpand = new Set<string>()
+    for (const folder of unique) {
+      const parts = folder.split(FOLDER_SEP).filter(Boolean)
+      for (let i = 1; i <= parts.length; i += 1) {
+        toExpand.add(parts.slice(0, i).join(FOLDER_SEP))
+      }
+    }
+    setExpandedFolders(prev => {
+      const next = new Set(prev)
+      toExpand.forEach(p => next.add(p))
+      return next
+    })
+    setAutoFiledFolders(new Set(unique))
+    if (autoFiledPulseTimerRef.current != null) {
+      window.clearTimeout(autoFiledPulseTimerRef.current)
+    }
+    autoFiledPulseTimerRef.current = window.setTimeout(() => {
+      setAutoFiledFolders(new Set())
+      autoFiledPulseTimerRef.current = null
+    }, 1700)
+  }, [])
+
+  useEffect(() => () => {
+    if (autoFiledPulseTimerRef.current != null) {
+      window.clearTimeout(autoFiledPulseTimerRef.current)
+    }
+  }, [])
+
+  const triggerAutoFiling = useCallback(async (materialIds: number[]) => {
+    const cleanIds = Array.from(new Set(materialIds.filter(id => Number.isFinite(id) && id > 0)))
+    if (cleanIds.length === 0 || typeof autoFileMaterials !== 'function') return
+    setAutoFilingCount(c => c + cleanIds.length)
+    try {
+      const res = await autoFileMaterials(cleanIds)
+      if (!mountedRef.current) return
+      if (res && res.status === 'applied' && res.moved.length > 0) {
+        setAutoFilingBatch(res)
+        await qc.invalidateQueries({ queryKey: qk.materials })
+        void qc.invalidateQueries({ queryKey: qk.projects })
+        pulseAutoFiledFolders(res.moved.map(item => item.target_folder))
+      }
+    } catch {
+      // Silent degradation: never interrupt or alarm after a successful import.
+    } finally {
+      if (mountedRef.current) {
+        setAutoFilingCount(c => Math.max(0, c - cleanIds.length))
+      }
+    }
+  }, [pulseAutoFiledFolders, qc])
+
+  const handleLocateAutoFiled = useCallback((item: AutoFileMovedItem) => {
+    pulseAutoFiledFolders([item.target_folder])
+    select(item.material_id)
+  }, [pulseAutoFiledFolders])
+
+  const handleReassignAutoFiled = useCallback((item: AutoFileMovedItem) => {
+    const target = items.find(m => m.id === item.material_id)
+    if (!target) {
+      toast.info(tr('请稍候，资料列表同步中…'))
+      return
+    }
+    setMovingMaterials([target])
+    setMoveCustomFolder('')
+  }, [items])
+
+  const handleUndoAutoFilingAll = useCallback(async () => {
+    if (!autoFilingBatch?.batch_id || autoFilingUndoing) return
+    setAutoFilingUndoing('all')
+    try {
+      const res = await undoAutoFileMaterials(autoFilingBatch.batch_id)
+      if (!mountedRef.current) return
+      setAutoFilingBatch(null)
+      await qc.invalidateQueries({ queryKey: qk.materials })
+      void qc.invalidateQueries({ queryKey: qk.projects })
+      if (res.restored_ids.length > 0) {
+        toast.success(tr('已撤回本次自动整理，恢复到原位置'))
+      }
+    } catch (error) {
+      toast.error(getApiErrorMessage(error, tr('撤回自动整理失败，请稍后重试')))
+    } finally {
+      if (mountedRef.current) setAutoFilingUndoing(null)
+    }
+  }, [autoFilingBatch, autoFilingUndoing, qc])
+
+  const handleUndoAutoFilingItem = useCallback(async (item: AutoFileMovedItem) => {
+    if (!autoFilingBatch?.batch_id || autoFilingUndoing) return
+    setAutoFilingUndoing(String(item.material_id))
+    try {
+      const res = await undoAutoFileMaterials(autoFilingBatch.batch_id, item.material_id)
+      if (!mountedRef.current) return
+      setAutoFilingBatch(prev => {
+        if (!prev) return null
+        const nextMoved = prev.moved.map(m =>
+          m.material_id === item.material_id ? { ...m, reverted: true } : m,
+        )
+        return nextMoved.some(m => !m.reverted) ? { ...prev, moved: nextMoved } : null
+      })
+      await qc.invalidateQueries({ queryKey: qk.materials })
+      void qc.invalidateQueries({ queryKey: qk.projects })
+      if (res.restored_ids.length > 0) {
+        toast.success(trf('已将「{0}」退回原位置', [item.leaf_title]))
+      }
+    } catch (error) {
+      toast.error(getApiErrorMessage(error, tr('撤回失败，请稍后重试')))
+    } finally {
+      if (mountedRef.current) setAutoFilingUndoing(null)
+    }
+  }, [autoFilingBatch, autoFilingUndoing, qc])
+
   const submitUrlImport = async () => {
     const clean = urlInput.trim()
     if (!clean || urlImporting) return
@@ -233,7 +425,10 @@ export function MaterialsPage() {
       setUrlDialogOpen(false)
       setUrlInput('')
       setUrlTitle('')
-      if (id) select(id)
+      if (id) {
+        select(id)
+        void triggerAutoFiling([id])
+      }
     } catch (error) {
       toast.error(getApiErrorMessage(error, '网页导入失败，请检查地址是否为可公开访问的 HTTP/HTTPS 网页'))
     } finally {
@@ -322,6 +517,7 @@ export function MaterialsPage() {
       }
       return next
     })
+    void lib.remapSortPreferences(path, null)
   }
 
   const remapFolderPaths = (oldPath: string, nextPath: string) => {
@@ -454,8 +650,8 @@ export function MaterialsPage() {
 
   const filtered = query.trim().length > 0 || project !== 'all'
   const folderTree = useMemo(
-    () => buildMaterialTree(shown, customFolders),
-    [shown, customFolders],
+    () => buildMaterialTree(shown, customFolders, lib.sortPreferences),
+    [shown, customFolders, lib.sortPreferences],
   )
   const useHierarchy = mode === 'title' && !filtered
   const visibleFiles = shown
@@ -496,7 +692,6 @@ export function MaterialsPage() {
           e.target.value = ''
         }}
       />
-
       <aside
         className={s.shelf}
         aria-label="资料列表"
@@ -507,6 +702,7 @@ export function MaterialsPage() {
             <h1 className={s.shelfTitle}>资料库</h1>
             <span className={s.shelfCount}>{items.length}</span>
             <span className={s.shelfTitleEnd}>
+              <DistillationUpgradeBanner variant="header-pill" />
               <IconButton label={mode === 'title' ? '改为搜正文' : '改为搜标题'} size="sm" active={mode === 'content'} onClick={() => setMode(m => (m === 'title' ? 'content' : 'title'))}>
                 {mode === 'content' ? <TextSearch /> : <FileSearch />}
               </IconButton>
@@ -605,6 +801,26 @@ export function MaterialsPage() {
               </IconButton>
             )}
             <span className={s.treeToolbarEnd}>
+              <Menu
+                side="bottom"
+                align="end"
+                minWidth={210}
+                trigger={
+                  <IconButton
+                    label={`默认排序方式：${defaultSortOption.label}`}
+                    size="sm"
+                    active={defaultSort !== 'name_asc'}
+                  >
+                    <ArrowUpDown strokeWidth={1.5} />
+                  </IconButton>
+                }
+                items={[
+                  { key: 'default-sort-label', type: 'label', label: '默认排序方式' },
+                  ...buildGroupedSortMenuEntries('default-sort', defaultSort, mode => {
+                    void lib.setSortPreference('', mode)
+                  }),
+                ]}
+              />
               {items.length > 0 && (
                 <IconButton
                   label={bulkMode ? '收起批量操作' : '批量操作'}
@@ -655,7 +871,7 @@ export function MaterialsPage() {
             <Empty
               icon={<Library />}
               title="资料库还是空的"
-              body="上传课本、讲义或自己的笔记。教练回答时会引用其中的原文，还能按章节帮你排学习计划。"
+              body="上传学习资料，教练会结合原文为你讲解与出题。"
               actions={
                 <>
                   <Button variant="primary" icon={<SquarePen />} onClick={() => void handleCreateMarkdown('')}>
@@ -773,6 +989,9 @@ export function MaterialsPage() {
                       setDraggingMaterialId(null)
                       setDropFolderPath(null)
                     }}
+                    autoFiledFolders={autoFiledFolders}
+                    sortPreferences={lib.sortPreferences}
+                    onSetFolderSort={(folderPath, sortMode) => void lib.setSortPreference(folderPath, sortMode)}
                     onDragOverFolder={(e, folderPath) => {
                       if (draggingMaterialId == null) return
                       e.preventDefault()
@@ -816,6 +1035,7 @@ export function MaterialsPage() {
                       if (bulkMode) return
                       setDraggingMaterialId(m.id)
                       e.dataTransfer.effectAllowed = 'move'
+                      e.dataTransfer.setData(MAIEUTOR_MATERIAL_DRAG_MIME, String(m.id))
                       e.dataTransfer.setData('text/plain', String(m.id))
                     }}
                     onDragEnd={() => {
@@ -838,6 +1058,7 @@ export function MaterialsPage() {
                     if (bulkMode) return
                     setDraggingMaterialId(m.id)
                     e.dataTransfer.effectAllowed = 'move'
+                    e.dataTransfer.setData(MAIEUTOR_MATERIAL_DRAG_MIME, String(m.id))
                     e.dataTransfer.setData('text/plain', String(m.id))
                   }}
                   onDragEnd={() => {
@@ -929,9 +1150,6 @@ export function MaterialsPage() {
             </ul>
           )}
           {items.length >= MATERIAL_LIMIT && mode === 'title' && <p className={s.shelfNote}>只显示最近加入的 {MATERIAL_LIMIT} 份资料。</p>}
-          {items.length === 0 && mode === 'title' && !lib.list.isLoading && !lib.list.isError && (
-            <p className={s.shelfNote}>支持拖入 PDF、Word（.docx）、PPT、EPUB、Markdown、TXT、图片（PNG/JPG/GIF/WebP/SVG）、代码文件或 ZIP 压缩包。图片可直接预览，也可被 Markdown 相对路径链接引用。</p>
-          )}
           {bulkMode && mode === 'title' && (
             <Suspense fallback={<Skeleton height={44} radius={10} />}>
               <MaterialBulkTools
@@ -1216,7 +1434,7 @@ export function MaterialsPage() {
         title={deletingFolder ? `删除文件夹「${deletingFolder.name}」？` : '删除文件夹？'}
         description={
           deletingFolder
-            ? `文件夹内共 ${deletingFolder.totalCount} 份资料将一并删除，检索索引和对应学习目标也会移除，无法恢复。`
+            ? `文件夹内共 ${deletingFolder.totalCount} 份资料及检索索引将一并删除，无法恢复。你的笔记、学习目标和任务都会保留。`
             : ''
         }
         confirmLabel="删除"
@@ -1343,7 +1561,7 @@ export function MaterialsPage() {
         title="删除这份资料？"
         description={
           deletingMaterial
-            ? `「${parseMaterialPath(deletingMaterial.title).name}」及其检索索引将被删除，无法恢复。`
+            ? `「${parseMaterialPath(deletingMaterial.title).name}」及其检索索引和章节将被删除，无法恢复。你的笔记、学习目标和任务都会保留。`
             : ''
         }
         confirmLabel="删除"
@@ -1359,6 +1577,17 @@ export function MaterialsPage() {
       <UploadProgressDock
         onRetryItem={id => void handleRetryUpload(id)}
         onRetryFailedBatch={() => void handleRetryFailedBatch()}
+      />
+
+      <AutoFilingBar
+        filingCount={autoFilingCount}
+        batch={autoFilingBatch}
+        undoingKey={autoFilingUndoing}
+        onLocate={handleLocateAutoFiled}
+        onReassign={handleReassignAutoFiled}
+        onUndoAll={handleUndoAutoFilingAll}
+        onUndoItem={handleUndoAutoFilingItem}
+        onDismiss={() => setAutoFilingBatch(null)}
       />
 
       <Dialog
@@ -1582,6 +1811,9 @@ function MaterialTreeBranch({
   onDragOverFolder,
   onDragLeaveFolder,
   onDropOnFolder,
+  sortPreferences,
+  onSetFolderSort,
+  autoFiledFolders,
 }: {
   node: MaterialTreeNode<MaterialItem>
   expandedFolders: Set<string>
@@ -1610,13 +1842,20 @@ function MaterialTreeBranch({
   onDragOverFolder: (e: DragEvent, folderPath: string) => void
   onDragLeaveFolder: () => void
   onDropOnFolder: (e: DragEvent, folderPath: string) => void
+  sortPreferences: MaterialSortPreferences
+  onSetFolderSort: (folderPath: string, sortMode: MaterialSortMode | 'inherit' | null) => void
+  autoFiledFolders: Set<string>
 }) {
   const expanded = expandedFolders.has(node.path)
+  const explicitSort = sortPreferences.folder_sorts[node.path]
+  const parentPath = node.path.split(FOLDER_SEP).slice(0, -1).join(FOLDER_SEP)
+  const inheritedSortOption = getMaterialSortOption(resolveFolderSortMode(parentPath, sortPreferences))
   return (
     <li className={s.treeBranch}>
       <div
         className={s.treeFolderRow}
         data-drop={dropFolderPath === node.path || undefined}
+        data-auto-filed={autoFiledFolders.has(node.path) ? 'true' : undefined}
         data-mindmap-active={activeFolderMindmap === node.path || undefined}
         onDragOver={e => onDragOverFolder(e, node.path)}
         onDragLeave={onDragLeaveFolder}
@@ -1666,6 +1905,7 @@ function MaterialTreeBranch({
             <Menu
               side="right"
               align="start"
+              minWidth={210}
               trigger={
                 <button
                   type="button"
@@ -1706,6 +1946,23 @@ function MaterialTreeBranch({
                   icon: <FolderInput />,
                   onSelect: () => onMoveFolder(node.path),
                 },
+                { key: 'sort-sep', type: 'separator' },
+                { key: 'sort-label', type: 'label', label: '当前文件夹排序' },
+                {
+                  key: 'sort-inherit',
+                  label: `跟随默认（${inheritedSortOption.shortLabel}）`,
+                  icon: !explicitSort ? (
+                    <Check strokeWidth={1.75} className={s.sortCheckIcon} />
+                  ) : (
+                    <span className={s.sortCheckSpacer} aria-hidden />
+                  ),
+                  onSelect: () => {
+                    if (explicitSort) onSetFolderSort(node.path, 'inherit')
+                  },
+                },
+                ...buildGroupedSortMenuEntries('sort', explicitSort ?? null, mode => {
+                  onSetFolderSort(node.path, mode)
+                }),
                 { key: 'sep', type: 'separator' },
                 {
                   key: 'delete',
@@ -1752,6 +2009,9 @@ function MaterialTreeBranch({
               onDragOverFolder={onDragOverFolder}
               onDragLeaveFolder={onDragLeaveFolder}
               onDropOnFolder={onDropOnFolder}
+              sortPreferences={sortPreferences}
+              onSetFolderSort={onSetFolderSort}
+              autoFiledFolders={autoFiledFolders}
             />
           ))}
           {node.files.map(m => (
@@ -1773,6 +2033,7 @@ function MaterialTreeBranch({
                 if (bulkMode) return
                 onDragStartMaterial(m.id)
                 e.dataTransfer.effectAllowed = 'move'
+                e.dataTransfer.setData(MAIEUTOR_MATERIAL_DRAG_MIME, String(m.id))
                 e.dataTransfer.setData('text/plain', String(m.id))
               }}
               onDragEnd={onDragEndMaterial}

@@ -178,11 +178,11 @@ function NodeDetails({
           <h2>{node.title}</h2>
         </div>
 
-        {/* Compact learner-facing signal: progress & prerequisite hint only (AI reasoning stays with the coach) */}
+        {/* Compact learner-facing signal: progress & prerequisite hint only */}
         <div className={s.nodeQuickMeta}>
-          <span>{tr('能力实测')} <b>{provenDims}/{dimEntries.length || 5}</b></span>
+          <span>{tr('掌握进度')} <b>{provenDims}/{dimEntries.length || 5}</b></span>
           {prerequisiteTitles.length > 0 && (
-            <span>{tr('先修')}：{prerequisiteTitles.slice(0, 2).join(' · ')}</span>
+            <span>{tr('前置知识')}：{prerequisiteTitles.slice(0, 2).join(' · ')}</span>
           )}
         </div>
 
@@ -223,39 +223,39 @@ function NodeDetails({
         </details>
 
         <details key={`${node.key}:evidence`} className={s.nodeDisclosure}>
-          <summary><span>{tr(roadmap.direction.key === 'ai_application' ? '五维证据与知识星图' : '学习证据与知识星图')}</span><ChevronDown size={15} aria-hidden="true" /></summary>
+          <summary><span>{tr('学习记录与知识星图')}</span><ChevronDown size={15} aria-hidden="true" /></summary>
           <div className={s.detailsSection}>
-            <h3>{tr(roadmap.direction.key === 'ai_application' ? '五维能力证据' : '能力证据')}</h3>
+            <h3>{tr('掌握情况')}</h3>
             {node.evidence_title && node.evidence_title !== node.title && (
-              <p>{tr('证据对应的原节点')}：{node.evidence_title}</p>
+              <p>{tr('对应原节点')}：{node.evidence_title}</p>
             )}
             <div className={s.dimensions}>
               {dimEntries.map(([key, dimension]) => (
                 <div className={s.dimension} key={key}>
                   <span>{dimension.label}</span>
                   <strong>{dimension.direct_count > 0
-                    ? tr('有直接证据') + ` · ${dimension.direct_count}`
-                    : tr('待实测')}</strong>
+                    ? tr('已通过') + ` · ${dimension.direct_count}`
+                    : tr('未测')}</strong>
                 </div>
               ))}
             </div>
             <p className={s.smallPrint}>{tr(roadmap.direction.key === 'ai_application'
-              ? 'AI Coding 生成项目不算独立实现；证据不足时不推定掌握度。' : '证据不足时不推定掌握度。')}</p>
+              ? 'AI 帮写的代码不算自己掌握；没做过自测前暂不判定掌握程度。' : '还没做过自测，暂不判定掌握程度。')}</p>
           </div>
 
           <div className={s.detailsSection}>
-            <h3>{tr('可追溯学习证据')}</h3>
+            <h3>{tr('练习记录')}</h3>
             {node.diagnostic_evidence && (
               <div className={s.diagnosticEvidence}>
                 <strong>{tr('摸底回答')}</strong>
                 <span>{node.diagnostic_evidence.feedback || tr('已记录摸底回答')}</span>
-                <small>{tr('摸底不会单次认证“已掌握”')} · {node.diagnostic_evidence.hint_used ? tr('使用过提示') : tr('未记录提示')}</small>
+                <small>{tr('摸底仅供参考，不直接算已掌握')} · {node.diagnostic_evidence.hint_used ? tr('用过提示') : tr('未用提示')}</small>
               </div>
             )}
             {node.evidence.length === 0 ? (
               <div className={s.emptyEvidence}>
                 <LockKeyhole size={16} aria-hidden="true" />
-                <span>{tr('尚无与该节点准确匹配的个人概念练习证据。')}</span>
+                <span>{tr('这个知识点还没有练习记录。')}</span>
               </div>
             ) : (
               <ul className={s.evidenceList}>
@@ -275,7 +275,7 @@ function NodeDetails({
             )}
             {node.confirmed_prerequisites.length > 0 && (
               <p className={s.muted}>
-                <Network size={14} aria-hidden="true" /> {tr('已确认先修')}：{node.confirmed_prerequisites.join(' · ')}
+                <Network size={14} aria-hidden="true" /> {tr('已确认前置')}：{node.confirmed_prerequisites.join(' · ')}
               </p>
             )}
             <div className={s.actions}>
@@ -284,7 +284,7 @@ function NodeDetails({
                 size="sm"
                 onClick={() => onNavigate(node.concept_ids[0] ? `/graph?concept=${node.concept_ids[0]}` : '/graph')}
               >
-                {tr('在知识星图查看证据')}
+                {tr('在星图里查看')}
               </Button>
             </div>
           </div>
@@ -331,6 +331,7 @@ function RoadmapContent({ embedded = false, goalId: propGoalId }: RoadmapPagePro
   }
   const legacyMaterialsJump = params.get('tab') === 'materials'
   const masteryRef = useRef<HTMLElement | null>(null)
+  const detailRef = useRef<HTMLDivElement | null>(null)
   useEffect(() => {
     if (legacyMaterialsJump) {
       masteryRef.current?.scrollIntoView?.({ behavior: prefersReducedMotion() ? 'auto' : 'smooth', block: 'start' })
@@ -346,6 +347,19 @@ function RoadmapContent({ embedded = false, goalId: propGoalId }: RoadmapPagePro
   })
   const data = query.data
   const activeNode = useMemo(() => findRoadmapNode(data, selected), [data, selected])
+  const isActiveCurrentFocus = Boolean(
+    activeNode && activeNode.key === (data?.summary.next_node_key ?? data?.stages[0]?.nodes[0]?.key),
+  )
+  const activePrimaryLabel = activeNode
+    ? (activeNode.review_due ? tr('去复习') : tr(activeNode.action.label))
+    : ''
+  const activePrimaryPath = activeNode ? resolveRoadmapNodeActionPath(activeNode) : '/'
+  const scrollToDetails = () => {
+    detailRef.current?.scrollIntoView?.({
+      behavior: prefersReducedMotion() ? 'auto' : 'smooth',
+      block: 'start',
+    })
+  }
   const routeOptions = useMemo(() => {
     if (!data) return []
     return [
@@ -448,13 +462,36 @@ function RoadmapContent({ embedded = false, goalId: propGoalId }: RoadmapPagePro
                 scopeKey={`${choice}:${data.goal?.id ?? 'dir'}`}
                 onSelect={key => setSelected(key)}
               />
-              <div className={s.detailColumn}>
+              {activeNode && (
+                <div
+                  className={s.mobileNodeBar}
+                  data-mobile-node-bar="true"
+                  role="region"
+                  aria-label={isActiveCurrentFocus ? tr('当前重点') : tr('正在查看')}
+                >
+                  <div className={s.mobileNodeInfo}>
+                    <span className={s.mobileNodeEyebrow}>
+                      {isActiveCurrentFocus ? tr('当前重点') : tr('正在查看')}
+                    </span>
+                    <strong className={s.mobileNodeTitle}>{activeNode.title}</strong>
+                  </div>
+                  <div className={s.mobileNodeActions}>
+                    <Button size="sm" variant="secondary" onClick={scrollToDetails}>
+                      {tr('查看详情')}
+                    </Button>
+                    <Button size="sm" variant="primary" onClick={() => navigate(activePrimaryPath)}>
+                      {activePrimaryLabel} <ArrowRight size={14} aria-hidden="true" />
+                    </Button>
+                  </div>
+                </div>
+              )}
+              <div ref={detailRef} className={s.detailColumn}>
                 {activeNode && (
                   <NodeDetails
                     node={activeNode}
                     roadmap={data}
                     goalId={data.goal?.id ?? 0}
-                    isCurrentFocus={activeNode.key === (data.summary.next_node_key ?? data.stages[0]?.nodes[0]?.key)}
+                    isCurrentFocus={isActiveCurrentFocus}
                     onNavigate={navigate}
                   />
                 )}

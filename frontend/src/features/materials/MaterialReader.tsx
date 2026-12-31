@@ -9,7 +9,12 @@ import { createNote } from '../../services/noteApi'
 import { uploadImage } from '../../services/imageApi'
 import { stagePendingCoachImages } from '../../services/chatSession'
 import { ChapterQuizDialog } from '../learning/ChapterQuizDialog'
-import { BookDistillationBar, ChapterDistillationBar } from './DistillationProgressBar'
+import {
+  BookDistillationBar,
+  ChapterDistillationBar,
+  DistillationTogglePill,
+  useMaterialDistillation,
+} from './DistillationProgressBar'
 import { SelectionPopover, type SelectionPopoverAction, type SelectionTarget } from '../coach/SelectionPopover'
 import { reflowPdfText } from './pdfText'
 import { EpubReader } from './epub/EpubReader'
@@ -74,7 +79,7 @@ import { encodeLocator, normalizeRects, parseLocator } from './readerLocator'
 import type { EpubJumpTarget, EpubLocation, EpubSelection } from './epub/EpubReader'
 import type { EpubMarkPaint } from './epub/epubMarks'
 import type { PdfPageMark } from './PdfCanvasViewer'
-import { materialFileUrl, updateMaterialDocRole, type MaterialDocRole, type MaterialItem } from '../../services/materialApi'
+import { materialFileUrl, materialPreviewPdfUrl, updateMaterialDocRole, type MaterialDocRole, type MaterialItem } from '../../services/materialApi'
 import type { MaterialSearchHit } from '../../services/materialSearchApi'
 import { isEnglishDominantText } from '../../services/materialTranslationApi'
 import { deleteInsight, listInsights, type MaterialInsight } from '../../services/insightApi'
@@ -209,6 +214,17 @@ export const MaterialReader = memo(function MaterialReader({
   const pdfProgressTimerRef = useRef(0)
   const [docRoleChoice, setDocRoleChoice] = useState<{ materialId: number; role: MaterialDocRole } | null>(null)
   const [updatingRole, setUpdatingRole] = useState(false)
+  const [distillPanelChoice, setDistillPanelChoice] = useState<{ materialId: number; open: boolean } | null>(null)
+  const isImageFile = /\.(png|jpe?g|webp|gif|bmp|svg)$/i.test(material.file_path || material.title || '') || material.file_type === 'image'
+  const distillOverview = useMaterialDistillation(!isImageFile ? material.id : null)
+  const distillIsActive = Boolean(
+    distillOverview.data?.progress?.book?.status === 'running'
+    || distillOverview.data?.progress?.book?.status === 'queued',
+  )
+  const distillExpanded =
+    distillPanelChoice?.materialId === material.id
+      ? distillPanelChoice.open
+      : distillIsActive
   const [limit, setLimit] = useState(RENDER_CHUNK)
   const [pendingJump, setPendingJump] = useState<{ entry: OutlineEntry; nonce: number } | null>(null)
   const jumpNonceRef = useRef(0)
@@ -272,7 +288,7 @@ export const MaterialReader = memo(function MaterialReader({
   const lastSyncedRawRef = useRef(raw)
   const lastSyncedTitleRef = useRef(leafTitle)
   const dirty = isEditableDoc && (draftTitle.trim() !== leafTitle || draftContent !== raw)
-  // The page title already names the material; skip a first heading that repeats it.
+  // Keep user-uploaded Markdown 100% verbatim (never silently strip their leading # heading).
   // PDF extractions are page transcriptions, not opaque text: the extractor inserts
   // ``[第 N 页]`` markers and ``![](pdf_images/…)`` figure refs. Rendering them as plain
   // text (the old behaviour) printed the markdown syntax verbatim and hid every figure.
@@ -280,7 +296,7 @@ export const MaterialReader = memo(function MaterialReader({
   const isMarkdown =
     kind === 'md' || kind === 'html' || kind === 'docx' || kind === 'pptx' || kind === 'epub' || pdfHasStructure
   const content = useMemo(() => {
-    const base = isMarkdown ? stripLeadingTitle(raw, material.title) : raw
+    const base = isMarkdown && kind !== 'md' ? stripLeadingTitle(raw, material.title) : raw
     if (kind !== 'pdf') return base
     // PDF extraction yields one visual line per newline; join them back into paragraphs.
     return reflowPdfText(base)
@@ -333,14 +349,14 @@ export const MaterialReader = memo(function MaterialReader({
   }, [ready.key, ready.progress?.percent])
   const shown = content.length > limit ? content.slice(0, limit) : content
   // No extraction is not a failure to read the original (e.g. scanned PDFs).
-  // Scope explicit choices to their source so a new material never inherits them.
+  // Default PDF and Word/PPT documents to original-layout preview so formulas, figures,
+  // and page layout match the source document 1:1 (with seamless fallback to extracted text).
+  const hasOriginalPreview = kind === 'pdf' || kind === 'docx' || kind === 'pptx'
   const pdfViewMode = pdfChoice?.materialId === material.id
     ? pdfChoice.mode
-    : detail.isLoading && material.content_status !== 'failed'
-      ? 'text'
-      : content.trim()
-        ? 'text'
-        : 'pdf'
+    : hasOriginalPreview
+      ? 'pdf'
+      : 'text'
   const setPdfViewMode = (mode: 'text' | 'pdf') => setPdfChoice({ materialId: material.id, mode })
   const {
     supported: speechSupported,
@@ -355,14 +371,14 @@ export const MaterialReader = memo(function MaterialReader({
   }, [material.id, pdfViewMode, editing, stopSpeech])
 
   const readingMode: 'text' | 'pdf' | 'epub' =
-    kind === 'epub' ? 'epub' : kind === 'pdf' && pdfViewMode === 'pdf' ? 'pdf' : 'text'
+    kind === 'epub' ? 'epub' : hasOriginalPreview && pdfViewMode === 'pdf' ? 'pdf' : 'text'
   const readingActive =
     !parsing
     && !editing
     && (content.trim().length > 0
       || kind === 'epub'
       || kind === 'image'
-      || (kind === 'pdf' && pdfViewMode === 'pdf'))
+      || (hasOriginalPreview && pdfViewMode === 'pdf'))
   useReadingHeartbeat(material.id, readingMode, readingActive)
 
   // Track manual scrolling so auto-following the spoken sentence does not
@@ -1447,14 +1463,14 @@ export const MaterialReader = memo(function MaterialReader({
             <span className={s.savedPill}>已保存</span>
           )
         )}
-        {kind === 'pdf' && (
+        {hasOriginalPreview && (
           <Segmented
             size="sm"
-            ariaLabel="PDF 阅读模式"
+            ariaLabel={kind === 'pdf' ? 'PDF 阅读模式' : '文档阅读模式'}
             value={pdfViewMode}
             onChange={setPdfViewMode}
             options={[
-              { value: 'pdf', label: '原件 PDF' },
+              { value: 'pdf', label: kind === 'pdf' ? '原件 PDF' : '原版排版' },
               { value: 'text', label: '提取文本' },
             ]}
           />
@@ -1481,7 +1497,7 @@ export const MaterialReader = memo(function MaterialReader({
             知识海报
           </Button>
         )}
-        {!editing && speechSupported && kind !== 'image' && !(kind === 'pdf' && pdfViewMode === 'pdf') && (
+        {!editing && speechSupported && kind !== 'image' && !(hasOriginalPreview && pdfViewMode === 'pdf') && (
           <Button
             size="sm"
             variant="secondary"
@@ -1623,9 +1639,10 @@ export const MaterialReader = memo(function MaterialReader({
           className={s.readerBody}
           data-material-kind={kind}
           data-no-outline={(editing || outline.length < 2) || undefined}
+          data-wide-original={(hasOriginalPreview && pdfViewMode === 'pdf') || undefined}
         >
           <article ref={articleRef}>
-            <header className={s.head} key={material.id}>
+            <header className={s.head} key={`head-${material.id}`}>
               <div className={s.kicker}>
                 <span>
                   <FileText aria-hidden />
@@ -1780,6 +1797,11 @@ export const MaterialReader = memo(function MaterialReader({
                       >
                         对话精读
                       </Button>
+                      <DistillationTogglePill
+                        materialId={material.id}
+                        expanded={distillExpanded}
+                        onToggle={() => setDistillPanelChoice({ materialId: material.id, open: !distillExpanded })}
+                      />
                     </>
                   )}
                 </div>
@@ -1804,8 +1826,12 @@ export const MaterialReader = memo(function MaterialReader({
               )}
             </header>
 
-            {!editing && kind !== 'image' && (chapters.data?.length ?? 0) === 0 && (
-              <BookDistillationBar materialId={material.id} />
+            {!editing && kind !== 'image' && distillExpanded && (
+              <BookDistillationBar
+                materialId={material.id}
+                data={distillOverview.data}
+                onCollapse={() => setDistillPanelChoice({ materialId: material.id, open: false })}
+              />
             )}
 
             {!editing && kind === 'pdf' && (
@@ -1820,7 +1846,7 @@ export const MaterialReader = memo(function MaterialReader({
               <div className={s.editorHost}>
                 <Suspense fallback={<Skeleton height={320} radius={10} />}>
                   <MarkdownLiveEditor
-                    key={material.id}
+                    key={`editor-${material.id}`}
                     value={draftContent}
                     onChange={setDraftContent}
                     onUploadImage={uploadForEditor}
@@ -1891,11 +1917,13 @@ export const MaterialReader = memo(function MaterialReader({
                   </div>
                 )}
               </div>
-            ) : kind === 'pdf' && pdfViewMode === 'pdf' ? (
+            ) : hasOriginalPreview && pdfViewMode === 'pdf' ? (
               <div className={s.pdfOriginal} data-material-prose-body="true">
                 <PdfCanvasViewer
-                  key={material.id}
+                  key={`pdf-${material.id}`}
                   materialId={material.id}
+                  sourceUrl={kind === 'pdf' ? undefined : materialPreviewPdfUrl(material.id)}
+                  autoFallbackOn404={kind !== 'pdf'}
                   embedded
                   targetPage={pdfResumePage}
                   targetPageKey={pdfResumeKey}
@@ -1944,7 +1972,7 @@ export const MaterialReader = memo(function MaterialReader({
               <MaterialText materialId={material.id} content={shown} markdown={isMarkdown} outlineCount={outline.length} pdf={kind === 'pdf'} pdfHeadingIds={pdfHeadingIds} onOpenPdfPage={kind === 'pdf' ? jumpToPdfPage : undefined} />
             )}
 
-            {!editing && !(kind === 'pdf' && pdfViewMode === 'pdf') && content.length > limit && (
+            {!editing && !(hasOriginalPreview && pdfViewMode === 'pdf') && content.length > limit && (
               <div className={s.truncated}>
                 <p>
                   还有约 {formatCount(textLength(content.slice(limit)))} 字没有显示。
@@ -1957,6 +1985,7 @@ export const MaterialReader = memo(function MaterialReader({
 
             {!editing && (
               <HighlightLayer
+                key={`hl-${material.id}-${pdfViewMode === 'pdf' ? 'pdf' : 'text'}`}
                 containerRef={articleRef}
                 highlights={highlights}
                 onRemove={highlightId => void handleRemoveHighlight(highlightId)}
@@ -2122,7 +2151,7 @@ export const MaterialReader = memo(function MaterialReader({
         onOpenChange={setRemoving}
         tone="danger"
         title={`删除「${title}」？`}
-        description="资料原文、检索索引，以及由它生成的章节和学习目标（含其中的任务）都会一起删除，无法恢复。你的笔记会保留。"
+        description="资料原文、检索索引和章节将被删除，无法恢复。你的笔记、学习目标和任务都会保留。"
         confirmLabel="删除资料"
         onConfirm={async () => {
           try {

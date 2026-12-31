@@ -43,8 +43,8 @@ it('renders every node on the fixed-scale vertical map without accordions; shows
   expect(host.textContent).toContain('Agent 工程')
   expect(host.querySelector('button[data-due="true"]')?.textContent).toContain('Checkpoint')
   expect(host.querySelectorAll('path[class*="prerequisite"]')).toHaveLength(1)
-  expect(host.textContent).toContain('建议学习顺序')
-  expect(host.textContent).toContain('已完成路径')
+  expect(host.textContent).toContain('建议顺序')
+  expect(host.textContent).toContain('已学完')
 })
 
 it('uses vertical scroll and keyboard navigation without zoom or redundant prev/next buttons', async () => {
@@ -63,10 +63,9 @@ it('renders a calm academic progress ribbon with stage jump pills and route summ
   expect(host.querySelector('[aria-label="路线进度与阶段导航"]')).toBeTruthy()
   expect(host.querySelector('[role="progressbar"]')?.getAttribute('aria-valuenow')).toBe('33')
   expect(host.querySelector('nav[aria-label="阶段快速跳转"]')).toBeTruthy()
-  expect(host.textContent).toContain('五维证据环')
-  expect(host.textContent).toContain('已掌握（自测通过） 1/2 节点 · 阶段进行中')
-  expect(host.textContent).toContain('已掌握（自测通过） 1 / 3 个节点，其余 2 个待推进')
-  expect(host.textContent).toContain('节点需通过独立自测才算已掌握')
+  expect(host.textContent).toContain('掌握进度环')
+  expect(host.textContent).toContain('已掌握 1/2 · 进行中')
+  expect(host.textContent).toContain('已掌握 1 / 3 个，还剩 2 个待学')
   expect(host.textContent).not.toContain('已验证')
   expect(host.textContent).not.toMatch(/通关|初探门径|渐入佳境|融会贯通|圆满收官/)
   const stage2Pill = host.querySelector<HTMLButtonElement>('button[title*="Agent 工程"]')!

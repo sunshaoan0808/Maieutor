@@ -588,6 +588,11 @@ export const Composer = forwardRef<
           addFiles(e.dataTransfer.files)
         }}
       >
+        {dragging && (
+          <div className={s.dropHint} role="status">
+            <ImagePlus size={20} aria-hidden />{tr('松开添加图片')}
+          </div>
+        )}
         {quotes.length > 0 && (
           <div className={s.quoteStack} role="region" aria-label="引用回复">
             {quotes.length > 1 && (

@@ -107,6 +107,16 @@ export function CoachPage() {
     const saved = Number(localStorage.getItem('mx_chat_reader_width_pct'))
     return Number.isFinite(saved) && saved >= 30 && saved <= 62 ? saved : 44
   })
+  const CHAT_WIDTH_MIN = 540
+  const CHAT_WIDTH_MAX = 1280
+  const CHAT_WIDTH_DEFAULT = 768
+  const [chatWidthPx, setChatWidthPx] = useState(() => {
+    const saved = Number(localStorage.getItem('mx_chat_column_width_px'))
+    return Number.isFinite(saved) && saved >= CHAT_WIDTH_MIN && saved <= CHAT_WIDTH_MAX ? Math.round(saved) : CHAT_WIDTH_DEFAULT
+  })
+  const [resizingChatWidthPx, setResizingChatWidthPx] = useState<number | null>(null)
+  const [resizingChatSide, setResizingChatSide] = useState<'left' | 'right' | null>(null)
+  const threadRef = useRef<HTMLElement | null>(null)
   const launchSideThread = async (term: string, sourceExcerpt?: string, materialId?: number | null) => {
     const cleanTerm = term.trim().slice(0, 120)
     if (!cleanTerm) return
@@ -258,6 +268,93 @@ export function CoachPage() {
     else localStorage.setItem('chat_activeProjectId', String(projectId))
   }, [projectId])
   useEffect(() => localStorage.setItem('mx_chat_reader_width_pct', String(readerWidthPct)), [readerWidthPct])
+  useEffect(() => localStorage.setItem('mx_chat_column_width_px', String(chatWidthPx)), [chatWidthPx])
+
+  const resetChatWidth = useCallback(() => {
+    setChatWidthPx(CHAT_WIDTH_DEFAULT)
+    const container = rootRef.current
+    if (container) {
+      container.style.setProperty('--mx-chat-width', `${CHAT_WIDTH_DEFAULT}px`)
+      container.style.setProperty('--mx-chat-composer-width', `${CHAT_WIDTH_DEFAULT - 32}px`)
+    }
+  }, [])
+
+  const nudgeChatWidth = useCallback((deltaPx: number) => {
+    const container = rootRef.current
+    const threadWidth = threadRef.current?.getBoundingClientRect().width || container?.getBoundingClientRect().width || 0
+    const maxAllowed = threadWidth > 0
+      ? Math.min(CHAT_WIDTH_MAX, Math.max(CHAT_WIDTH_MIN, Math.floor(threadWidth - 40)))
+      : CHAT_WIDTH_MAX
+    setChatWidthPx(prev => {
+      const next = Math.max(CHAT_WIDTH_MIN, Math.min(maxAllowed, Math.round(prev + deltaPx)))
+      if (container) {
+        container.style.setProperty('--mx-chat-width', `${next}px`)
+        container.style.setProperty('--mx-chat-composer-width', `${Math.max(500, next - 32)}px`)
+      }
+      return next
+    })
+  }, [])
+
+  const startResizeChatWidth = useCallback((side: 'left' | 'right', startX: number) => {
+    const container = rootRef.current
+    if (!container) return
+    const threadWidth = threadRef.current?.getBoundingClientRect().width || container.getBoundingClientRect().width
+    const maxAllowed = threadWidth > 0
+      ? Math.min(CHAT_WIDTH_MAX, Math.max(CHAT_WIDTH_MIN, Math.floor(threadWidth - 40)))
+      : CHAT_WIDTH_MAX
+    const startWidth = Math.min(chatWidthPx, maxAllowed)
+    let latestWidth = startWidth
+    let rafId = 0
+
+    container.dataset.resizing = 'true'
+    const prevCursor = document.body.style.cursor
+    document.body.style.cursor = 'col-resize'
+    setResizingChatSide(side)
+    setResizingChatWidthPx(Math.round(startWidth))
+
+    const applyWidth = () => {
+      rafId = 0
+      const rounded = Math.round(latestWidth)
+      container.style.setProperty('--mx-chat-width', `${rounded}px`)
+      container.style.setProperty('--mx-chat-composer-width', `${Math.max(500, rounded - 32)}px`)
+      setResizingChatWidthPx(rounded)
+    }
+
+    const onMove = (e: PointerEvent | MouseEvent) => {
+      const dx = e.clientX - startX
+      const signedDelta = side === 'right' ? dx * 2 : -dx * 2
+      latestWidth = Math.max(CHAT_WIDTH_MIN, Math.min(maxAllowed, startWidth + signedDelta))
+      if (!rafId) {
+        rafId = window.requestAnimationFrame(applyWidth)
+      }
+    }
+
+    const onUp = () => {
+      window.removeEventListener('pointermove', onMove)
+      window.removeEventListener('pointerup', onUp)
+      window.removeEventListener('pointercancel', onUp)
+      window.removeEventListener('mousemove', onMove)
+      window.removeEventListener('mouseup', onUp)
+      if (rafId) {
+        window.cancelAnimationFrame(rafId)
+        rafId = 0
+      }
+      delete container.dataset.resizing
+      document.body.style.cursor = prevCursor
+      const committed = Math.round(latestWidth)
+      container.style.setProperty('--mx-chat-width', `${committed}px`)
+      container.style.setProperty('--mx-chat-composer-width', `${Math.max(500, committed - 32)}px`)
+      setResizingChatSide(null)
+      setResizingChatWidthPx(null)
+      setChatWidthPx(committed)
+    }
+
+    window.addEventListener('pointermove', onMove)
+    window.addEventListener('pointerup', onUp)
+    window.addEventListener('pointercancel', onUp)
+    window.addEventListener('mousemove', onMove)
+    window.addEventListener('mouseup', onUp)
+  }, [chatWidthPx])
 
   const openReaderWithMaterial = useCallback((matId?: number | null, page?: number | null) => {
     if (matId && matId > 0) setReaderMaterialId(matId)
@@ -652,11 +749,93 @@ export function CoachPage() {
       ref={rootRef}
       className={s.root}
       data-reader={readerOpen ? 'open' : undefined}
-      style={{ '--mx-reader-width': `${readerWidthPct}%` } as CSSProperties}
+      style={{
+        '--mx-reader-width': `${readerWidthPct}%`,
+        '--mx-chat-width': `${chatWidthPx}px`,
+        '--mx-chat-composer-width': `${Math.max(500, chatWidthPx - 32)}px`,
+      } as CSSProperties}
     >
       <CoachDependencyNotice userId={user?.id} />
 
-      <section className={s.thread} data-empty={empty || undefined} aria-label="对话">
+      <section ref={threadRef} className={s.thread} data-empty={empty || undefined} aria-label="对话">
+        <div
+          className={s.chatResizeBounds}
+          data-resizing={resizingChatWidthPx !== null ? 'true' : undefined}
+        >
+          {(['left', 'right'] as const).map(side => {
+            const isThisActive = resizingChatSide === side
+            const isPeerActive = resizingChatSide !== null && resizingChatSide !== side
+            return (
+              <button
+                key={side}
+                type="button"
+                role="separator"
+                aria-orientation="vertical"
+                aria-valuemin={CHAT_WIDTH_MIN}
+                aria-valuemax={CHAT_WIDTH_MAX}
+                aria-valuenow={resizingChatWidthPx ?? chatWidthPx}
+                aria-label={tr('拖拽边缘调整聊天区宽度，双击恢复默认')}
+                title={tr('拖拽调整聊天区宽度 · 双击恢复默认')}
+                className={s.chatResizeRail}
+                data-chat-resize-rail={side}
+                data-side={side}
+                data-active={isThisActive ? 'true' : undefined}
+                data-peer-active={isPeerActive ? 'true' : undefined}
+                onPointerMove={e => {
+                  if (resizingChatWidthPx !== null) return
+                  const rect = e.currentTarget.getBoundingClientRect()
+                  if (rect.height <= 0) return
+                  const minY = Math.min(72, rect.height * 0.2)
+                  const maxY = Math.max(minY, rect.height - 96)
+                  const clamped = Math.max(minY, Math.min(maxY, e.clientY - rect.top))
+                  e.currentTarget.style.setProperty('--handle-y', `${Math.round(clamped)}px`)
+                }}
+                onPointerDown={e => {
+                  if (e.button !== 0) return
+                  e.preventDefault()
+                  const rect = e.currentTarget.getBoundingClientRect()
+                  if (rect.height > 0) {
+                    const minY = Math.min(72, rect.height * 0.2)
+                    const maxY = Math.max(minY, rect.height - 96)
+                    const clamped = Math.max(minY, Math.min(maxY, e.clientY - rect.top))
+                    e.currentTarget.style.setProperty('--handle-y', `${Math.round(clamped)}px`)
+                  }
+                  startResizeChatWidth(side, e.clientX)
+                }}
+                onDoubleClick={() => resetChatWidth()}
+                onKeyDown={e => {
+                  if (e.key === 'ArrowLeft') {
+                    e.preventDefault()
+                    nudgeChatWidth(side === 'left' ? 32 : -32)
+                  } else if (e.key === 'ArrowRight') {
+                    e.preventDefault()
+                    nudgeChatWidth(side === 'right' ? 32 : -32)
+                  } else if (e.key === 'Home') {
+                    e.preventDefault()
+                    resetChatWidth()
+                  }
+                }}
+              >
+                <span className={s.chatResizeLine} aria-hidden />
+                <span className={s.chatResizePill} aria-hidden>
+                  <i />
+                  <i />
+                  <i />
+                </span>
+                {isThisActive && resizingChatWidthPx !== null && (
+                  <span
+                    className={s.chatWidthLiveBadge}
+                    data-side={side}
+                    role="status"
+                    aria-live="polite"
+                  >
+                    {resizingChatWidthPx} px
+                  </span>
+                )}
+              </button>
+            )
+          })}
+        </div>
         <div
           ref={scrollRef}
           className={s.scroller}
@@ -781,6 +960,7 @@ export function CoachPage() {
                           process: m.process || (isLatest ? chat.turn.process : []),
                           timeline: m.timeline ?? (isLatest ? chat.turn.timeline : undefined),
                           execution: m.execution ?? (isLatest ? chat.turn.execution : undefined),
+                          elapsedMs: m.elapsed_ms ?? (isLatest ? chat.turn.elapsedMs : undefined),
                           drafts: m.drafts || (isLatest ? chat.turn.drafts : []),
                           stopReason: m.stop_reason ?? (isLatest ? chat.turn.stopReason : undefined),
                         }
@@ -791,6 +971,10 @@ export function CoachPage() {
                       excludeStudySession: detached,
                       materialIds: readerOpen && readerMaterialId ? [readerMaterialId] : undefined,
                     })}
+                    messageId={m.id}
+                    variants={m.variants}
+                    variantIndex={m.variant_index}
+                    onSelectVariant={chat.busy ? undefined : (targetId) => void chat.selectVariant(i, targetId)}
                     onBranch={chat.busy ? undefined : () => void chat.branchAt(i)}
                     onQuote={() => beginQuote(m.content, chat.messages.slice(0, i).reverse().find(turn => turn.role === 'user')?.content)}
                     onSideAsk={(term, excerpt) => void launchSideThread(term, excerpt)}

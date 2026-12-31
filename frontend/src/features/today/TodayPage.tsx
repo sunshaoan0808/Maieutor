@@ -51,6 +51,10 @@ import {
   type TodayHighlightItem,
   type TodayPrimaryActionResponse,
 } from '../../services/todayApi'
+import {
+  getP1BehaviorSummary,
+  type P1BehaviorSummaryResponse,
+} from '../../services/questionDistillationApi'
 import { CourseCard, courseEntryPath } from '../courses/CourseCard'
 import { ChallengeEntryCard } from '../learning/ChallengeEntryCard'
 import { tr, trf } from '../../i18n'
@@ -174,7 +178,24 @@ export function TodayPage() {
     staleTime: 60_000,
     refetchOnWindowFocus: true,
   })
-  const hasCoachSuggestion = Boolean(todayCoachSuggestion(nudges.data ?? null))
+  const p1Behavior = useQuery<P1BehaviorSummaryResponse | null>({
+    queryKey: qk.p1BehaviorSummary(),
+    enabled: userId != null && data.secondaryReady && typeof getP1BehaviorSummary === 'function',
+    staleTime: 30_000,
+    retry: false,
+    queryFn: async () => {
+      if (typeof getP1BehaviorSummary !== 'function') return null
+      try {
+        return await getP1BehaviorSummary({ quiet: true })
+      } catch {
+        return null
+      }
+    },
+  })
+  const hasCoachSuggestion = Boolean(
+    todayCoachSuggestion(nudges.data ?? null)
+    || p1Behavior.data?.proactive_suggestion?.eligible,
+  )
 
   // Server-side primary action from /api/today/primary-action
   const primaryActionQuery = useQuery<TodayPrimaryActionResponse, Error>({
@@ -394,7 +415,7 @@ export function TodayPage() {
 
           {(hasCoachSuggestion || data.draftCards.length > 0) && (
             <div id="drafts" className={s.proposals}>
-              <CoachSuggestion />
+              <CoachSuggestion p1Suggestion={p1Behavior.data?.proactive_suggestion ?? null} />
               {hasCoachSuggestion ? (
                 data.draftCards.length > 0 && (
                   <details className={s.moreDrafts}>

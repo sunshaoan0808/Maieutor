@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { ArrowUpDown, Check, CornerUpLeft, Layers, MessageCircleQuestion, MessageSquareText, MoreHorizontal, Pencil, Play, Plus, Search, Sparkles, Trash2, X } from 'lucide-react'
+import { ArrowUpDown, Check, CornerUpLeft, Eye, EyeOff, Layers, MessageCircleQuestion, MessageSquareText, MoreHorizontal, Pencil, Play, Plus, Search, Sparkles, Trash2, X } from 'lucide-react'
 import { Badge, Button, Chip, Confirm, Empty, IconButton, Input, Menu, Notice, Segmented, Skeleton, toast } from '../../ui'
 import { useOfflineAnki } from '../../hooks/useOfflineAnki'
 import { useSyncStatus } from '../../sync/useSyncStatus'
@@ -42,6 +42,8 @@ export function CardsPage() {
   const [tag, setTag] = useState<string | null>(null)
   const [query, setQuery] = useState('')
   const [shown, setShown] = useState(PAGE)
+  const [showAllAnswers, setShowAllAnswers] = useState(false)
+  const [revealedCardIds, setRevealedCardIds] = useState<Set<string>>(() => new Set())
   const [editing, setEditing] = useState<{ card: LocalStudyCard | null } | null>(null)
   const [retaggingId, setRetaggingId] = useState<number | null>(null)
   const [generating, setGenerating] = useState(false)
@@ -103,6 +105,28 @@ export function CardsPage() {
   const counts = useMemo(() => countDeck(cards), [cards])
   const tags = useMemo(() => tagCounts(cards).slice(0, 16), [cards])
   const filtered = useMemo(() => filterDeck(cards, filter, tag, query), [cards, filter, tag, query])
+  const isAnswerVisible = (id: string) => showAllAnswers || revealedCardIds.has(id)
+  const toggleAllAnswers = () => {
+    if (showAllAnswers) {
+      setShowAllAnswers(false)
+      setRevealedCardIds(new Set())
+    } else {
+      setShowAllAnswers(true)
+    }
+  }
+  const toggleCardAnswer = (id: string) => {
+    if (showAllAnswers) {
+      setShowAllAnswers(false)
+      setRevealedCardIds(new Set(filtered.filter(card => card.id !== id).map(card => card.id)))
+      return
+    }
+    setRevealedCardIds(prev => {
+      const next = new Set(prev)
+      if (next.has(id)) next.delete(id)
+      else next.add(id)
+      return next
+    })
+  }
   const today = useMemo(() => offlineSessionQueue(cards), [cards, sync.status])
   const dueCount = today.filter(c => stateOf(c) === 'due').length
   const newCount = today.length - dueCount
@@ -297,6 +321,15 @@ export function CardsPage() {
                 ]}
               />
               <div className={s.deckTools}>
+                <button
+                  type="button"
+                  className={s.answersToggle}
+                  aria-pressed={showAllAnswers}
+                  onClick={toggleAllAnswers}
+                >
+                  {showAllAnswers ? <EyeOff size={14} strokeWidth={1.5} aria-hidden /> : <Eye size={14} strokeWidth={1.5} aria-hidden />}
+                  <span>{showAllAnswers ? '隐藏答案' : '显示答案'}</span>
+                </button>
                 <Input
                   wrapperClassName={s.deckSearch}
                   size="sm"
@@ -352,14 +385,34 @@ export function CardsPage() {
               <ul className={s.deck}>
                 {filtered.slice(0, shown).map(c => {
                   const st = stateOf(c)
+                  const revealed = isAnswerVisible(c.id)
                   return (
                     <li key={c.id} className={s.row}>
                       <span className={s.rowFront} title={c.front}>
                         {c.front}
                       </span>
-                      <span className={s.rowBack} title={c.back}>
-                        {c.back}
-                      </span>
+                      <button
+                        type="button"
+                        className={s.rowBackToggle}
+                        data-revealed={revealed ? 'true' : 'false'}
+                        aria-expanded={revealed}
+                        aria-label={revealed ? '隐藏答案' : '点击显示答案'}
+                        onClick={() => toggleCardAnswer(c.id)}
+                      >
+                        {revealed ? (
+                          <>
+                            <span className={s.answerRevealed} title={c.back}>
+                              {c.back}
+                            </span>
+                            <EyeOff size={13} strokeWidth={1.5} className={s.answerHideHint} aria-hidden />
+                          </>
+                        ) : (
+                          <span className={s.answerMask}>
+                            <Eye size={13} strokeWidth={1.5} aria-hidden />
+                            <span>点击显示答案</span>
+                          </span>
+                        )}
+                      </button>
                       <span className={s.rowState}>
                         <Badge tone={STATE_META[st].tone}>{STATE_META[st].label}</Badge>
                         <span>{c.pendingReview ? '复习结果等待同步' : c.syncStatus === 'synced' ? scheduleLabel(c) : c.syncStatus === 'conflicted' ? '需要处理冲突' : c.syncStatus === 'sync_failed' ? '同步失败，可重试' : '本机已保存，等待同步'}</span>

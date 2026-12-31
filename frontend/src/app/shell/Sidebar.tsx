@@ -1,9 +1,10 @@
-import { Fragment, useCallback, useLayoutEffect, useRef, useState } from 'react'
+import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import * as RDialog from '@radix-ui/react-dialog'
 import { useLocation, useNavigate } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
-import { ChevronDown, Command, Languages, LogOut, Moon, PanelLeft, RefreshCw, Rocket, Search, Settings, Sun, TriangleAlert, UserRound, X } from 'lucide-react'
+import { ChevronDown, Command, Compass, Download, Languages, LogOut, Moon, PanelLeft, RefreshCw, Rocket, RotateCw, Search, Settings, Sun, TriangleAlert, UserRound, X } from 'lucide-react'
 import { IconButton, Kbd, ProgressRing, Tooltip } from '../../ui/controls'
+import { toast } from '../../ui'
 import { Menu } from '../../ui/overlays'
 import { Wordmark } from '../../ui/brand'
 import { useAuthStore } from '../../stores/authStore'
@@ -14,7 +15,19 @@ import { getDueReviewCount } from '../../services/reviewApi'
 import { listAgentMemoryCandidates } from '../../services/agentApi'
 import { HUB_NAV, MORE_NAV, PRIMARY_NAV, isEntryActive, type NavEntry } from '../nav'
 import { getDailyStats } from '../../services/pomodoroApi'
-import { accountAgeDays } from './globalBehaviours'
+import { accountAgeDays, APP_UPDATE_INFO_EVENT } from './globalBehaviours'
+import type { SystemUpdateInfo } from '../../services/systemApi'
+import {
+  checkForDesktopUpdate,
+  downloadDesktopUpdate,
+  getDesktopUpdateState,
+  isDesktopUpdaterAvailable,
+  quitAndInstallDesktopUpdate,
+  subscribeDesktopUpdateState,
+  type DesktopUpdateState,
+} from '../../services/desktopUpdater'
+import { getDisplayedLatestVersion, hasDownloadableUpdate } from '../../services/updateDisplay'
+import { getApiErrorMessage } from '../../services/apiClient'
 import { qk } from '../queryClient'
 import { useShell } from './shellStore'
 import s from './shell.module.css'
@@ -65,7 +78,8 @@ export function Sidebar({ ready, inert, mobile = false }: { ready: boolean; iner
     setCommandOpen,
     setMobileNav,
     openSettings,
-    setOnboardingOpen,
+    openOnboardingTour,
+    openOnboardingQuickstart,
     setConflictsOpen,
   } = useShell()
   const badges = useNavBadges(ready, user?.created_at)
@@ -297,6 +311,7 @@ export function Sidebar({ ready, inert, mobile = false }: { ready: boolean; iner
 
       <FocusDock onOpen={() => go('/pomodoro')} />
       <ConflictButton />
+      <SidebarUpdateButton authenticated={Boolean(user)} />
 
       <div className={s.account}>
         <Menu
@@ -322,7 +337,8 @@ export function Sidebar({ ready, inert, mobile = false }: { ready: boolean; iner
             ...(conflictCount > 0
               ? [{ key: 'conflicts', label: '处理同步冲突', icon: <TriangleAlert />, onSelect: () => setConflictsOpen(true) }]
               : []),
-            { key: 'guide', label: '新手引导 / Demo', icon: <Rocket />, onSelect: () => setOnboardingOpen(true) },
+            { key: 'tour', label: '功能导览', icon: <Compass />, onSelect: () => openOnboardingTour() },
+            { key: 'guide', label: '新手引导 / Demo', icon: <Rocket />, onSelect: () => openOnboardingQuickstart() },
             { key: 'sep', type: 'separator' },
             {
               key: 'logout',
@@ -392,6 +408,151 @@ function ConflictButton() {
       <TriangleAlert aria-hidden />
       <span className={s.conflictText}>待处理 {conflictCount}</span>
     </button>
+  )
+}
+
+function readCachedSystemUpdate(): SystemUpdateInfo | null {
+  try {
+    const raw = localStorage.getItem('sys_update_last')
+    return raw ? (JSON.parse(raw) as SystemUpdateInfo) : null
+  } catch {
+    return null
+  }
+}
+
+function SidebarUpdateButton({ collapsed = false, authenticated }: { collapsed?: boolean; authenticated: boolean }) {
+  const desktop = isDesktopUpdaterAvailable()
+  const [systemInfo, setSystemInfo] = useState<SystemUpdateInfo | null>(readCachedSystemUpdate)
+  const [desktopState, setDesktopState] = useState<DesktopUpdateState | null>(null)
+  const [busy, setBusy] = useState(false)
+
+  useEffect(() => {
+    if (!authenticated || !desktop) return
+
+    const onUpdateInfo = (event: Event) => {
+      const detail = (event as CustomEvent<SystemUpdateInfo | null>).detail
+      if (detail) setSystemInfo(detail)
+    }
+    const onStorage = (event: StorageEvent) => {
+      if (event.key !== 'sys_update_last') return
+      setSystemInfo(readCachedSystemUpdate())
+    }
+    window.addEventListener(APP_UPDATE_INFO_EVENT, onUpdateInfo)
+    window.addEventListener('storage', onStorage)
+
+    void getDesktopUpdateState().then(setDesktopState).catch(() => undefined)
+    const offDesktop = subscribeDesktopUpdateState(setDesktopState)
+
+    return () => {
+      window.removeEventListener(APP_UPDATE_INFO_EVENT, onUpdateInfo)
+      window.removeEventListener('storage', onStorage)
+      offDesktop?.()
+    }
+  }, [authenticated, desktop])
+
+  if (!authenticated || !desktop) return null
+
+  const staleManifestAfterUpgrade = Boolean(
+    desktopState?.currentVersion &&
+    systemInfo?.latest_version &&
+    systemInfo.latest_version === desktopState.currentVersion,
+  )
+  const effectiveSystemInfo =
+    staleManifestAfterUpgrade || desktopState?.phase === 'not-available'
+      ? null
+      : systemInfo
+
+  const phase = desktopState?.phase
+  const isDownloading = phase === 'downloading'
+  const isDownloaded = phase === 'downloaded'
+  const hasUpdate = hasDownloadableUpdate(effectiveSystemInfo, desktopState) || isDownloading || isDownloaded
+  const latestVersion = getDisplayedLatestVersion(effectiveSystemInfo, desktopState)
+  if (!hasUpdate || !latestVersion) return null
+
+  const progressPercent = Math.max(0, Math.min(100, Math.round(desktopState?.progressPercent ?? 0)))
+  const autoInstallPending = Boolean(desktopState?.autoInstallPending)
+
+  const handleClick = async () => {
+    if (busy) return
+    setBusy(true)
+    try {
+      if (isDownloaded) {
+        await quitAndInstallDesktopUpdate()
+        return
+      }
+      if (phase === 'available' || phase === 'downloading') {
+        const next = await downloadDesktopUpdate()
+        setDesktopState(next)
+        return
+      }
+      const checked = await checkForDesktopUpdate()
+      setDesktopState(checked)
+      if (checked.phase === 'downloaded') {
+        await quitAndInstallDesktopUpdate()
+        return
+      }
+      if (checked.phase === 'available' || checked.phase === 'downloading') {
+        const next = await downloadDesktopUpdate()
+        setDesktopState(next)
+        return
+      }
+      if (checked.phase === 'not-available') {
+        toast.success('当前已是最新版本')
+      } else if (checked.error || checked.message) {
+        toast.error(checked.error || checked.message)
+      }
+    } catch (error) {
+      toast.error(getApiErrorMessage(error, '下载更新失败，请稍后重试'))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const tooltipLabel = isDownloading
+    ? (autoInstallPending ? `更新下载中 ${progressPercent}%（完成后自动安装）` : `更新并安装 v${latestVersion}（后台下载 ${progressPercent}%）`)
+    : isDownloaded
+      ? `更新并安装 v${latestVersion}（已下载就绪）`
+      : `更新并安装 v${latestVersion}`
+
+  return (
+    <Tooltip label={tooltipLabel} side="right" disabled={!collapsed}>
+      <button
+        type="button"
+        className={s.updateButton}
+        data-phase={isDownloaded ? 'downloaded' : isDownloading ? 'downloading' : 'available'}
+        data-pending-install={autoInstallPending || undefined}
+        aria-label={tooltipLabel}
+        disabled={busy || (isDownloading && autoInstallPending)}
+        onClick={() => void handleClick()}
+      >
+        <span className={s.updateIcon} aria-hidden="true">
+          {isDownloaded ? <RotateCw /> : <Download />}
+          <span className={s.updateDot} />
+        </span>
+        <span className={s.updateBody}>
+          <span className={s.updateTop}>
+            <span className={s.updateTitle}>
+              {isDownloading && autoInstallPending ? `下载中 ${progressPercent}%` : '更新并安装'}
+            </span>
+            <span className={s.updateMeta}>
+              {isDownloading ? `${progressPercent}%` : `v${latestVersion}`}
+            </span>
+          </span>
+          {isDownloading && (
+            <span
+              className={s.updateProgressTrack}
+              role="progressbar"
+              aria-label="侧栏更新下载进度"
+              aria-valuenow={progressPercent}
+              aria-valuemin={0}
+              aria-valuemax={100}
+            >
+              <span className={s.updateProgressFill} style={{ width: `${progressPercent}%` }} />
+            </span>
+          )}
+        </span>
+      </button>
+    </Tooltip>
   )
 }
 

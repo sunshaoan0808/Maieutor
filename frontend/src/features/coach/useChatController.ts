@@ -23,6 +23,7 @@ import {
   createConversation,
   forkConversation,
   getConversation,
+  selectMessageVariant,
   truncateConversation,
 } from '../../services/conversationApi'
 import { getConversationPath } from '../../services/conversationRoute'
@@ -51,6 +52,7 @@ import {
   type BackgroundStreamEntry,
 } from './backgroundStreamStore'
 import { getCurrentStudySession } from '../../services/studySessionApi'
+import { usePomodoroStore } from '../../stores/pomodoroStore'
 
 /*
  * Chat controller: one conversation's messages, streaming, branching and the
@@ -63,6 +65,9 @@ export interface TurnContext {
   web: WebSearchResult[]
   materials: DetectedMaterial[]
   notice?: string
+  actionProgress?: string
+  startedAt?: number
+  elapsedMs?: number
   process: ToolProcessEntry[]
   timeline?: TurnTimelineItem[]
   execution?: ExecutionRunState
@@ -219,6 +224,7 @@ export function useChatController(conversationId: number | null, options: ChatCo
   const streamPromiseRef = useRef<Promise<boolean> | null>(null)
   const skipNextLoadIdRef = useRef<number | null>(null)
   const writeOpRef = useRef(0)
+  const variantSwitchSeqRef = useRef(0)
   const sendingRef = useRef(false)
   const busyRef = useRef(false)
   const loadingRef = useRef(false)
@@ -388,7 +394,12 @@ export function useChatController(conversationId: number | null, options: ChatCo
         if (cancelled || (abortRef.current && convRef.current === conversationId)) return
         setConversationTitle(detail.title?.trim() || null)
         setQuestionSetConversationId(detail.question_sets_available ? conversationId : null)
-        setMessages(detail.messages.map(m => ({ id: m.id, ui_blocks: m.ui_blocks, role: m.role, content: m.content, image_data: m.image_data || undefined, status: m.status, turn_id: m.turn_id, process: m.process, timeline: m.timeline, consulted: m.consulted, stop_reason: m.stop_reason, memory_events: m.memory_events, drafts: m.drafts })))
+        setMessages(detail.messages.map(m => ({
+          id: m.id, ui_blocks: m.ui_blocks, role: m.role, content: m.content, image_data: m.image_data || undefined,
+          status: m.status, turn_id: m.turn_id, process: m.process, timeline: m.timeline, consulted: m.consulted,
+          stop_reason: m.stop_reason, memory_events: m.memory_events, drafts: m.drafts,
+          variant_group_id: m.variant_group_id, variant_index: m.variant_index, variants: m.variants,
+        })))
         if (optionsRef.current.embedded) return
         try {
           localStorage.setItem('chat_activeConversationId', String(conversationId))
@@ -464,12 +475,14 @@ export function useChatController(conversationId: number | null, options: ChatCo
     const run = (async (): Promise<boolean> => {
       const controller = new AbortController()
       const scope = captureApiSession()
+      const turnStartedAt = Date.now()
+      let serverElapsedMs: number | undefined
       abortRef.current = controller
       sendingRef.current = true
       busyRef.current = true
       setBusy(true)
       setStreaming('')
-      setTurn(EMPTY_CTX)
+      setTurn({ ...EMPTY_CTX, startedAt: turnStartedAt })
       processRef.current = []
       timelineRef.current = []
       executionRef.current = undefined
@@ -506,13 +519,13 @@ export function useChatController(conversationId: number | null, options: ChatCo
           }
           acc += delta
           bgEntry.timeline = appendTimelineText(bgEntry.timeline, delta)
-          bgEntry.turn = { ...bgEntry.turn, timeline: [...bgEntry.timeline] }
+          bgEntry.turn = { ...bgEntry.turn, actionProgress: undefined, timeline: [...bgEntry.timeline] }
           bgEntry.acc = acc
           bgEntry.streaming = acc
           if (attached()) {
             timelineRef.current = bgEntry.timeline
             setStreaming(acc)
-            setTurn(t => ({ ...t, timeline: [...bgEntry!.timeline] }))
+            setTurn(t => ({ ...t, actionProgress: undefined, timeline: [...bgEntry!.timeline] }))
           } else {
             notifyBackgroundStream(bgEntry)
           }
@@ -526,7 +539,7 @@ export function useChatController(conversationId: number | null, options: ChatCo
         acc += delta
         timelineRef.current = appendTimelineText(timelineRef.current, delta)
         setStreaming(acc)
-        setTurn(t => ({ ...t, timeline: [...timelineRef.current] }))
+        setTurn(t => ({ ...t, actionProgress: undefined, timeline: [...timelineRef.current] }))
       }
       const textSmoother = createStreamTextSmoother({ onEmit: applyChunk })
       const releaseIfSessionAborted = () => {
@@ -602,6 +615,9 @@ export function useChatController(conversationId: number | null, options: ChatCo
       const failure = !needsAI && !controller.signal.aborted && !wasSoftSteer ? error : undefined
       const failureProvider = errorMeta?.providerName || opts.providerName
       const failureModel = errorMeta?.model || opts.model
+      const elapsedMs = serverElapsedMs !== undefined
+        ? serverElapsedMs
+        : Math.max(0, Date.now() - turnStartedAt)
       const next = acc || (status === 'interrupted' && !wasSoftSteer) ? [...outgoing, {
         role: 'assistant' as const,
         content: acc,
@@ -613,6 +629,7 @@ export function useChatController(conversationId: number | null, options: ChatCo
         ...(hasRichTimeline ? { timeline } : {}),
         ...(hasConsulted ? { consulted: consultedSnapshot } : {}),
         execution,
+        ...(elapsedMs > 0 ? { elapsed_ms: elapsedMs } : {}),
         stop_reason: rawStopReason,
         drafts: [...rawDrafts],
       }] : outgoing
@@ -627,6 +644,8 @@ export function useChatController(conversationId: number | null, options: ChatCo
         bgEntry.stopReason = rawStopReason
         bgEntry.turn = {
           ...bgEntry.turn,
+          actionProgress: undefined,
+          elapsedMs,
           process,
           timeline,
           execution,
@@ -689,7 +708,7 @@ export function useChatController(conversationId: number | null, options: ChatCo
         outgoing,
         acc: '',
         streaming: '',
-        turn: { ...EMPTY_CTX },
+        turn: { ...EMPTY_CTX, startedAt: turnStartedAt },
         process: [],
         timeline: [],
         execution: undefined,
@@ -753,6 +772,11 @@ export function useChatController(conversationId: number | null, options: ChatCo
           onChunk: chunk => {
             if (alive()) {
               textSmoother.push(chunk)
+            }
+          },
+          onTurnMetrics: metrics => {
+            if (alive() && metrics.elapsed_ms > 0) {
+              serverElapsedMs = metrics.elapsed_ms
             }
           },
           onDone: () => {
@@ -828,6 +852,14 @@ export function useChatController(conversationId: number | null, options: ChatCo
               syncBg()
             }
           },
+          onActionProgress: actionProgress => {
+            if (!alive()) return
+            if (bgEntry) {
+              bgEntry.turn = { ...bgEntry.turn, actionProgress }
+            }
+            if (attached()) setTurn(t => ({ ...t, actionProgress }))
+            else syncBg()
+          },
           onToolProcess: event => {
             if (!alive()) return
             textSmoother.flush()
@@ -840,6 +872,7 @@ export function useChatController(conversationId: number | null, options: ChatCo
               }
               bgEntry.turn = {
                 ...bgEntry.turn,
+                actionProgress: undefined,
                 process: [...bgEntry.process],
                 timeline: [...bgEntry.timeline],
                 stopReason: bgEntry.stopReason,
@@ -853,6 +886,7 @@ export function useChatController(conversationId: number | null, options: ChatCo
               }
               setTurn(t => ({
                 ...t,
+                actionProgress: undefined,
                 process: [...processRef.current],
                 timeline: [...timelineRef.current],
                 stopReason: stopReasonRef.current,
@@ -967,13 +1001,21 @@ export function useChatController(conversationId: number | null, options: ChatCo
             textSmoother.flush()
             if (bgEntry) {
               bgEntry.timeline = appendTimelineThinking(bgEntry.timeline, thinkingText)
-              bgEntry.turn = { ...bgEntry.turn, timeline: [...bgEntry.timeline] }
+              bgEntry.turn = { ...bgEntry.turn, actionProgress: undefined, timeline: [...bgEntry.timeline] }
             }
             if (attached()) {
               timelineRef.current = bgEntry ? [...bgEntry.timeline] : appendTimelineThinking(timelineRef.current, thinkingText)
-              setTurn(t => ({ ...t, timeline: [...timelineRef.current] }))
+              setTurn(t => ({ ...t, actionProgress: undefined, timeline: [...timelineRef.current] }))
             } else {
               syncBg()
+            }
+          },
+          onPomodoroStarted: pomodoro => {
+            if (!alive()) return
+            usePomodoroStore.getState().syncStartedFromCoach(pomodoro)
+            if (attached()) {
+              const mins = Math.max(1, Math.round(Number(pomodoro.duration) || 25))
+              toast.success(`已开启 ${mins} 分钟专注：${pomodoro.task_name}`)
             }
           },
         },
@@ -1404,9 +1446,64 @@ export function useChatController(conversationId: number | null, options: ChatCo
       id: m.id, ui_blocks: m.ui_blocks, role: m.role, content: m.content, image_data: m.image_data || undefined,
       status: m.status, turn_id: m.turn_id, process: m.process, timeline: m.timeline, consulted: m.consulted,
       stop_reason: m.stop_reason, memory_events: m.memory_events, drafts: m.drafts,
+      variant_group_id: m.variant_group_id, variant_index: m.variant_index, variants: m.variants,
     })))
     refreshLists()
   }, [refreshLists])
+
+  const selectVariant = useCallback(async (messageIndex: number, targetMessageId: number) => {
+    const convId = convRef.current
+    if (!convId || busyRef.current || loadingRef.current) return
+    const prevMessages = messagesRef.current
+    const msg = prevMessages[messageIndex]
+    const chosen = msg?.variants?.find(v => v.id === targetMessageId)
+    if (!msg || !chosen || msg.id === targetMessageId) return
+
+    const opId = ++variantSwitchSeqRef.current
+    const scope = captureApiSession()
+    const merged: ChatMessage = {
+      ...msg,
+      id: chosen.id,
+      content: chosen.content,
+      status: chosen.status,
+      turn_id: chosen.turn_id,
+      ui_blocks: chosen.ui_blocks,
+      process: chosen.process,
+      timeline: chosen.timeline,
+      consulted: chosen.consulted,
+      stop_reason: chosen.stop_reason,
+      memory_events: chosen.memory_events,
+      drafts: chosen.drafts,
+      failure: undefined,
+      failure_provider: undefined,
+      failure_model: undefined,
+      execution: undefined,
+      elapsed_ms: undefined,
+      block_sync: undefined,
+      question_card_available: undefined,
+      variant_index: chosen.variant_index,
+      variants: msg.variants?.map(v => ({ ...v, is_active: v.id === chosen.id })),
+    }
+    const nextMessages = [...prevMessages]
+    nextMessages[messageIndex] = merged
+    messagesRef.current = nextMessages
+    setMessages(nextMessages)
+
+    try {
+      await selectMessageVariant(convId, targetMessageId)
+    } catch {
+      if (
+        mounted.current
+        && !scope.signal.aborted
+        && convRef.current === convId
+        && variantSwitchSeqRef.current === opId
+      ) {
+        messagesRef.current = prevMessages
+        setMessages(prevMessages)
+        toast.error('切换回答版本失败，请稍后重试')
+      }
+    }
+  }, [])
 
   const activeKey = convKey(conversationId)
   const queue = queuesByKey[activeKey] ?? []
@@ -1433,6 +1530,7 @@ export function useChatController(conversationId: number | null, options: ChatCo
     stop,
     branchAt,
     regenerate,
+    selectVariant,
     editAndResend,
     writeDraft,
     setWriteDraft,

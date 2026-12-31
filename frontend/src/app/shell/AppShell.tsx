@@ -20,6 +20,7 @@ import { DayCompletionFeedback } from '../../features/today/DayCompletionFeedbac
 import s from './shell.module.css'
 
 const SettingsDialog = lazy(() => import('../../features/settings/SettingsDialog').then(m => ({ default: m.SettingsDialog })))
+const GuidedTour = lazy(() => import('../../features/onboarding/GuidedTour').then(m => ({ default: m.GuidedTour })))
 const OnboardingDialog = lazy(() => import('../../features/onboarding/OnboardingDialog').then(m => ({ default: m.OnboardingDialog })))
 const ConflictDialog = lazy(() => import('../../features/sync/ConflictDialog').then(m => ({ default: m.ConflictDialog })))
 const Sidebar = lazy(() => import('./Sidebar').then(m => ({ default: m.Sidebar })))
@@ -111,7 +112,7 @@ function ChromeTopbar({ ready, showOffline, showRail }: { ready: boolean; showOf
     <div className={s.topbar}>
       <span className={s.mobileOnly}>
          <RDialog.Trigger asChild>
-           <IconButton label="打开导航" onClick={() => setMobileNav(true)}>
+           <IconButton label="打开导航" noTooltip onClick={() => setMobileNav(true)}>
              <Menu />
            </IconButton>
          </RDialog.Trigger>
@@ -202,15 +203,24 @@ export function AppShell() {
     commandOpen,
     settingsOpen,
     onboardingOpen,
+    onboardingMode,
     conflictsOpen,
   } = useShell()
+  const resolvedTheme = useThemeStore(st => st.resolvedTheme)
   const bgImage = useThemeStore(st => st.bgImage)
   const bgOpacity = useThemeStore(st => st.bgOpacity)
+  const integratedTitleBar = Boolean(getDesktopBridge()?.windowChrome?.integratedTitleBar)
   const [mobile, setMobile] = useState(() => window.innerWidth <= 820)
   const shellRef = useRef<HTMLDivElement>(null)
   const navOpen = mobile && mobileNavOpen
   const allowOfflineRoute = isOfflineFirstRoute(location.pathname)
   const showOfflinePill = Boolean(offlineSession || (!ready && allowOfflineRoute))
+
+  useEffect(() => {
+    if (!integratedTitleBar) return
+    const nextTheme = resolvedTheme === 'dark' ? 'dark' : 'light'
+    void getDesktopBridge()?.setTitleBarTheme?.(nextTheme)?.catch(() => undefined)
+  }, [integratedTitleBar, resolvedTheme])
 
   useEffect(() => {
     if (ready && offlineSession) {
@@ -277,6 +287,7 @@ export function AppShell() {
       data-quick-note={showRightRail && quickNotePinned ? 'pinned' : undefined}
       data-mobile-nav={mobileNavOpen ? 'open' : undefined}
       data-immersive={immersive || undefined}
+      data-desktop-titlebar={integratedTitleBar ? 'overlay' : undefined}
       data-lesson-focus={lessonFocus || undefined}
     >
       {bgImage && (
@@ -339,7 +350,7 @@ export function AppShell() {
       <Suspense fallback={null}>
         {commandOpen && <CommandPalette />}
         {settingsOpen && <SettingsDialog />}
-        {onboardingOpen && <OnboardingDialog />}
+        {onboardingOpen && (onboardingMode === 'tour' ? <GuidedTour /> : <OnboardingDialog />)}
         {conflictsOpen && <ConflictDialog />}
       </Suspense>
     </div>

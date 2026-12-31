@@ -1,6 +1,7 @@
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { MemoryRouter, useLocation } from 'react-router-dom'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { TooltipProvider } from '@radix-ui/react-tooltip'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import type { MaterialItem } from '../../services/materialApi'
@@ -77,6 +78,7 @@ function LocationEcho() {
   const loc = useLocation()
   return <div data-testid="location-echo">{loc.pathname + loc.search}</div>
 }
+const testQc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
 async function show(
   item: MaterialItem,
   route = '/materials',
@@ -84,12 +86,14 @@ async function show(
 ) {
   data.materials.set(item.id, item)
   await act(async () => root.render(
-    <MemoryRouter initialEntries={[route]}>
-      <TooltipProvider>
-        <MaterialReader material={item} projects={[]} semanticAvailable={false} {...callbacks} {...extra} />
-        <LocationEcho />
-      </TooltipProvider>
-    </MemoryRouter>,
+    <QueryClientProvider client={testQc}>
+      <MemoryRouter initialEntries={[route]}>
+        <TooltipProvider>
+          <MaterialReader material={item} projects={[]} semanticAvailable={false} {...callbacks} {...extra} />
+          <LocationEcho />
+        </TooltipProvider>
+      </MemoryRouter>
+    </QueryClientProvider>,
   ))
 }
 function click(text: string) {
@@ -162,6 +166,7 @@ it('renders PDF reflow GFM tables and KaTeX instead of leaking markdown syntax',
     '$$',
   ].join('\n'))
   await show(item)
+  await act(async () => click('提取文本'))
   expect(host.querySelector('[data-pdf-blocks="true"] table')).toBeTruthy()
   expect(host.querySelectorAll('[data-pdf-blocks="true"] th')).toHaveLength(3)
   expect(host.querySelectorAll('[data-pdf-blocks="true"] td')).toHaveLength(3)
@@ -175,6 +180,7 @@ it('renders PDF reflow GFM tables and KaTeX instead of leaking markdown syntax',
 
 it('renders inline emphasis in PDF reflow paragraphs instead of leaking markdown stars', async () => {
   await show(material(32, 'pdf', '[第 1 页]\n\n潮湿敏感等级见 **J-STD-020** 标准。'))
+  await act(async () => click('提取文本'))
   const body = host.querySelector('[data-pdf-blocks="true"]')!
   expect(body.innerHTML).toContain('<strong>J-STD-020</strong>')
   expect(body.textContent).not.toContain('**')
@@ -182,23 +188,25 @@ it('renders inline emphasis in PDF reflow paragraphs instead of leaking markdown
 
 it('jumps from a PDF reflow page marker to the original page in one click', async () => {
   await show(material(32, 'pdf', '[第 13 页]\n\n正文段落。'))
+  await act(async () => click('提取文本'))
   expect(host.querySelector('[data-testid="pdf"]')).toBeNull()
   await act(async () => click('看第 13 页原页'))
   expect(host.querySelector('[data-testid="pdf"]')?.getAttribute('data-page')).toBe('13')
 })
 
-it('scopes explicit view choices to each material and restores text for text-bearing PDFs', async () => {
+it('scopes explicit view choices to each material and defaults PDF/DOCX to original layout', async () => {
   await show(material(1))
+  expect(host.querySelector('[data-testid="pdf"]')?.textContent).toBe('1')
   await act(async () => click('提取文本'))
   expect(host.textContent).toContain('这份资料没有可显示的文字')
   await show(material(2))
   expect(host.querySelector('[data-testid="pdf"]')?.textContent).toBe('2')
   await show(material(3, 'pdf', '可读的提取正文'))
-  expect(host.querySelector('[data-testid="pdf"]')).toBeNull()
+  expect(host.querySelector('[data-testid="pdf"]')?.textContent).toBe('3')
+  await act(async () => click('提取文本'))
   expect(host.textContent).toContain('可读的提取正文')
-  await act(async () => click('原件 PDF'))
   await show(material(4, 'pdf', '另一份正文'))
-  expect(host.querySelector('[data-testid="pdf"]')).toBeNull()
+  expect(host.querySelector('[data-testid="pdf"]')?.textContent).toBe('4')
 })
 
 it('reveals a long markdown outline target before scrolling and resets its chunk on source switch', async () => {
@@ -448,6 +456,7 @@ it('loads persisted highlights and cancels one when its mark is clicked', async 
     }],
   })
   await show(material(20, 'pdf', text))
+  await act(async () => click('提取文本'))
   await act(async () => { await Promise.resolve() })
 
   expect(highlightApi.listHighlights).toHaveBeenCalledWith(20)
@@ -476,6 +485,7 @@ it('creates an amber highlight from a reading selection', async () => {
     created_at: '2026-11-01T00:00:00Z',
   })
   await show(material(21, 'pdf', text))
+  await act(async () => click('提取文本'))
 
   const body = host.querySelector('[data-material-prose-body="true"]') as HTMLElement
   const textNode = body.firstChild as Text
