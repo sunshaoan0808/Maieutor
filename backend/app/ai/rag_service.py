@@ -1421,6 +1421,7 @@ class RAGService:
                 return {
                     "enabled": settings.RAG_ENABLED,
                     "initialized": False,
+                    "backend": "postgresql_sql",
                     "total_chunks": 0,
                     "embedding_model": settings.RAG_EMBEDDING_MODEL,
                     "chunk_size": settings.RAG_CHUNK_SIZE,

@@ -59,7 +59,8 @@ class RAGServiceStatusTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_uninitialized_status_explains_fallback(self):
         rag = RAGService()
-        status = await rag.get_status(user_id=99)
+        with patch("app.ai.rag_service._is_public_deployment", return_value=False):
+            status = await rag.get_status(user_id=99)
 
         self.assertTrue(status["initialized"])
         self.assertEqual(status["backend"], "postgresql_sql")
@@ -76,9 +77,10 @@ class RAGServiceStatusTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(RAGService._looks_like_dimension_mismatch(mismatch))
         rag.mark_vector_incompatible(mismatch, user_id=7)
         rag.mark_vector_incompatible(mismatch, user_id=8)
-        items = await rag.retrieve("hello", user_id=7)
-        again = await rag.retrieve("hello", user_id=8)
-        status = await rag.get_status(user_id=7)
+        with patch("app.ai.rag_service._is_public_deployment", return_value=False):
+            items = await rag.retrieve("hello", user_id=7)
+            again = await rag.retrieve("hello", user_id=8)
+            status = await rag.get_status(user_id=7)
 
         # Dimension mismatch triggers one lifecycle reset request and pauses vector use.
         self.assertEqual((items, again), ([], []))
