@@ -279,6 +279,7 @@ function RoadmapContent() {
   }
   const legacyMaterialsJump = params.get('tab') === 'materials'
   const masteryRef = useRef<HTMLElement | null>(null)
+  const detailRef = useRef<HTMLDivElement | null>(null)
   useEffect(() => {
     if (legacyMaterialsJump) {
       masteryRef.current?.scrollIntoView?.({ behavior: prefersReducedMotion() ? 'auto' : 'smooth', block: 'start' })
@@ -294,6 +295,19 @@ function RoadmapContent() {
   })
   const data = query.data
   const activeNode = useMemo(() => findRoadmapNode(data, selected), [data, selected])
+  const isActiveCurrentFocus = Boolean(
+    activeNode && activeNode.key === (data?.summary.next_node_key ?? data?.stages[0]?.nodes[0]?.key),
+  )
+  const activePrimaryLabel = activeNode
+    ? (activeNode.review_due ? tr('去复习') : tr(activeNode.action.label))
+    : ''
+  const activePrimaryPath = activeNode ? resolveRoadmapNodeActionPath(activeNode) : '/'
+  const scrollToDetails = () => {
+    detailRef.current?.scrollIntoView?.({
+      behavior: prefersReducedMotion() ? 'auto' : 'smooth',
+      block: 'start',
+    })
+  }
   const routeOptions = useMemo(() => {
     if (!data) return []
     return [
@@ -386,12 +400,35 @@ function RoadmapContent() {
                 scopeKey={`${choice}:${data.goal?.id ?? 'dir'}`}
                 onSelect={key => setSelected(key)}
               />
-              <div className={s.detailColumn}>
+              {activeNode && (
+                <div
+                  className={s.mobileNodeBar}
+                  data-mobile-node-bar="true"
+                  role="region"
+                  aria-label={isActiveCurrentFocus ? tr('当前重点') : tr('正在查看')}
+                >
+                  <div className={s.mobileNodeInfo}>
+                    <span className={s.mobileNodeEyebrow}>
+                      {isActiveCurrentFocus ? tr('当前重点') : tr('正在查看')}
+                    </span>
+                    <strong className={s.mobileNodeTitle}>{activeNode.title}</strong>
+                  </div>
+                  <div className={s.mobileNodeActions}>
+                    <Button size="sm" variant="secondary" onClick={scrollToDetails}>
+                      {tr('查看详情')}
+                    </Button>
+                    <Button size="sm" variant="primary" onClick={() => navigate(activePrimaryPath)}>
+                      {activePrimaryLabel} <ArrowRight size={14} aria-hidden="true" />
+                    </Button>
+                  </div>
+                </div>
+              )}
+              <div ref={detailRef} className={s.detailColumn}>
                 {activeNode && (
                   <NodeDetails
                     node={activeNode}
                     roadmap={data}
-                    isCurrentFocus={activeNode.key === (data.summary.next_node_key ?? data.stages[0]?.nodes[0]?.key)}
+                    isCurrentFocus={isActiveCurrentFocus}
                     onNavigate={navigate}
                   />
                 )}

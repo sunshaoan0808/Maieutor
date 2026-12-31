@@ -329,6 +329,7 @@ export interface SendMessageStreamCallbacks {
   onThinkingDelta?: (text: string) => void
   onPomodoroStarted?: (pomodoro: CoachStartedPomodoro) => void
   onTitleUpdated?: (title: string, conversationId?: number) => void
+  onTurnMetrics?: (metrics: { elapsed_ms: number }) => void
 }
 
 export interface SendMessageStreamParams {
@@ -399,6 +400,7 @@ export async function sendMessageStream({
     onThinkingDelta,
     onPomodoroStarted,
     onTitleUpdated,
+    onTurnMetrics,
   } = callbacks
   const session = captureApiSession()
   try {
@@ -605,6 +607,10 @@ export async function sendMessageStream({
         }
         if (parsed.type === 'conversation_title' && typeof parsed.title === 'string' && parsed.title.trim()) {
           onTitleUpdated?.(parsed.title.trim(), typeof parsed.conversation_id === 'number' ? parsed.conversation_id : undefined)
+          return null
+        }
+        if (parsed.type === 'turn_metrics' && typeof parsed.elapsed_ms === 'number' && Number.isFinite(parsed.elapsed_ms)) {
+          onTurnMetrics?.({ elapsed_ms: Math.max(0, Math.round(parsed.elapsed_ms)) })
           return null
         }
         if (parsed.type === 'steer_applied') {

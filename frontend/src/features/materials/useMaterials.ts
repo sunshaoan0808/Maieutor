@@ -951,7 +951,8 @@ export function useMaterialsLibrary(options: { subscribeUploadBatch?: boolean } 
       await deleteMaterial(m.id)
       qc.setQueryData<MaterialItem[]>(qk.materials, prev => (prev ?? []).filter(x => x.id !== m.id))
       qc.removeQueries({ queryKey: detailKey(m.id) })
-      // Deleting a material also removes its goals, chapters and tasks.
+      // Deleting a material preserves goals and tasks, but clears any linked
+      // material_id/material_title on those goals; refresh goals cache so UI updates.
       void qc.invalidateQueries({ queryKey: ['goals'] })
       void qc.invalidateQueries({ queryKey: qk.dashboard })
       void qc.invalidateQueries({ queryKey: ['rag', 'health'] })
@@ -1146,6 +1147,7 @@ export function useMaterialsLibrary(options: { subscribeUploadBatch?: boolean } 
       }
       if (deleted.size > 0) {
         qc.setQueryData<MaterialItem[]>(qk.materials, prev => (prev ?? []).filter(x => !deleted.has(x.id)))
+        void qc.invalidateQueries({ queryKey: ['goals'] })
         void qc.invalidateQueries({ queryKey: qk.projects })
         void qc.invalidateQueries({ queryKey: qk.dashboard })
         void qc.invalidateQueries({ queryKey: ['rag', 'health'] })

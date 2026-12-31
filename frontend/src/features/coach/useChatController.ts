@@ -707,6 +707,7 @@ export function useChatController(conversationId: number | null, options: ChatCo
       const controller = new AbortController()
       const scope = captureApiSession()
       const turnStartedAt = Date.now()
+      let serverElapsedMs: number | undefined
       abortRef.current = controller
       sendingRef.current = true
       busyRef.current = true
@@ -925,7 +926,9 @@ export function useChatController(conversationId: number | null, options: ChatCo
         if (activeConvId !== undefined) writeStoredFailedPrompt(scope.userId, convKey(activeConvId), null)
         if (attached()) setRecoverablePrompt(null)
       }
-      const elapsedMs = Math.max(0, Date.now() - turnStartedAt)
+      const elapsedMs = serverElapsedMs !== undefined
+        ? serverElapsedMs
+        : Math.max(0, Date.now() - turnStartedAt)
       const next: ChatMessage[] = restore ? original : acc || !wasSoftSteer || expected.length || roadmapPath ? [...history, {
         role: 'assistant' as const,
         content: acc,
@@ -1158,6 +1161,11 @@ export function useChatController(conversationId: number | null, options: ChatCo
               setConversationTitle(nextTitle)
             }
             void qc.invalidateQueries({ queryKey: ['conversations'] })
+          },
+          onTurnMetrics: metrics => {
+            if (alive() && metrics.elapsed_ms > 0) {
+              serverElapsedMs = metrics.elapsed_ms
+            }
           },
           onDone: () => {
             if (!alive()) return

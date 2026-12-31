@@ -20,15 +20,17 @@ import {
   GitCompareArrows,
   Image as ImageIcon,
   Maximize2,
+  Minus,
   Plus,
   Redo2,
   Trash2,
   Undo2,
   X,
 } from 'lucide-react'
+import { tr } from '../i18n'
 import { extractMaterialIdFromImageUrl } from './FigureExplainBlock'
 import { ImageLightbox } from './ImageLightbox'
-import { useDiagramWheel, zoomAround } from './diagramZoom'
+import { pinchTransform, useDiagramWheel, zoomAround } from './diagramZoom'
 import {
   addChildMindmapNode,
   addSiblingMindmapNode,
@@ -42,6 +44,8 @@ export type MindmapLayoutMode = 'balanced' | 'right'
 
 export interface MindmapCanvasHandle {
   fitView: () => void
+  zoomIn: () => void
+  zoomOut: () => void
 }
 
 export interface MindmapNode {
@@ -1174,6 +1178,8 @@ export const MindmapCanvas = forwardRef<
   const transformRef = useRef({ x: 0, y: 0, scale: 1 })
   const [transform, setTransform] = useState({ x: 0, y: 0, scale: 1 })
   const [dragging, setDragging] = useState(false)
+  const activePointersRef = useRef<Map<number, { x: number; y: number }>>(new Map())
+  const pinchingRef = useRef(false)
   const dragRef = useRef<{ pointerId: number; lastX: number; lastY: number; moved: boolean } | null>(null)
   const suppressNodeClick = useRef(false)
   const lastSizeRef = useRef<{ w: number; h: number }>({ w: 0, h: 0 })
@@ -1403,7 +1409,20 @@ export const MindmapCanvas = forwardRef<
     [applyTransform],
   )
 
-  useImperativeHandle(ref, () => ({ fitView }), [fitView])
+  const zoomByCenter = useCallback(
+    (factor: number) => {
+      const el = viewportRef.current
+      const cx = (el?.clientWidth || 720) / 2
+      const cy = (el?.clientHeight || 440) / 2
+      zoomAt(factor, cx, cy)
+    },
+    [zoomAt],
+  )
+
+  const zoomIn = useCallback(() => zoomByCenter(1.22), [zoomByCenter])
+  const zoomOut = useCallback(() => zoomByCenter(1 / 1.22), [zoomByCenter])
+
+  useImperativeHandle(ref, () => ({ fitView, zoomIn, zoomOut }), [fitView, zoomIn, zoomOut])
 
   useLayoutEffect(() => {
     const modeKey = `${mode}:${expanded}`
@@ -1439,41 +1458,97 @@ export const MindmapCanvas = forwardRef<
     if (e.button === 1) e.preventDefault()
   }
 
+  const capturePointerSafe = (el: HTMLDivElement, pointerId: number) => {
+    try {
+      if (typeof el.hasPointerCapture === 'function' && el.hasPointerCapture(pointerId)) return
+      if (typeof el.setPointerCapture === 'function') el.setPointerCapture(pointerId)
+    } catch {
+      // Ignore synthetic/unsupported capture contexts
+    }
+  }
+
+  const releasePointerSafe = (el: HTMLDivElement, pointerId: number) => {
+    try {
+      if (typeof el.hasPointerCapture === 'function' && el.hasPointerCapture(pointerId)) {
+        el.releasePointerCapture(pointerId)
+      }
+    } catch {
+      // Ignore synthetic/unsupported capture contexts
+    }
+  }
+
   const onPointerDown = (e: PointerEvent<HTMLDivElement>) => {
     if ((e.target as HTMLElement | null)?.closest('[data-mm-interactive="true"]')) return
-    if (e.button !== 0 && e.button !== 1) return
-    if (e.button === 1) {
-      e.preventDefault()
-      try {
-        e.currentTarget.setPointerCapture(e.pointerId)
-      } catch {
-        // Ignore synthetic/unsupported capture contexts
+    if (e.pointerType !== 'touch' && e.button !== 0 && e.button !== 1) return
+
+    const pointerId = typeof e.pointerId === 'number' ? e.pointerId : 0
+    const pointers = activePointersRef.current
+    pointers.set(pointerId, { x: e.clientX, y: e.clientY })
+
+    if (pointers.size === 1) {
+      if (e.button === 1) {
+        e.preventDefault()
+        capturePointerSafe(e.currentTarget, pointerId)
+        setDragging(true)
       }
-      setDragging(true)
+      // IMPORTANT: Do NOT call setPointerCapture on button=0 / 1st touch pointerdown!
+      // Capturing immediately retargets pointerup/click/dblclick to the viewport div
+      // in real browsers, swallowing clicks on child SVG mindmap nodes.
+      // Capture is deferred to onPointerMove once pointer travel exceeds 4px.
+      dragRef.current = { pointerId, lastX: e.clientX, lastY: e.clientY, moved: false }
+      return
     }
-    // IMPORTANT: Do NOT call setPointerCapture on button=0 pointerdown!
-    // Capturing immediately retargets pointerup/click/dblclick to the viewport div
-    // in real browsers, swallowing clicks on child SVG mindmap nodes.
-    // Capture is deferred to onPointerMove once pointer travel exceeds 4px.
-    dragRef.current = { pointerId: e.pointerId, lastX: e.clientX, lastY: e.clientY, moved: false }
+
+    // Two or more pointers active -> enter pinch-zoom mode immediately
+    pinchingRef.current = true
+    dragRef.current = null
+    setDragging(true)
+    for (const pid of pointers.keys()) {
+      capturePointerSafe(e.currentTarget, pid)
+    }
   }
 
   const onPointerMove = (e: PointerEvent<HTMLDivElement>) => {
+    const pointerId = typeof e.pointerId === 'number' ? e.pointerId : 0
+    const pointers = activePointersRef.current
+    if (!pointers.has(pointerId)) return
+
+    if (pointers.size >= 2) {
+      const entries = [...pointers.entries()]
+      const [idA, prevA] = entries[0]
+      const [idB, prevB] = entries[1]
+      const nextPt = { x: e.clientX, y: e.clientY }
+      pointers.set(pointerId, nextPt)
+
+      if (pointerId === idA || pointerId === idB) {
+        const nextA = pointerId === idA ? nextPt : prevA
+        const nextB = pointerId === idB ? nextPt : prevB
+        const rect = e.currentTarget.getBoundingClientRect()
+        const next = pinchTransform(
+          transformRef.current,
+          prevA,
+          prevB,
+          nextA,
+          nextB,
+          rect,
+          MIN_SCALE,
+          MAX_SCALE,
+        )
+        applyTransform(next)
+      }
+      return
+    }
+
+    pointers.set(pointerId, { x: e.clientX, y: e.clientY })
     const d = dragRef.current
-    if (!d || d.pointerId !== e.pointerId) return
+    if (!d || d.pointerId !== pointerId) return
     const dx = e.clientX - d.lastX
     const dy = e.clientY - d.lastY
     if (!d.moved && Math.hypot(dx, dy) < 4) return
     if (!d.moved) {
       d.moved = true
       setDragging(true)
-      try {
-        if (!e.currentTarget.hasPointerCapture(e.pointerId)) {
-          e.currentTarget.setPointerCapture(e.pointerId)
-        }
-      } catch {
-        // Ignore synthetic/unsupported capture contexts
-      }
+      capturePointerSafe(e.currentTarget, pointerId)
     }
     d.lastX = e.clientX
     d.lastY = e.clientY
@@ -1482,22 +1557,34 @@ export const MindmapCanvas = forwardRef<
   }
 
   const onPointerUp = (e: PointerEvent<HTMLDivElement>) => {
+    const pointerId = typeof e.pointerId === 'number' ? e.pointerId : 0
+    const pointers = activePointersRef.current
+    const wasTracked = pointers.delete(pointerId)
     const d = dragRef.current
-    if (!d || d.pointerId !== e.pointerId) return
-    if (d.moved) {
+    if (!wasTracked && (!d || d.pointerId !== pointerId)) return
+
+    releasePointerSafe(e.currentTarget, pointerId)
+
+    if (pinchingRef.current || d?.moved) {
       suppressNodeClick.current = true
       window.setTimeout(() => {
         suppressNodeClick.current = false
       }, 0)
     }
-    dragRef.current = null
-    setDragging(false)
-    try {
-      if (e.currentTarget.hasPointerCapture(e.pointerId)) {
-        e.currentTarget.releasePointerCapture(e.pointerId)
-      }
-    } catch {
-      // Ignore synthetic/unsupported capture contexts
+
+    if (pointers.size === 1) {
+      // Seamlessly re-anchor remaining finger to single-pointer pan with zero jump
+      const [[remId, remPt]] = [...pointers.entries()]
+      pinchingRef.current = false
+      dragRef.current = { pointerId: remId, lastX: remPt.x, lastY: remPt.y, moved: true }
+      setDragging(true)
+      return
+    }
+
+    if (pointers.size === 0) {
+      pinchingRef.current = false
+      dragRef.current = null
+      setDragging(false)
     }
   }
 
@@ -1539,6 +1626,7 @@ export const MindmapCanvas = forwardRef<
       onPointerMove={onPointerMove}
       onPointerUp={onPointerUp}
       onPointerCancel={onPointerUp}
+      onLostPointerCapture={onPointerUp}
     >
       <svg
         className={s.svg}
@@ -1930,13 +2018,13 @@ export const MindmapCanvas = forwardRef<
         </g>
       </svg>
 
-      {(relations.length > 0 || (editable && (canUndo || canRedo))) && (
-        <div className={s.bottomLeftBar} data-mm-interactive="true">
+      <div className={s.bottomDock}>
+        <div className={s.bottomLeftBar}>
           {relations.length > 0 && (
             <button
               type="button"
               className={s.relToggle}
-              style={{ position: 'static' }}
+              data-mm-interactive="true"
               data-active={showRelations || undefined}
               onClick={() => setShowRelations(v => !v)}
               title={showRelations ? '隐藏跨分支关联线' : '显示跨分支关联线'}
@@ -1946,7 +2034,7 @@ export const MindmapCanvas = forwardRef<
             </button>
           )}
           {editable && (canUndo || canRedo) && (
-            <div className={s.historyPill} role="group" aria-label="撤销与重做">
+            <div className={s.historyPill} data-mm-interactive="true" role="group" aria-label="撤销与重做">
               {onUndo && (
                 <button
                   type="button"
@@ -1973,8 +2061,59 @@ export const MindmapCanvas = forwardRef<
               )}
             </div>
           )}
+          {!(relations.length > 0 || (editable && (canUndo || canRedo))) && (
+            <span className={`${s.hint} ${s.hintTouch}`}>
+              {tr('双指缩放 · 单指拖动')}
+            </span>
+          )}
         </div>
-      )}
+
+        <div className={s.bottomRightBar}>
+          <span className={`${s.hint} ${s.hintDesktop}`}>
+            {editable
+              ? tr('双击改字 · Tab 子节点 · Enter 同级')
+              : tr('双击节点可编辑 · 滚轮缩放')}
+          </span>
+          <div
+            className={s.zoomPill}
+            data-mm-interactive="true"
+            role="group"
+            aria-label={tr('视图控制')}
+          >
+            <button
+              type="button"
+              className={s.zoomBtn}
+              onClick={zoomOut}
+              disabled={transform.scale <= MIN_SCALE + 1e-3}
+              aria-label={tr('缩小')}
+              title={tr('缩小')}
+            >
+              <Minus size={14} strokeWidth={1.7} aria-hidden />
+            </button>
+            <span className={s.zoomSep} aria-hidden />
+            <button
+              type="button"
+              className={s.zoomPctBtn}
+              onClick={fitView}
+              aria-label={tr('适应屏幕')}
+              title={tr('点击适应屏幕')}
+            >
+              {`${Math.round(transform.scale * 100)}%`}
+            </button>
+            <span className={s.zoomSep} aria-hidden />
+            <button
+              type="button"
+              className={s.zoomBtn}
+              onClick={zoomIn}
+              disabled={transform.scale >= MAX_SCALE - 1e-3}
+              aria-label={tr('放大')}
+              title={tr('放大')}
+            >
+              <Plus size={14} strokeWidth={1.7} aria-hidden />
+            </button>
+          </div>
+        </div>
+      </div>
 
       {editable && selectedNode && selectedLayoutItem && !editingNode && !editingDetailNode && (() => {
         const vpW = viewportRef.current?.clientWidth || 720
@@ -2231,12 +2370,6 @@ export const MindmapCanvas = forwardRef<
           onClose={() => setLightboxOpen(false)}
         />
       )}
-
-      <span className={s.hint}>
-        {editable
-          ? `双击改字 · Tab 子节点 · Enter 同级 · ${Math.round(transform.scale * 100)}%`
-          : `双击节点可编辑 · 滚轮缩放 · ${Math.round(transform.scale * 100)}%`}
-      </span>
     </div>
   )
 })

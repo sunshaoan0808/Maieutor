@@ -2305,7 +2305,10 @@ async def execute_agent_write_draft(db: AsyncSession, user_id: int, intent: str,
             Goal.user_id == user_id, Goal.status == "active"
         ).order_by(Goal.updated_at.desc(), Goal.id.desc()))).all()
         owned_goals = {int(g.id): g for g in goals}
-        chosen_goal = goals[0] if goals else None
+        # Never implicitly attach daily-plan tasks to a material-bound goal:
+        # deleting that unrelated material cascades to its material-bound goals.
+        standalone_goals = [g for g in goals if g.material_id is None]
+        chosen_goal = standalone_goals[0] if standalone_goals else None
         day_to_lines: dict[date, list[str]] = {}
         created_items: list[dict[str, Any]] = []
         skipped_items: list[dict[str, Any]] = []

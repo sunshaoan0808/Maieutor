@@ -2538,7 +2538,7 @@ export function MaterialsPage() {
         title={deletingFolder ? `删除文件夹「${deletingFolder.name}」？` : '删除文件夹？'}
         description={
           deletingFolder
-            ? `文件夹内共 ${deletingFolder.totalCount} 份资料将一并删除，检索索引和对应学习目标也会移除，无法恢复。`
+            ? `文件夹内共 ${deletingFolder.totalCount} 份资料及检索索引将一并删除，无法恢复。你的笔记、学习目标和任务都会保留。`
             : ''
         }
         confirmLabel="删除"
@@ -2665,7 +2665,7 @@ export function MaterialsPage() {
         title="删除这份资料？"
         description={
           deletingMaterial
-            ? `「${parseMaterialPath(deletingMaterial.title).name}」及其检索索引将被删除，无法恢复。`
+            ? `「${parseMaterialPath(deletingMaterial.title).name}」及其检索索引和章节将被删除，无法恢复。你的笔记、学习目标和任务都会保留。`
             : ''
         }
         confirmLabel="删除"

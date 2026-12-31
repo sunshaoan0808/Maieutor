@@ -40,7 +40,7 @@ class Material(Base):
 
     # 关联关系
     chapters = relationship("Chapter", back_populates="material", cascade="all, delete-orphan")
-    goals = relationship("Goal", back_populates="material", cascade="all, delete-orphan")
+    goals = relationship("Goal", back_populates="material")
     notes = relationship("Note", back_populates="material")
 
 

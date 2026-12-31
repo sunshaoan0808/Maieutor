@@ -427,6 +427,7 @@ def _digest_result(name: str, value: Any) -> str:
         'search_conversations': '历史对话', 'get_review_queue': '复习项',
         'search_concepts': '概念', 'get_study_stats': '学习统计',
         'web_search': '网页', 'read_material': '资料内容',
+        'read_distilled_knowledge': '已蒸馏知识地图',
         'fetch_url': '网页正文',
         'list_material_images': '资料配图',
         'inspect_material_image': '资料原图',
@@ -571,6 +572,23 @@ def _digest_result(name: str, value: Any) -> str:
             f'目录总览：{int(mat_sum.get("total_matched") or 0)} 份资料，'
             f'{int(note_sum.get("total_matched") or 0)} 篇笔记'
         )
+    if name == 'read_distilled_knowledge':
+        scope = str(value.get('scope') or 'index')
+        if value.get('status') in ('not_found', 'empty'):
+            return f'{label}：{str(value.get("message") or "未找到已蒸馏内容")[:120]}'
+        if scope == 'index':
+            mats = value.get('materials') or []
+            folders = value.get('folders') or []
+            return f'{label}（目录）：{len(mats)} 份资料，{len(folders)} 个文件夹骨架'
+        if scope == 'folder':
+            fp = ' '.join(str(value.get('folder_path') or '').split())[:60]
+            return f'{label}（文件夹「{fp}」）：{len(value.get("mental_models") or [])} 条心智模型'
+        if scope == 'chapter':
+            ct = ' '.join(str(value.get('chapter_title') or value.get('material_title') or '').split())[:60]
+            return f'{label}（{ct}）：{len(value.get("concepts") or [])} 个核心知识点'
+        title = ' '.join(str(value.get('title') or '').split())[:60]
+        summary = ' '.join(str(value.get('summary_index') or '').split())[:120]
+        return f'{label}（{title or scope}）：{summary or "已返回结果"}'
     if name == 'read_note':
         title = ' '.join(str(value.get('title') or '').split())[:60]
         return f'已读取笔记：《{title}》' if title else '已读取笔记全文'

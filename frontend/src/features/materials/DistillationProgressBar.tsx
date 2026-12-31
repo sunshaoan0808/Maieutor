@@ -1,7 +1,9 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
+import { useInRouterContext, useNavigate } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import {
+  ArrowUpRight,
   Ban,
   CheckCircle2,
   ChevronDown,
@@ -37,9 +39,15 @@ import {
   triggerMaterialDistillation,
   type BookDistillationProgress,
   type ChapterDistillationProgress,
+  type DistillationDifficultyTier,
   type DistillationUpgradeStatus,
+  type FolderCollectionMode,
   type FolderDistillationOverview,
+  type FolderSourceProfile,
+  type FolderSynthesis,
   type MaterialDistillationOverview,
+  type PerspectiveTension,
+  type TopicRoutingEntry,
 } from '../../services/materialApi'
 import { toast } from '../../ui'
 import s from './distillationProgress.module.css'
@@ -1215,30 +1223,199 @@ interface ConceptCardItem {
   counterexample?: { text?: string; origin?: string } | null
 }
 
+interface ResolvedDifficultyProfile {
+  tier: DistillationDifficultyTier | null
+  concept_depth?: string
+  exercise_difficulty?: string
+  audience_hint?: string
+}
+
+function normalizeDifficultyTier(raw: unknown): DistillationDifficultyTier | null {
+  if (raw === 'foundation' || raw === 'intermediate' || raw === 'advanced' || raw === 'mixed') {
+    return raw
+  }
+  return null
+}
+
+export function difficultyTierLabel(tier: DistillationDifficultyTier): string {
+  switch (tier) {
+    case 'foundation':
+      return tr('基础入门')
+    case 'intermediate':
+      return tr('中阶进阶')
+    case 'advanced':
+      return tr('拔高拓展')
+    case 'mixed':
+      return tr('阶梯综合')
+  }
+}
+
+function parseDifficultyProfile(raw: unknown): ResolvedDifficultyProfile | null {
+  if (!raw || typeof raw !== 'object') return null
+  const obj = raw as Record<string, unknown>
+  const tier = normalizeDifficultyTier(obj.tier)
+  const concept_depth = typeof obj.concept_depth === 'string' ? obj.concept_depth.trim() : ''
+  const exercise_difficulty = typeof obj.exercise_difficulty === 'string' ? obj.exercise_difficulty.trim() : ''
+  const audience_hint = typeof obj.audience_hint === 'string' ? obj.audience_hint.trim() : ''
+  if (!tier && !concept_depth && !exercise_difficulty && !audience_hint) return null
+  return {
+    tier,
+    ...(concept_depth ? { concept_depth } : {}),
+    ...(exercise_difficulty ? { exercise_difficulty } : {}),
+    ...(audience_hint ? { audience_hint } : {}),
+  }
+}
+
+function resolveMaterialDifficultyProfile(
+  overview?: MaterialDistillationOverview | null,
+): ResolvedDifficultyProfile | null {
+  if (!overview) return null
+  const bookObj = (overview.book ?? null) as Record<string, unknown> | null
+  const bookPayload = (bookObj?.payload ?? null) as Record<string, unknown> | null
+  const docObj = (overview.document ?? null) as Record<string, unknown> | null
+  const docPayload = (docObj?.payload ?? null) as Record<string, unknown> | null
+  const examObj = (overview.exam ?? null) as Record<string, unknown> | null
+  const examPayload = (examObj?.payload ?? null) as Record<string, unknown> | null
+
+  const candidates = [
+    overview.difficulty_profile,
+    overview.book_skeleton?.difficulty_profile,
+    overview.document_skeleton?.difficulty_profile,
+    bookObj?.difficulty_profile,
+    bookPayload?.difficulty_profile,
+    docObj?.difficulty_profile,
+    docPayload?.difficulty_profile,
+    examPayload?.difficulty_profile,
+  ]
+  for (const candidate of candidates) {
+    const parsed = parseDifficultyProfile(candidate)
+    if (parsed) return parsed
+  }
+  return null
+}
+
+function resolveCollectionMode(overview: FolderDistillationOverview): FolderCollectionMode | null {
+  const folderPayload = (overview.folder?.payload as Record<string, unknown> | undefined) ?? {}
+  const raw = overview.folder_synthesis?.collection_mode ?? folderPayload.collection_mode
+  if (raw === 'sequential_chapters' || raw === 'parallel_multi_source' || raw === 'mixed') {
+    return raw
+  }
+  return null
+}
+
+function collectionModeLabel(mode: FolderCollectionMode | null): string | null {
+  if (mode === 'parallel_multi_source') return tr('多书互补合集')
+  if (mode === 'mixed') return tr('多源混合合集')
+  return null
+}
+
+function RouterMaterialJumpButton({
+  to,
+  className,
+  title,
+  children,
+}: {
+  to: string
+  className?: string
+  title?: string
+  children: ReactNode
+}) {
+  const navigate = useNavigate()
+  return (
+    <button
+      type="button"
+      className={className}
+      title={title}
+      onClick={() => navigate(to)}
+    >
+      {children}
+    </button>
+  )
+}
+
+function MaterialJumpLink({
+  materialId,
+  chapterId,
+  className,
+  title,
+  children,
+}: {
+  materialId: number
+  chapterId?: number | null
+  className?: string
+  title?: string
+  children: ReactNode
+}) {
+  const inRouter = useInRouterContext()
+  const hasValidMaterial = Number.isFinite(materialId) && materialId > 0
+  if (!hasValidMaterial) {
+    return <span className={className}>{children}</span>
+  }
+  const hasChapter = typeof chapterId === 'number' && Number.isFinite(chapterId) && chapterId > 0
+  const to = hasChapter ? `/materials?id=${materialId}&chapter=${chapterId}` : `/materials?id=${materialId}`
+  const tooltip = title || tr('打开资料')
+  if (inRouter) {
+    return (
+      <RouterMaterialJumpButton to={to} className={className} title={tooltip}>
+        {children}
+      </RouterMaterialJumpButton>
+    )
+  }
+  return (
+    <a href={to} className={className} title={tooltip}>
+      {children}
+    </a>
+  )
+}
+
 function SkeletonPreviewDrawer({
   book,
   doc,
   exam,
+  difficultyProfile,
+  folderSynthesis,
 }: {
   book?: Record<string, unknown> | null
   doc?: Record<string, unknown> | null
   exam?: Record<string, unknown> | null
+  difficultyProfile?: ResolvedDifficultyProfile | null
+  folderSynthesis?: FolderSynthesis | null
 }) {
+  const [expanded, setExpanded] = useState<Record<string, boolean>>({})
+  const toggleSection = (key: string) => {
+    setExpanded(prev => ({ ...prev, [key]: !prev[key] }))
+  }
+
   const bookPayload = (book?.payload as Record<string, unknown> | undefined) ?? {}
   const docPayload = (doc?.payload as Record<string, unknown> | undefined) ?? {}
   const examPayload = (exam?.payload as Record<string, unknown> | undefined) ?? {}
+  const synth = folderSynthesis ?? null
+
+  const resolvedDifficulty =
+    difficultyProfile
+    ?? parseDifficultyProfile(book?.difficulty_profile)
+    ?? parseDifficultyProfile(bookPayload.difficulty_profile)
+    ?? parseDifficultyProfile(doc?.difficulty_profile)
+    ?? parseDifficultyProfile(docPayload.difficulty_profile)
+    ?? parseDifficultyProfile(examPayload.difficulty_profile)
 
   const summary =
-    String(book?.summary_index ?? doc?.summary_index ?? exam?.summary_index ?? '').trim()
+    String(book?.summary_index ?? synth?.summary_index ?? doc?.summary_index ?? exam?.summary_index ?? '').trim()
   const mentalModels = Array.isArray(bookPayload.mental_models)
     ? (bookPayload.mental_models as MentalModelItem[])
-    : []
+    : Array.isArray(synth?.mental_models)
+      ? (synth.mental_models as MentalModelItem[])
+      : []
   const conceptChain = Array.isArray(bookPayload.concept_chain)
     ? (bookPayload.concept_chain as string[]).filter(Boolean)
-    : []
+    : Array.isArray(synth?.concept_chain)
+      ? synth.concept_chain.filter(Boolean)
+      : []
   const honestLimits = Array.isArray(bookPayload.honest_limits)
     ? (bookPayload.honest_limits as string[]).filter(Boolean)
-    : []
+    : Array.isArray(synth?.honest_limits)
+      ? synth.honest_limits.filter(Boolean)
+      : []
   const docConcepts = Array.isArray(docPayload.concepts)
     ? (docPayload.concepts as ConceptCardItem[])
     : []
@@ -1249,19 +1426,317 @@ function SkeletonPreviewDrawer({
     ? (examPayload.examiner_traps as string[]).filter(Boolean)
     : []
 
-  if (!summary && !mentalModels.length && !docConcepts.length && !heuristics.length && !traps.length) {
+  const rawSourceProfiles = Array.isArray(synth?.source_profiles)
+    ? synth.source_profiles
+    : Array.isArray(bookPayload.source_profiles)
+      ? (bookPayload.source_profiles as FolderSourceProfile[])
+      : []
+  const sourceProfiles = rawSourceProfiles.filter(
+    (item): item is FolderSourceProfile => Boolean(item && typeof item === 'object' && item.title),
+  )
+
+  const rawTopicRouting = Array.isArray(synth?.topic_routing_map)
+    ? synth.topic_routing_map
+    : Array.isArray(bookPayload.topic_routing_map)
+      ? (bookPayload.topic_routing_map as TopicRoutingEntry[])
+      : []
+  const topicRoutingMap = rawTopicRouting.filter(
+    (item): item is TopicRoutingEntry =>
+      Boolean(
+        item
+        && typeof item === 'object'
+        && item.topic
+        && Array.isArray(item.recommended_sources)
+        && item.recommended_sources.length > 0,
+      ),
+  )
+
+  const rawPerspectives = Array.isArray(synth?.perspectives_and_tensions)
+    ? synth.perspectives_and_tensions
+    : Array.isArray(bookPayload.perspectives_and_tensions)
+      ? (bookPayload.perspectives_and_tensions as PerspectiveTension[])
+      : []
+  const perspectivesAndTensions = rawPerspectives.filter(
+    (item): item is PerspectiveTension =>
+      Boolean(
+        item
+        && typeof item === 'object'
+        && item.topic
+        && ((Array.isArray(item.viewpoints) && item.viewpoints.length > 0) || Boolean(item.synthesis)),
+      ),
+  )
+
+  if (
+    !summary
+    && !resolvedDifficulty
+    && !mentalModels.length
+    && !docConcepts.length
+    && !heuristics.length
+    && !traps.length
+    && !sourceProfiles.length
+    && !topicRoutingMap.length
+    && !perspectivesAndTensions.length
+  ) {
     return null
+  }
+
+  const DEFAULT_CARDS_LIMIT = 6
+  const DEFAULT_TRAPS_LIMIT = 5
+  const DEFAULT_LIMITS_LIMIT = 4
+
+  const visibleSourceProfiles = expanded.sourceProfiles
+    ? sourceProfiles
+    : sourceProfiles.slice(0, DEFAULT_CARDS_LIMIT)
+  const visibleTopicRouting = expanded.topicRouting
+    ? topicRoutingMap
+    : topicRoutingMap.slice(0, DEFAULT_CARDS_LIMIT)
+  const visiblePerspectives = expanded.perspectives
+    ? perspectivesAndTensions
+    : perspectivesAndTensions.slice(0, DEFAULT_CARDS_LIMIT)
+  const visibleModels = expanded.mentalModels ? mentalModels : mentalModels.slice(0, DEFAULT_CARDS_LIMIT)
+  const visibleChain = expanded.conceptChain ? conceptChain : conceptChain.slice(0, DEFAULT_CARDS_LIMIT)
+  const visibleDocConcepts = expanded.docConcepts ? docConcepts : docConcepts.slice(0, DEFAULT_CARDS_LIMIT)
+  const visibleHeuristics = expanded.heuristics ? heuristics : heuristics.slice(0, DEFAULT_CARDS_LIMIT)
+  const visibleTraps = expanded.traps ? traps : traps.slice(0, DEFAULT_TRAPS_LIMIT)
+  const visibleHonestLimits = expanded.honestLimits ? honestLimits : honestLimits.slice(0, DEFAULT_LIMITS_LIMIT)
+
+  const renderExpandButton = (
+    sectionKey: string,
+    total: number,
+    limit: number,
+    unit: 'card' | 'item',
+  ) => {
+    if (total <= limit) return null
+    const isExpanded = Boolean(expanded[sectionKey])
+    const remaining = total - limit
+    const label = isExpanded
+      ? (unit === 'card'
+        ? trf('收起（仅显示前 {0} 张）', [limit])
+        : trf('收起（仅显示前 {0} 条）', [limit]))
+      : (unit === 'card'
+        ? trf('展开全部（还有 {0} 张，共 {1} 张）', [remaining, total])
+        : trf('展开全部（还有 {0} 条，共 {1} 条）', [remaining, total]))
+    return (
+      <button
+        type="button"
+        className={s.drawerExpandBtn}
+        aria-expanded={isExpanded}
+        onClick={() => toggleSection(sectionKey)}
+      >
+        <span>{label}</span>
+        {isExpanded ? <ChevronUp size={13} aria-hidden /> : <ChevronDown size={13} aria-hidden />}
+      </button>
+    )
   }
 
   return (
     <div className={s.drawer}>
       {summary && <p className={s.drawerSummary}>{summary}</p>}
 
+      {resolvedDifficulty && (
+        <div className={s.difficultyStrip} role="group" aria-label={tr('资料难度画像')}>
+          <div className={s.difficultyStripHead}>
+            <span className={s.difficultyStripLabel}>{tr('难度定位')}</span>
+            {resolvedDifficulty.tier && (
+              <span className={s.difficultyPill} data-tier={resolvedDifficulty.tier}>
+                {difficultyTierLabel(resolvedDifficulty.tier)}
+              </span>
+            )}
+          </div>
+          {(resolvedDifficulty.concept_depth
+            || resolvedDifficulty.exercise_difficulty
+            || resolvedDifficulty.audience_hint) && (
+            <div className={s.difficultyMetaList}>
+              {resolvedDifficulty.concept_depth && (
+                <span className={s.difficultyMetaItem}>
+                  <span className={s.difficultyMetaKey}>{tr('概念深度')}</span>
+                  <span>{resolvedDifficulty.concept_depth}</span>
+                </span>
+              )}
+              {resolvedDifficulty.exercise_difficulty && (
+                <span className={s.difficultyMetaItem}>
+                  <span className={s.difficultyMetaKey}>{tr('习题难度')}</span>
+                  <span>{resolvedDifficulty.exercise_difficulty}</span>
+                </span>
+              )}
+              {resolvedDifficulty.audience_hint && (
+                <span className={s.difficultyMetaItem}>
+                  <span className={s.difficultyMetaKey}>{tr('适合人群')}</span>
+                  <span>{resolvedDifficulty.audience_hint}</span>
+                </span>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+
+      {sourceProfiles.length > 0 && (
+        <>
+          <div className={s.sectionHeader}>
+            <span className={s.sectionLabel}>
+              {tr('各资料难度与擅长画像')}
+              <span className={s.sectionCount}>（{sourceProfiles.length}）</span>
+            </span>
+          </div>
+          <div className={s.drawerGrid}>
+            {visibleSourceProfiles.map((sp, idx) => {
+              const tier = normalizeDifficultyTier(sp.difficulty_tier)
+              const tags = (sp.style_tags ?? []).filter(Boolean)
+              const strengths = (sp.strengths ?? []).filter(Boolean)
+              const weakAreas = (sp.weak_or_brief_areas ?? []).filter(Boolean)
+              return (
+                <div key={`${sp.material_id}-${idx}`} className={s.sourceProfileCard}>
+                  <div className={s.sourceCardHeader}>
+                    <MaterialJumpLink
+                      materialId={sp.material_id}
+                      className={s.materialJumpLink}
+                      title={tr('打开资料')}
+                    >
+                      <span className={s.materialJumpTitle}>{sp.title}</span>
+                      {sp.material_id > 0 && (
+                        <ArrowUpRight size={12} strokeWidth={1.6} className={s.materialJumpIcon} aria-hidden />
+                      )}
+                    </MaterialJumpLink>
+                    {tier && (
+                      <span className={s.difficultyPill} data-tier={tier}>
+                        {difficultyTierLabel(tier)}
+                      </span>
+                    )}
+                  </div>
+                  {tags.length > 0 && (
+                    <div className={s.styleTagRow}>
+                      {tags.map((tag, tIdx) => (
+                        <span key={tIdx} className={s.styleTag}>{tag}</span>
+                      ))}
+                    </div>
+                  )}
+                  {sp.difficulty_note && <p className={s.modelBody}>{sp.difficulty_note}</p>}
+                  {strengths.length > 0 && (
+                    <p className={s.modelMeta}>
+                      <span className={s.metaKeyStrong}>{tr('擅长：')}</span>
+                      {strengths.join('；')}
+                    </p>
+                  )}
+                  {weakAreas.length > 0 && (
+                    <p className={s.modelMeta}>
+                      <span className={s.metaKeyMuted}>{tr('偏简略：')}</span>
+                      {weakAreas.join('；')}
+                    </p>
+                  )}
+                </div>
+              )
+            })}
+          </div>
+          {renderExpandButton('sourceProfiles', sourceProfiles.length, DEFAULT_CARDS_LIMIT, 'card')}
+        </>
+      )}
+
+      {topicRoutingMap.length > 0 && (
+        <>
+          <div className={s.sectionHeader}>
+            <span className={s.sectionLabel}>
+              {tr('按知识点跨书择优路由')}
+              <span className={s.sectionCount}>（{topicRoutingMap.length}）</span>
+            </span>
+          </div>
+          <div className={s.routingGrid}>
+            {visibleTopicRouting.map((entry, idx) => (
+              <div key={`${entry.topic}-${idx}`} className={s.routingCard}>
+                <span className={s.modelTitle}>{entry.topic}</span>
+                <ol className={s.routingLadder}>
+                  {entry.recommended_sources.map((rec, rIdx) => {
+                    const tier = normalizeDifficultyTier(rec.difficulty_tier)
+                    return (
+                      <li key={`${rec.material_id}-${rec.chapter_id ?? 'all'}-${rIdx}`} className={s.routingStep}>
+                        <div className={s.routingStepHead}>
+                          {tier && (
+                            <span className={s.difficultyPill} data-tier={tier}>
+                              {difficultyTierLabel(tier)}
+                            </span>
+                          )}
+                          <MaterialJumpLink
+                            materialId={rec.material_id}
+                            chapterId={rec.chapter_id}
+                            className={s.materialJumpLink}
+                            title={tr('打开资料')}
+                          >
+                            <span className={s.materialJumpTitle}>
+                              {rec.title}
+                              {rec.chapter_title && (
+                                <span className={s.routingChapter}> · {rec.chapter_title}</span>
+                              )}
+                            </span>
+                            {rec.material_id > 0 && (
+                              <ArrowUpRight size={11} strokeWidth={1.6} className={s.materialJumpIcon} aria-hidden />
+                            )}
+                          </MaterialJumpLink>
+                          {rec.best_for && (
+                            <span className={s.routingBestFor}>{rec.best_for}</span>
+                          )}
+                        </div>
+                        {rec.reason && <p className={s.routingReason}>{rec.reason}</p>}
+                      </li>
+                    )
+                  })}
+                </ol>
+              </div>
+            ))}
+          </div>
+          {renderExpandButton('topicRouting', topicRoutingMap.length, DEFAULT_CARDS_LIMIT, 'card')}
+        </>
+      )}
+
+      {perspectivesAndTensions.length > 0 && (
+        <>
+          <div className={s.sectionHeader}>
+            <span className={s.sectionLabel}>
+              {tr('多书视角与口径对照')}
+              <span className={s.sectionCount}>（{perspectivesAndTensions.length}）</span>
+            </span>
+          </div>
+          <div className={s.routingGrid}>
+            {visiblePerspectives.map((item, idx) => (
+              <div key={`${item.topic}-${idx}`} className={s.tensionCard}>
+                <span className={s.modelTitle}>{item.topic}</span>
+                {(item.viewpoints?.length ?? 0) > 0 && (
+                  <ul className={s.viewpointList}>
+                    {item.viewpoints.map((vp, vIdx) => (
+                      <li key={`${vp.material_id}-${vIdx}`} className={s.viewpointItem}>
+                        <MaterialJumpLink
+                          materialId={vp.material_id}
+                          className={s.viewpointSourceLink}
+                          title={tr('打开资料')}
+                        >
+                          <span>{vp.title}</span>
+                        </MaterialJumpLink>
+                        <span className={s.viewpointAngle}>{vp.angle}</span>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+                {item.synthesis && (
+                  <p className={s.tensionSynthesis}>
+                    <span className={s.tensionSynthesisLabel}>{tr('综合视角：')}</span>
+                    <span>{item.synthesis}</span>
+                  </p>
+                )}
+              </div>
+            ))}
+          </div>
+          {renderExpandButton('perspectives', perspectivesAndTensions.length, DEFAULT_CARDS_LIMIT, 'card')}
+        </>
+      )}
+
       {mentalModels.length > 0 && (
         <>
-          <span className={s.sectionLabel}>{tr('核心心智模型')}</span>
+          <div className={s.sectionHeader}>
+            <span className={s.sectionLabel}>
+              {tr('核心心智模型')}
+              <span className={s.sectionCount}>（{mentalModels.length}）</span>
+            </span>
+          </div>
           <div className={s.drawerGrid}>
-            {mentalModels.slice(0, 6).map((mm, idx) => (
+            {visibleModels.map((mm, idx) => (
               <div key={idx} className={s.modelCard}>
                 <span className={s.modelTitle}>{mm.name}</span>
                 {mm.mechanism && <p className={s.modelBody}>{mm.mechanism}</p>}
@@ -1274,25 +1749,37 @@ function SkeletonPreviewDrawer({
               </div>
             ))}
           </div>
+          {renderExpandButton('mentalModels', mentalModels.length, DEFAULT_CARDS_LIMIT, 'card')}
         </>
       )}
 
       {conceptChain.length > 0 && (
         <>
-          <span className={s.sectionLabel}>{tr('跨章因果主链')}</span>
+          <div className={s.sectionHeader}>
+            <span className={s.sectionLabel}>
+              {tr('跨章因果主链')}
+              <span className={s.sectionCount}>（{conceptChain.length}）</span>
+            </span>
+          </div>
           <ol className={s.chainList}>
-            {conceptChain.slice(0, 6).map((c, idx) => (
+            {visibleChain.map((c, idx) => (
               <li key={idx}>{c}</li>
             ))}
           </ol>
+          {renderExpandButton('conceptChain', conceptChain.length, DEFAULT_CARDS_LIMIT, 'item')}
         </>
       )}
 
       {docConcepts.length > 0 && (
         <>
-          <span className={s.sectionLabel}>{tr('已核验知识边界卡片')}</span>
+          <div className={s.sectionHeader}>
+            <span className={s.sectionLabel}>
+              {tr('已核验知识边界卡片')}
+              <span className={s.sectionCount}>（{docConcepts.length}）</span>
+            </span>
+          </div>
           <div className={s.drawerGrid}>
-            {docConcepts.slice(0, 6).map((c, idx) => (
+            {visibleDocConcepts.map((c, idx) => (
               <div key={idx} className={s.modelCard}>
                 <span className={s.modelTitle}>{c.title}</span>
                 {c.supports && <p className={s.modelBody}>{c.supports}</p>}
@@ -1305,41 +1792,60 @@ function SkeletonPreviewDrawer({
               </div>
             ))}
           </div>
+          {renderExpandButton('docConcepts', docConcepts.length, DEFAULT_CARDS_LIMIT, 'card')}
         </>
       )}
 
       {heuristics.length > 0 && (
         <>
-          <span className={s.sectionLabel}>{tr('高频题眼与解法决策')}</span>
+          <div className={s.sectionHeader}>
+            <span className={s.sectionLabel}>
+              {tr('高频题眼与解法决策')}
+              <span className={s.sectionCount}>（{heuristics.length}）</span>
+            </span>
+          </div>
           <ul className={s.chainList}>
-            {heuristics.slice(0, 6).map((h, idx) => (
+            {visibleHeuristics.map((h, idx) => (
               <li key={idx}>
                 <strong>{h.trigger}</strong> → {h.strategy}
               </li>
             ))}
           </ul>
+          {renderExpandButton('heuristics', heuristics.length, DEFAULT_CARDS_LIMIT, 'item')}
         </>
       )}
 
       {traps.length > 0 && (
         <>
-          <span className={s.sectionLabel}>{tr('高频命题陷阱')}</span>
+          <div className={s.sectionHeader}>
+            <span className={s.sectionLabel}>
+              {tr('高频命题陷阱')}
+              <span className={s.sectionCount}>（{traps.length}）</span>
+            </span>
+          </div>
           <ul className={s.chainList}>
-            {traps.slice(0, 5).map((t, idx) => (
+            {visibleTraps.map((t, idx) => (
               <li key={idx}>{t}</li>
             ))}
           </ul>
+          {renderExpandButton('traps', traps.length, DEFAULT_TRAPS_LIMIT, 'item')}
         </>
       )}
 
       {honestLimits.length > 0 && (
         <>
-          <span className={s.sectionLabel}>{tr('诚实边界（Honest Limits）')}</span>
+          <div className={s.sectionHeader}>
+            <span className={s.sectionLabel}>
+              {tr('诚实边界（Honest Limits）')}
+              <span className={s.sectionCount}>（{honestLimits.length}）</span>
+            </span>
+          </div>
           <ul className={s.chainList}>
-            {honestLimits.slice(0, 4).map((lim, idx) => (
+            {visibleHonestLimits.map((lim, idx) => (
               <li key={idx}>{lim}</li>
             ))}
           </ul>
+          {renderExpandButton('honestLimits', honestLimits.length, DEFAULT_LIMITS_LIMIT, 'item')}
         </>
       )}
     </div>
@@ -1539,7 +2045,15 @@ export function BookDistillationBar({
   )
   const showPendingUpgradeStrip = Boolean(!isActive && isUpgradingNow)
   const isSingleDoc = docRole !== 'exam' && book.total_chapters === 0
-  const hasSkeleton = Boolean(overview?.book || overview?.document || overview?.exam)
+  const difficultyProfile = resolveMaterialDifficultyProfile(overview)
+  const hasSkeleton = Boolean(
+    overview?.book
+    || overview?.document
+    || overview?.exam
+    || overview?.book_skeleton
+    || overview?.document_skeleton
+    || difficultyProfile,
+  )
 
   const handleTriggerBook = async () => {
     if (triggering || typeof triggerMaterialDistillation !== 'function') return
@@ -1851,9 +2365,10 @@ export function BookDistillationBar({
 
       {drawerOpen && hasSkeleton && (
         <SkeletonPreviewDrawer
-          book={overview?.book}
-          doc={overview?.document}
+          book={overview?.book ?? overview?.book_skeleton}
+          doc={overview?.document ?? overview?.document_skeleton}
           exam={overview?.exam}
+          difficultyProfile={difficultyProfile}
         />
       )}
     </div>
@@ -1862,12 +2377,14 @@ export function BookDistillationBar({
 
 export function FolderDistillationBar({
   folderPath,
+  data: externalData,
 }: {
   folderPath: string
+  data?: FolderDistillationOverview | null
 }) {
   const qc = useQueryClient()
-  const query = useFolderDistillation(folderPath)
-  const overview = query.data
+  const query = useFolderDistillation(externalData === undefined ? folderPath : null)
+  const overview = externalData !== undefined ? externalData : query.data
   const [triggering, setTriggering] = useState(false)
   const [cancelling, setCancelling] = useState(false)
   const [exporting, setExporting] = useState(false)
@@ -1879,7 +2396,9 @@ export function FolderDistillationBar({
   const tone = statusTone(prog.status)
   const isActive = prog.is_active
   const pct = Math.max(0, Math.min(100, Math.round(prog.percent)))
-  const hasSkeleton = Boolean(overview.folder)
+  const collectionMode = resolveCollectionMode(overview)
+  const collectionBadge = collectionModeLabel(collectionMode)
+  const hasSkeleton = Boolean(overview.folder || overview.folder_synthesis)
 
   const handleTrigger = async () => {
     if (triggering || typeof triggerFolderDistillation !== 'function') return
@@ -1936,6 +2455,11 @@ export function FolderDistillationBar({
           <span className={s.statusPill} data-tone={tone}>
             {statusBadgeText(prog.status)}
           </span>
+          {collectionBadge && (
+            <span className={s.collectionModeBadge} data-mode={collectionMode ?? undefined}>
+              {collectionBadge}
+            </span>
+          )}
         </div>
         <div className={s.metaRight}>
           <span className={`${s.pctText} mx-num`}>
@@ -2023,7 +2547,10 @@ export function FolderDistillationBar({
       )}
 
       {drawerOpen && hasSkeleton && (
-        <SkeletonPreviewDrawer book={overview.folder as unknown as Record<string, unknown>} />
+        <SkeletonPreviewDrawer
+          book={overview.folder as unknown as Record<string, unknown> | null}
+          folderSynthesis={overview.folder_synthesis}
+        />
       )}
     </div>
   )

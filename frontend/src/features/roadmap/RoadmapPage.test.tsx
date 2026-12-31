@@ -477,3 +477,59 @@ it('embeds collapsible material mastery accordion with 5-star chapter ratings be
     masteryMapOverride = { materials: [], weak_points: [] }
   }
 })
+
+it('renders a mobile quick node bar that tracks selection, scrolls to details, and triggers primary action', async () => {
+  const secondNode: RoadmapNode = {
+    ...aiNode,
+    key: 'context-budget',
+    title: '上下文预算与压缩',
+    status: 'learning',
+    status_label: '学习中',
+    action: { label: '继续学习', path: '/' },
+  }
+  const origStages = ai.stages
+  ai.stages = [{ ...origStages[0], nodes: [aiNode, secondNode] }]
+  const scrollSpy = vi.fn()
+  const origScrollIntoView = HTMLElement.prototype.scrollIntoView
+  HTMLElement.prototype.scrollIntoView = scrollSpy
+
+  function RouteProbe() {
+    const loc = useLocation()
+    return <div data-testid="mobile-bar-loc">{loc.pathname + loc.search}</div>
+  }
+
+  try {
+    await act(async () => {
+      root.render(
+        <MemoryRouter initialEntries={['/roadmap']}>
+          <RoadmapPage />
+          <RouteProbe />
+        </MemoryRouter>,
+      )
+    })
+
+    const bar = host.querySelector<HTMLElement>('[data-mobile-node-bar="true"]')
+    expect(bar).toBeTruthy()
+    expect(bar!.textContent).toContain('Tool Calling / Schema 校验')
+    expect(bar!.textContent).toContain('查看详情')
+    expect(bar!.textContent).toContain('去做诊断')
+
+    const viewDetailsBtn = [...bar!.querySelectorAll('button')].find(b => b.textContent?.includes('查看详情'))!
+    expect(viewDetailsBtn).toBeTruthy()
+    await act(async () => { viewDetailsBtn.click() })
+    expect(scrollSpy).toHaveBeenCalledTimes(1)
+
+    await click('上下文预算与压缩')
+    expect(bar!.textContent).toContain('上下文预算与压缩')
+    expect(bar!.textContent).toContain('继续学习')
+
+    const primaryBtn = [...bar!.querySelectorAll('button')].find(b => b.textContent?.includes('继续学习'))!
+    expect(primaryBtn).toBeTruthy()
+    await act(async () => { primaryBtn.click() })
+    expect(decodeURIComponent(host.querySelector('[data-testid="mobile-bar-loc"]')?.textContent ?? ''))
+      .toContain('请带我学习「上下文预算与压缩」')
+  } finally {
+    HTMLElement.prototype.scrollIntoView = origScrollIntoView
+    ai.stages = origStages
+  }
+})

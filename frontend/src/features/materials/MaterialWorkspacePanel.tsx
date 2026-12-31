@@ -258,7 +258,6 @@ export function MaterialWorkspacePanel({
     if (!workspace || preparing || autoPreparedRef.current === materialId) return
     const needsPrepare =
       workspace.outline_status === 'pending'
-      || !workspace.goal_id
       || workspace.dynamic_roadmap.steps.length === 0
     if (!needsPrepare) return
     autoPreparedRef.current = materialId
@@ -639,14 +638,16 @@ export function MaterialWorkspacePanel({
                       )}
                       {notes && <ChapterHighlights chapters={notes} />}
                     </div>
-                    <Button
-                      size="sm"
-                      variant={step.skippable ? 'ghost' : 'secondary'}
-                      onClick={() => openChapterCoach(step.chapter_id)}
-                    >
-                      <span>{step.skippable ? tr('按需进入') : tr('进入本章')}</span>
-                      <ArrowRight size={13} aria-hidden />
-                    </Button>
+                    <div className={s.stepFooter}>
+                      <Button
+                        size="sm"
+                        variant={step.skippable ? 'ghost' : 'secondary'}
+                        onClick={() => openChapterCoach(step.chapter_id)}
+                      >
+                        <span>{step.skippable ? tr('按需进入') : tr('进入本章')}</span>
+                        <ArrowRight size={13} aria-hidden />
+                      </Button>
+                    </div>
                   </li>
                 )
               })}

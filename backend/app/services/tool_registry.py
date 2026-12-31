@@ -351,8 +351,12 @@ COACH_READ_TOOLS.update({
         'inspect_material_image',
         '读取并视觉查看资料中的原图或局部区域（支持独立图片、Markdown/HTML 配图和 PDF 内嵌插图；传入归一化 crop=[x, y, w, h] 可放大看清局部细节；SVG 会直接返回矢量源码结构）。',
         MaterialImageInspectArguments, label='资料原图', result_cap=14000),
-    'read_material': ToolSpec('read_material', '阅读资料正文：material_id 必填；长 PDF 用 chapter_id 按需提取并阅读指定章，offset 从0开始，length 最大10000字符',
-                              MaterialReadArguments, label='读资料原文'),
+    'read_material': ToolSpec(
+        'read_material',
+        '【二层原文精读】按需阅读资料正文细节：material_id 必填；长 PDF 用 chapter_id 按需提取并阅读指定章，offset 从0开始，length 最大10000字符。'
+        '适合进入具体知识点正式精讲、核对精确公式/代码/表格/完整例题/原句引文，或已蒸馏知识卡信息不足/触及诚实边界时按需回查原文。',
+        MaterialReadArguments, label='读资料原文',
+    ),
     'search_conversations': ToolSpec('search_conversations',
         '搜索自己的对话记录，包括已压缩的早期消息', SearchConversationArguments, label='查历史对话'),
     'read_conversation': ToolSpec('read_conversation', '读取一段自己的对话原文',
@@ -383,7 +387,7 @@ COACH_READ_TOOLS.update({
 
 
 class ReadDistilledKnowledgeArguments(ToolArguments):
-    scope: Literal['index', 'book', 'chapter', 'exam', 'folder', 'learner_dna'] = 'index'
+    scope: Literal['index', 'book', 'document', 'chapter', 'exam', 'folder', 'learner_dna'] = 'index'
     material_id: int | None = Field(default=None, ge=1)
     chapter_id: int | None = Field(default=None, ge=1)
     query: str = Field(default='', max_length=160)
@@ -391,10 +395,13 @@ class ReadDistilledKnowledgeArguments(ToolArguments):
 
 COACH_READ_TOOLS['read_distilled_knowledge'] = ToolSpec(
     'read_distilled_knowledge',
-    '按需读取已静默蒸馏的结构化知识包：scope=index 查可用目录，book 读全书心智模型与跨章因果链，chapter 读单章逐字依据/前提/不可推出边界与反例，folder 读同文件夹跨篇合集心智模型，exam 读试卷高频考点/题眼与陷阱，learner_dna 读个人学习 DNA。适合跨章/跨篇串联、核查边界、复盘试卷套路或核对学习画像时主动调用。',
+    '【一层低耗地图】已蒸馏资料/文件夹的优先入口（省 token 看全貌）：scope=index 查已蒸馏目录（含各资料 difficulty_tier 与文件夹 collection_mode），book/document 读全书或整篇心智模型、知识点骨架与客观难度画像（difficulty_profile），chapter 读单章知识点前提/不可推出边界、反例与难度分层，'
+    'folder 读同文件夹跨篇合集心智模型，并在多书/多源合集下额外返回各书难度分层画像（foundation/intermediate/advanced，source_profiles）、按主题与难度推荐最优书/章的跨书路由表（topic_routing_map，含 material_id/chapter_id）以及不同作者视角对照与张力（perspectives_and_tensions），便于按主题和当前学习阶段精准荐书荐章（取长补短、集百家之所长）；'
+    'exam 读试卷高频考点/题眼与陷阱，learner_dna 读个人学习 DNA。'
+    '适合了解资料概览、盘点章节知识点、规划学习计划/拆任务、跨章/多书合集串联选书或核对概念边界与易错陷阱时优先调用；进入具体知识点精讲或核对公式/代码/完整例题时再配合 read_material 按需回查原文。',
     ReadDistilledKnowledgeArguments,
     label='读蒸馏知识',
-    result_cap=12000,
+    result_cap=24000,
 )
 
 
@@ -1806,6 +1813,7 @@ META_TOOL_NAMES = frozenset({"load_tools", "load_skill"})
 CORE_HOT_TOOLS: tuple[str, ...] = (
     "search_materials",
     "read_material",
+    "read_distilled_knowledge",
     "search_notes",
     "update_session_state",
 )
@@ -1841,7 +1849,7 @@ _CONTEXTUAL_TOOL_HINTS: tuple[tuple[re.Pattern[str], tuple[str, ...]], ...] = (
     (re.compile(r"(?:修改|调整|改一下|推迟|延期|暂停|完成).{0,6}(?:学习)?目标|目标(?:截止|期限|状态|节奏)"), ("get_goals_and_plans", "update_goal")),
     (re.compile(r"(?:这|那)道?题(?:有错|错了|缺图|歧义|答案错|解析错)|标记争议|争议题|纠正答案|另一种解法|新解法"), ("report_question_dispute", "inspect_question_distillation")),
     (re.compile(r"考法图谱|高频考法|题型分布|题型图谱|题目蒸馏|三层蒸馏|题源|真题规律|哪些题.*扫描"), ("inspect_question_distillation", "plan_targeted_practice")),
-    (re.compile(r"(?:修改|修订|改正|补充|编辑|回退|撤回|重蒸|重新蒸馏).{0,8}(?:蒸馏|知识卡|骨架)|蒸馏(?:漏了|错了|不准)"), ("read_distilled_knowledge", "update_material_distillation")),
+    (re.compile(r"(?:修改|修订|改正|补充|编辑|回退|撤回|重蒸|重新蒸馏).{0,8}(?:蒸馏|知识卡|骨架)|蒸馏(?:漏了|错了|不准)"), ("update_material_distillation",)),
     (re.compile(r"(?:导入|收入|保存|存进|存到|放入|放到|加入|加到|收录).{0,6}资料库?|找.{0,6}资料|网址导入|没有资料.{0,12}(?:查|搜|找)"), ("import_material", "fetch_url", "web_search")),
     (re.compile(r"番茄钟|专注.{0,8}分钟|开始计时|(?:开始)?学(?:习)?.{0,6}\d+\s*分钟|定时.{0,6}分钟|倒计时.{0,6}分钟|开启专注|pomodoro", re.I), ("start_pomodoro",)),
     (re.compile(r"知识星图|(?:加入|连到|写入|收录到?).{0,4}(?:星图|知识图谱)|收录概念|概念关系|关联概念"), ("add_concept_links", "trace_concept_graph", "concept_neighborhood")),
@@ -1859,7 +1867,6 @@ _CONTEXTUAL_TOOL_HINTS: tuple[tuple[re.Pattern[str], tuple[str, ...]], ...] = (
     (re.compile(r"历史对话|上次聊|之前说过|前面讲过"), ("search_conversations", "read_conversation")),
     (re.compile(r"https?://|网页|联网|最新|搜一下|查一下网上", re.I), ("web_search", "fetch_url")),
     (re.compile(r"图谱|前置知识|依赖关系|知识网络"), ("trace_concept_graph", "concept_neighborhood")),
-    (re.compile(r"蒸馏|心智模型|全书骨架|全书主线|跨章|跨篇|文件夹.*骨架|知识边界|不可推出|命题套路|题眼|真题陷阱|学习\s*dna|学习画像", re.I), ("read_distilled_knowledge",)),
 )
 
 

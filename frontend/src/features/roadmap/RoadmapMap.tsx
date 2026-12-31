@@ -182,9 +182,12 @@ export function RoadmapMap({
       const point = key ? byKey.get(key) : undefined
       const el = viewport.current
       if (!point || !el) return null
-      return Math.max(0, point.y - Math.max(160, el.clientHeight * 0.38))
+      const anchorOffset = compact
+        ? Math.max(132, el.clientHeight * 0.36)
+        : Math.max(160, el.clientHeight * 0.38)
+      return Math.max(0, point.y - anchorOffset)
     },
-    [byKey],
+    [byKey, compact],
   )
 
   const scrollToNode = useCallback(

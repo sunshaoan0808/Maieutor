@@ -208,7 +208,12 @@ export function GoalDialog({
           <Field label="截止日期" htmlFor="goal-deadline" optional>
             <Input id="goal-deadline" type="date" value={deadline} onChange={e => setDeadline(e.target.value)} />
           </Field>
-          <Field label="学习资料 / 文件夹" optional htmlFor="goal-material">
+          <Field
+            label="学习资料 / 文件夹"
+            optional
+            htmlFor="goal-material"
+            hint="可选：仅作教练检索与按章排期范围参考，不选也能自由学习。"
+          >
             {materials.isLoading ? (
               <Skeleton height={36} radius={7} />
             ) : (

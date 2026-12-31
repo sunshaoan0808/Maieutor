@@ -6,12 +6,14 @@ import { useLocaleStore } from '../../i18n'
 import { toast } from '../../ui'
 import type {
   DistillationUpgradeStatus,
+  FolderDistillationOverview,
   MaterialDistillationOverview,
 } from '../../services/materialApi'
 import {
   BookDistillationBar,
   DistillationTogglePill,
   DistillationUpgradeBanner,
+  FolderDistillationBar,
   formatEstimatedTokens,
 } from './DistillationProgressBar'
 
@@ -742,5 +744,399 @@ describe('BookDistillationBar upgrade notice', () => {
     expect(popover?.textContent).toContain('蒸馏进行中 46%')
     const slider = popover?.querySelector<HTMLInputElement>('input[type="range"][aria-label="蒸馏并发数"]')
     expect(slider).toBeTruthy()
+  })
+
+  it('shows 6 concept cards by default and expands/collapses all 12 cards on click', async () => {
+    const concepts = Array.from({ length: 12 }, (_, idx) => ({
+      title: `核心概念卡 #${idx + 1}`,
+      supports: `支撑结论 #${idx + 1}`,
+      requires: [`前提 #${idx + 1}`],
+      does_not_establish: [`边界 #${idx + 1}`],
+    }))
+    const overview = {
+      material_id: 101,
+      book: null,
+      document: {
+        id: 501,
+        scope: 'document',
+        status: 'auto_verified',
+        summary_index: '本章围绕多 Agent 协作展开。',
+        payload: { concepts },
+      },
+      exam: null,
+      chapters: [],
+      progress: {
+        doc_role: 'textbook',
+        is_active: false,
+        book: {
+          status: 'completed',
+          percent: 100,
+          label: '整篇知识蒸馏完成（12 个核心知识卡）',
+          detail: '已提炼核心概念前提、适用边界与反例辨析',
+          can_trigger: false,
+          total_chapters: 0,
+          scanned_chapters: 0,
+          concept_count: 12,
+        },
+        chapters: [],
+        chapters_by_id: {},
+      },
+    } as unknown as MaterialDistillationOverview
+
+    renderWithQuery(<BookDistillationBar materialId={101} data={overview} collapsibleByDefault={false} />)
+    await flushUi()
+
+    const toggleDrawerBtn = Array.from(host.querySelectorAll('button')).find(
+      b => b.textContent?.includes('查看认知骨架'),
+    )
+    expect(toggleDrawerBtn).toBeTruthy()
+    act(() => {
+      toggleDrawerBtn!.click()
+    })
+    await flushUi()
+
+    expect(host.textContent).toContain('已核验知识边界卡片（12）')
+    expect(host.textContent).toContain('核心概念卡 #6')
+    expect(host.textContent).not.toContain('核心概念卡 #7')
+
+    const expandBtn = Array.from(host.querySelectorAll('button')).find(
+      b => b.textContent?.includes('展开全部（还有 6 张，共 12 张）'),
+    )
+    expect(expandBtn).toBeTruthy()
+    act(() => {
+      expandBtn!.click()
+    })
+    await flushUi()
+
+    expect(host.textContent).toContain('核心概念卡 #7')
+    expect(host.textContent).toContain('核心概念卡 #12')
+
+    const collapseBtn = Array.from(host.querySelectorAll('button')).find(
+      b => b.textContent?.includes('收起（仅显示前 6 张）'),
+    )
+    expect(collapseBtn).toBeTruthy()
+    act(() => {
+      collapseBtn!.click()
+    })
+    await flushUi()
+
+    expect(host.textContent).toContain('核心概念卡 #6')
+    expect(host.textContent).not.toContain('核心概念卡 #7')
+  })
+
+  it('renders single-material difficulty_profile tier pill and exercise difficulty note inside drawer', async () => {
+    const overview = {
+      material_id: 205,
+      title: '吉米多维奇数学分析习题集',
+      ready: true,
+      difficulty_profile: {
+        tier: 'advanced',
+        concept_depth: '覆盖严格 ε-δ 证明与一致收敛反例构造',
+        exercise_difficulty: '竞赛与考研压轴梯度，强调多步变形技巧',
+        audience_hint: '已完成基础微积分、准备冲刺高分或数学竞赛的学习者',
+      },
+      book: {
+        id: 601,
+        scope: 'book',
+        status: 'auto_verified',
+        summary_index: '以高密度技巧题串起实数完备性与级数收敛体系。',
+        payload: {
+          mental_models: [
+            { name: '放缩定界链', mechanism: '利用单调有界与夹逼构造上下界' },
+          ],
+        },
+      },
+      document: null,
+      exam: null,
+      chapters: [],
+      progress: {
+        doc_role: 'textbook',
+        is_active: false,
+        book: {
+          status: 'completed',
+          percent: 100,
+          label: '全书蒸馏完成',
+          detail: '已提炼全书心智模型',
+          can_trigger: false,
+          total_chapters: 6,
+          scanned_chapters: 0,
+          distilled_chapters: 6,
+        },
+        chapters: [],
+        chapters_by_id: {},
+      },
+    } as unknown as MaterialDistillationOverview
+
+    renderWithQuery(<BookDistillationBar materialId={205} data={overview} collapsibleByDefault={false} />)
+    await flushUi()
+
+    const toggleDrawerBtn = Array.from(host.querySelectorAll('button')).find(
+      b => b.textContent?.includes('查看认知骨架'),
+    )
+    expect(toggleDrawerBtn).toBeTruthy()
+    act(() => {
+      toggleDrawerBtn!.click()
+    })
+    await flushUi()
+
+    expect(host.textContent).toContain('难度定位')
+    expect(host.textContent).toContain('拔高拓展')
+    expect(host.textContent).toContain('竞赛与考研压轴梯度，强调多步变形技巧')
+    expect(host.textContent).toContain('覆盖严格 ε-δ 证明与一致收敛反例构造')
+    expect(host.textContent).toContain('已完成基础微积分、准备冲刺高分或数学竞赛的学习者')
+  })
+
+  it('renders FolderDistillationBar cross-book synthesis sections cleanly outside a Router and handles legacy overviews', async () => {
+    const multiBookOverview: FolderDistillationOverview = {
+      folder_path: '微积分合集',
+      ready: true,
+      folder: {
+        id: 88,
+        folder_path: '微积分合集',
+        status: 'auto_verified',
+        summary_index: '三本微积分教材按入门直观、标准证明与高难习题互补协同。',
+        payload: {
+          mental_models: [
+            { name: '局部线性化', mechanism: '微分把非线性曲面局部近似为切平面' },
+          ],
+        },
+        updated_at: '2026-12-30T08:00:00Z',
+      },
+      folder_synthesis: {
+        collection_mode: 'parallel_multi_source',
+        source_profiles: [
+          {
+            material_id: 11,
+            title: '托马斯微积分',
+            difficulty_tier: 'foundation',
+            difficulty_note: '几何直觉丰富，例题循序渐进',
+            style_tags: ['图形直观', '工程应用'],
+            strengths: ['极限与导数的几何直观建立快'],
+            weak_or_brief_areas: ['实数完备性严格证明较少'],
+          },
+          {
+            material_id: 12,
+            title: '同济高等数学',
+            difficulty_tier: 'intermediate',
+            difficulty_note: '国内工科标准体系，计算套路完备',
+            style_tags: ['计算体系', '考试对口'],
+            strengths: ['中值定理与重积分题型覆盖全'],
+            weak_or_brief_areas: ['概念动机铺垫偏紧凑'],
+          },
+          {
+            material_id: 13,
+            title: '卓里奇数学分析',
+            difficulty_tier: 'advanced',
+            difficulty_note: '现代分析视角，证明严谨且视野开阔',
+            style_tags: ['严格证明', '现代视角'],
+            strengths: ['紧致性与一致收敛讲透本质'],
+            weak_or_brief_areas: ['零基础直接上手门槛高'],
+          },
+        ],
+        topic_routing_map: [
+          {
+            topic: '极限与 ε-δ 语言',
+            recommended_sources: [
+              {
+                material_id: 11,
+                chapter_id: 101,
+                title: '托马斯微积分',
+                chapter_title: '第2章 极限与连续',
+                difficulty_tier: 'foundation',
+                best_for: '先建直觉',
+                reason: '先看动态逼近图示再接触符号定义',
+              },
+              {
+                material_id: 13,
+                chapter_id: 301,
+                title: '卓里奇数学分析',
+                chapter_title: '第3章 极限',
+                difficulty_tier: 'advanced',
+                best_for: '严格证法',
+                reason: '补足柯西准则与上/下极限严格推导',
+              },
+            ],
+          },
+          {
+            topic: '泰勒展开与余项估计',
+            recommended_sources: [
+              {
+                material_id: 12,
+                title: '同济高等数学',
+                difficulty_tier: 'intermediate',
+                best_for: '计算套路',
+                reason: '常见初等函数展开式与佩亚诺余项归纳清晰',
+              },
+            ],
+          },
+        ],
+        perspectives_and_tensions: [
+          {
+            topic: '微分的定义口径',
+            viewpoints: [
+              {
+                material_id: 12,
+                title: '同济高等数学',
+                angle: '侧重增量线性主部 dy = f\'(x)dx 的计算写法',
+              },
+              {
+                material_id: 13,
+                title: '卓里奇数学分析',
+                angle: '定义为切空间上的线性映射，为多元与流形铺路',
+              },
+            ],
+            synthesis: '一元情形二者等价；初学先掌握线性主部计算，进阶再统一到线性映射视角。',
+          },
+        ],
+      },
+      progress: {
+        status: 'completed',
+        percent: 100,
+        total_materials: 3,
+        distilled_materials: 3,
+        running_count: 0,
+        queued_count: 0,
+        folder_synthesis_status: 'ready',
+        label: '文件夹跨篇蒸馏完成（3/3 份资料）',
+        detail: '跨篇合集骨架已合成',
+        can_trigger: false,
+        is_active: false,
+      },
+      materials: [],
+    }
+
+    renderWithQuery(<FolderDistillationBar folderPath="微积分合集" data={multiBookOverview} />)
+    await flushUi()
+
+    expect(host.textContent).toContain('多书互补合集')
+
+    const toggleDrawerBtn = Array.from(host.querySelectorAll('button')).find(
+      b => b.textContent?.includes('查看跨篇心智模型'),
+    )
+    expect(toggleDrawerBtn).toBeTruthy()
+    act(() => {
+      toggleDrawerBtn!.click()
+    })
+    await flushUi()
+
+    expect(host.textContent).toContain('各资料难度与擅长画像（3）')
+    expect(host.textContent).toContain('按知识点跨书择优路由（2）')
+    expect(host.textContent).toContain('多书视角与口径对照（1）')
+    expect(host.textContent).toContain('基础入门')
+    expect(host.textContent).toContain('中阶进阶')
+    expect(host.textContent).toContain('拔高拓展')
+    expect(host.textContent).toContain('擅长：极限与导数的几何直观建立快')
+    expect(host.textContent).toContain('偏简略：零基础直接上手门槛高')
+    expect(host.textContent).toContain('先建直觉')
+    expect(host.textContent).toContain('综合视角：')
+
+    const jumpAnchor = Array.from(host.querySelectorAll<HTMLAnchorElement>('a')).find(
+      a => a.getAttribute('href') === '/materials?id=11&chapter=101',
+    )
+    expect(jumpAnchor).toBeTruthy()
+
+    const legacyOverview: FolderDistillationOverview = {
+      folder_path: '旧版讲义',
+      ready: true,
+      folder: {
+        id: 89,
+        folder_path: '旧版讲义',
+        status: 'auto_verified',
+        summary_index: '旧版单序列讲义总览。',
+        payload: {
+          mental_models: [{ name: '基础模型', mechanism: '按章递进' }],
+        },
+        updated_at: '2026-12-20T00:00:00Z',
+      },
+      progress: {
+        status: 'completed',
+        percent: 100,
+        total_materials: 2,
+        distilled_materials: 2,
+        running_count: 0,
+        queued_count: 0,
+        folder_synthesis_status: 'ready',
+        label: '文件夹跨篇蒸馏完成（2/2 份资料）',
+        detail: '跨篇合集骨架已合成',
+        can_trigger: false,
+        is_active: false,
+      },
+      materials: [],
+    }
+
+    renderWithQuery(<FolderDistillationBar folderPath="旧版讲义" data={legacyOverview} />)
+    await flushUi()
+
+    expect(host.textContent).not.toContain('多书互补合集')
+    expect(host.textContent).not.toContain('多源混合合集')
+    expect(host.textContent).not.toContain('各资料难度与擅长画像')
+    expect(host.textContent).not.toContain('按知识点跨书择优路由')
+    expect(host.textContent).not.toContain('多书视角与口径对照')
+  })
+
+  it('expands and collapses source profile cards when more than 6 profiles exist', async () => {
+    const manyProfiles = Array.from({ length: 8 }, (_, idx) => ({
+      material_id: 300 + idx,
+      title: `参考书 #${idx + 1}`,
+      difficulty_tier: (idx % 2 === 0 ? 'foundation' : 'mixed') as 'foundation' | 'mixed',
+      difficulty_note: `难度说明 #${idx + 1}`,
+    }))
+    const overview: FolderDistillationOverview = {
+      folder_path: '大书单',
+      ready: true,
+      folder: {
+        id: 90,
+        folder_path: '大书单',
+        status: 'auto_verified',
+        summary_index: '八本参考书综合书单。',
+        payload: {
+          collection_mode: 'mixed',
+          source_profiles: manyProfiles,
+        },
+        updated_at: '2026-12-30T09:00:00Z',
+      },
+      progress: {
+        status: 'completed',
+        percent: 100,
+        total_materials: 8,
+        distilled_materials: 8,
+        running_count: 0,
+        queued_count: 0,
+        folder_synthesis_status: 'ready',
+        label: '文件夹跨篇蒸馏完成（8/8 份资料）',
+        detail: '跨篇合集骨架已合成',
+        can_trigger: false,
+        is_active: false,
+      },
+      materials: [],
+    }
+
+    renderWithQuery(<FolderDistillationBar folderPath="大书单" data={overview} />)
+    await flushUi()
+
+    expect(host.textContent).toContain('多源混合合集')
+    const toggleDrawerBtn = Array.from(host.querySelectorAll('button')).find(
+      b => b.textContent?.includes('查看跨篇心智模型'),
+    )
+    act(() => {
+      toggleDrawerBtn!.click()
+    })
+    await flushUi()
+
+    expect(host.textContent).toContain('各资料难度与擅长画像（8）')
+    expect(host.textContent).toContain('参考书 #6')
+    expect(host.textContent).not.toContain('参考书 #7')
+    expect(host.textContent).toContain('阶梯综合')
+
+    const expandBtn = Array.from(host.querySelectorAll('button')).find(
+      b => b.textContent?.includes('展开全部（还有 2 张，共 8 张）'),
+    )
+    expect(expandBtn).toBeTruthy()
+    act(() => {
+      expandBtn!.click()
+    })
+    await flushUi()
+
+    expect(host.textContent).toContain('参考书 #8')
   })
 })

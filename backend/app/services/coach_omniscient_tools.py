@@ -2048,10 +2048,32 @@ async def execute_update_task(
     ).all()
     owned_map = {int(t.id): t for t in owned_rows}
 
+    missing_items: list[tuple[int, str]] = []
+    for item in raw_items:
+        tid = int(item["task_id"])
+        if tid not in owned_map:
+            label = str(item.get("current_title") or item.get("title") or "").strip()
+            missing_items.append((tid, label))
+    if missing_items:
+        first_id, first_label = missing_items[0]
+        if len(missing_items) > 1:
+            preview = f"「{first_label}」(#{first_id})" if first_label else f"#{first_id}"
+            raise HTTPException(
+                status_code=404,
+                detail=(
+                    f"草案中有 {len(missing_items)} 项任务已不存在或已被删除"
+                    f"（如 {preview} 等），无法继续调整；请刷新计划后让教练重新读取最新任务再生成调整方案"
+                ),
+            )
+        if first_label:
+            raise HTTPException(
+                status_code=404,
+                detail=f"任务「{first_label}」(#{first_id}) 已不存在或已被删除，无法继续调整；请刷新任务列表后重试",
+            )
+        raise HTTPException(status_code=404, detail=f"任务 #{first_id} 不存在或无权操作")
+
     for tid in task_ids:
-        task = owned_map.get(tid)
-        if task is None:
-            raise HTTPException(status_code=404, detail=f"任务 #{tid} 不存在或无权操作")
+        task = owned_map[tid]
         # Hard Immutable Learning Fact guardrail
         if task.status == "completed" or task.completed_at is not None:
             raise ImmutableLearningFactError(

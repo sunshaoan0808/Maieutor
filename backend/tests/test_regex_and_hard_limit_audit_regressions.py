@@ -526,3 +526,158 @@ async def test_batch_update_task_reschedules_across_days_and_syncs_daily_plans(t
         assert still_t2.planned_date == date(2026, 12, 31)
 
     await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_daily_plan_items_do_not_attach_to_material_bound_goal_and_survive_material_delete(tmp_path):
+    """Regression: add_daily_plan_items must not silently attach to a newer
+    material-bound goal, and deleting a material must preserve every Goal and
+    Task (only unlinking material_id / chapter_id) so update_task works cleanly.
+    """
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock, patch
+
+    from fastapi import HTTPException
+    from sqlalchemy import event, select
+    from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+
+    from app.database import Base, _configure_sqlite_connection
+    from app.models.daily_plan import DailyPlan
+    from app.models.goal import Goal, Task
+    from app.models.material import Chapter, Material
+    from app.models.user import User
+    from app.services.agent_service import execute_agent_write_draft
+    from app.services.coach_omniscient_tools import execute_update_task
+    from app.services.material_service import MaterialService
+
+    db_path = tmp_path / "daily_material_delete.db"
+    engine = create_async_engine(f"sqlite+aiosqlite:///{db_path}")
+    event.listen(engine.sync_engine, "connect", _configure_sqlite_connection)
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
+    session_factory = async_sessionmaker(engine, expire_on_commit=False)
+
+    async with session_factory() as db:
+        user = User(username="u_matdel", email="u_matdel@example.com", hashed_password="x", locale="zh-CN")
+        db.add(user)
+        await db.flush()
+        uid = int(user.id)
+
+        standalone_goal = Goal(user_id=uid, title="完成深入理解Agent全书", status="active")
+        mat = Material(user_id=uid, title="临时导入资料.pdf", file_type="pdf", content="temp")
+        db.add_all([standalone_goal, mat])
+        await db.flush()
+
+        # Newer material-bound goal (higher id & newer updated_at)
+        mat_goal = Goal(user_id=uid, material_id=mat.id, title="学习《临时导入资料》", status="active")
+        mat_chapter = Chapter(material_id=mat.id, title="第1章")
+        db.add_all([mat_goal, mat_chapter])
+        await db.flush()
+
+        # 1. add_daily_plan_items without goal_id MUST pick standalone_goal, NOT mat_goal
+        res = await execute_agent_write_draft(
+            db,
+            uid,
+            "add_daily_plan_items",
+            {
+                "date": "2026-12-31",
+                "items": [
+                    {"title": "第3章清单⑤：RAG与文档分块", "planned_date": "2026-12-31"},
+                    {"title": "第3章清单⑥：稠密与稀疏检索", "planned_date": "2026-12-31"},
+                ],
+            },
+        )
+        created_ids = [int(it["id"]) for it in res["created"]["items"]]
+        assert all(int(it["goal_id"]) == int(standalone_goal.id) for it in res["created"]["items"])
+
+        # 2. Both a legacy DailyPlan-linked non-chapter task AND a chapter-bound task
+        # sitting on mat_goal MUST survive material deletion (Goal.material_id and
+        # Task.chapter_id are simply unlinked).
+        legacy_daily_task = Task(
+            goal_id=mat_goal.id,
+            title="历史误挂每日任务",
+            planned_date=date(2026, 12, 31),
+            status="pending",
+        )
+        chapter_task = Task(
+            goal_id=mat_goal.id,
+            chapter_id=mat_chapter.id,
+            title="临时资料章节任务",
+            planned_date=date(2026, 12, 31),
+            status="pending",
+        )
+        db.add_all([legacy_daily_task, chapter_task])
+        await db.flush()
+        plan = await db.scalar(select(DailyPlan).where(DailyPlan.user_id == uid, DailyPlan.date == "2026-12-31"))
+        plan.content = (plan.content or "") + f"\n- [ ] 历史误挂每日任务 <!-- task:{legacy_daily_task.id}:v1 -->"
+        legacy_id = int(legacy_daily_task.id)
+        chapter_task_id = int(chapter_task.id)
+        mat_goal_id = int(mat_goal.id)
+        mat_id = int(mat.id)
+        await db.commit()
+
+    # Delete the unrelated material
+    async with session_factory() as db:
+        service = MaterialService.__new__(MaterialService)
+        service.db = db
+        service.projections = SimpleNamespace(
+            prepare_forget=AsyncMock(),
+            forget=AsyncMock(return_value={"status": "deleted"}),
+        )
+        with patch("app.services.material_service.settings.KNOWLEDGE_V2_ENABLED", False):
+            assert await service.delete_material(mat_id, uid) is True
+
+    # Verify newly-created daily tasks, mat_goal (unlinked), legacy_daily_task,
+    # and chapter_task (with chapter_id cleared) ALL survived, and update_task works cleanly.
+    async with session_factory() as db:
+        for cid in created_ids:
+            assert await db.get(Task, cid) is not None
+        surviving_mat_goal = await db.get(Goal, mat_goal_id)
+        assert surviving_mat_goal is not None
+        assert surviving_mat_goal.material_id is None
+        preserved = await db.get(Task, legacy_id)
+        assert preserved is not None
+        assert int(preserved.goal_id) == mat_goal_id
+        surviving_chapter_task = await db.get(Task, chapter_task_id)
+        assert surviving_chapter_task is not None
+        assert int(surviving_chapter_task.goal_id) == mat_goal_id
+        assert surviving_chapter_task.chapter_id is None
+
+        upd = await execute_update_task(
+            db,
+            uid,
+            {
+                "tasks": [
+                    {"task_id": created_ids[0], "planned_date": "2027-01-01"},
+                    {"task_id": legacy_id, "planned_date": "2027-01-02"},
+                    {"task_id": chapter_task_id, "planned_date": "2027-01-03"},
+                ]
+            },
+        )
+        assert upd["updated_count"] == 3
+
+        # 3. Missing tasks in an update_task draft return a clear title-aware 404 message
+        with pytest.raises(HTTPException) as exc_info:
+            await execute_update_task(
+                db,
+                uid,
+                {
+                    "tasks": [
+                        {
+                            "task_id": 999991,
+                            "planned_date": "2027-01-01",
+                            "current_title": "第3章清单⑤：RAG与文档分块",
+                        },
+                        {
+                            "task_id": 999992,
+                            "planned_date": "2027-01-01",
+                            "current_title": "第3章清单⑥：稠密与稀疏检索",
+                        },
+                    ]
+                },
+            )
+        assert exc_info.value.status_code == 404
+        assert "2 项任务" in str(exc_info.value.detail)
+        assert "第3章清单⑤：RAG与文档分块" in str(exc_info.value.detail)
+
+    await engine.dispose()

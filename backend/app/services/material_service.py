@@ -706,7 +706,7 @@ class MaterialService:
         return True
 
     async def _delete_material_dependents(self, material_id: int, user_id: int) -> None:
-        """Remove owned exercises; retain independent notes and time history."""
+        """Remove owned exercises; retain independent goals, tasks, notes, and time history."""
         from app.models.agent import AgentJob
         from app.models.question import Question, QuizRecord, WrongQuestion, ReviewSchedule
         from app.models.goal import Goal, Task
@@ -728,7 +728,6 @@ class MaterialService:
         await self.db.execute(delete(QuestionSource).where(QuestionSource.id.in_(q_sources)))
         questions = select(Question.id).where(Question.chapter_id.in_(chapters))
         wrongs = select(WrongQuestion.id).where(WrongQuestion.question_id.in_(questions))
-        tasks = select(Task.id).join(Goal).where(Goal.material_id == material_id)
         await self.db.execute(delete(ReviewSchedule).where(or_(
             (ReviewSchedule.item_type == "chapter") & ReviewSchedule.item_id.in_(chapters),
             (ReviewSchedule.item_type == "question") & ReviewSchedule.item_id.in_(wrongs),
@@ -741,12 +740,13 @@ class MaterialService:
         await self.db.execute(delete(WrongQuestion).where(WrongQuestion.question_id.in_(questions)))
         await self.db.execute(delete(Question).where(Question.chapter_id.in_(chapters)))
         for model in (Pomodoro, StudySession):
-            await self.db.execute(update(model).where(model.task_id.in_(tasks)).values(task_id=None))
             await self.db.execute(update(model).where(model.chapter_id.in_(chapters)).values(chapter_id=None))
         await self.db.execute(update(Task).where(Task.chapter_id.in_(chapters))
                               .values(chapter_id=None, sync_version=Task.sync_version + 1))
         await self.db.execute(update(Goal).where(Goal.plan_current_chapter_id.in_(chapters))
                               .values(plan_current_chapter_id=None, sync_version=Goal.sync_version + 1))
+        await self.db.execute(update(Goal).where(Goal.material_id == material_id)
+                              .values(material_id=None, sync_version=Goal.sync_version + 1))
         await self.db.execute(update(Note).where(Note.chapter_id.in_(chapters))
                               .values(chapter_id=None, sync_version=Note.sync_version + 1))
         await self.db.execute(update(Note).where(Note.material_id == material_id)

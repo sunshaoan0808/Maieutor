@@ -1954,7 +1954,7 @@ export const MaterialReader = memo(function MaterialReader({
         onOpenChange={setRemoving}
         tone="danger"
         title={`删除「${title}」？`}
-        description="资料原文、检索索引，以及由它生成的章节和学习目标（含其中的任务）都会一起删除，无法恢复。你的笔记会保留。"
+        description="资料原文、检索索引和章节将被删除，无法恢复。你的笔记、学习目标和任务都会保留。"
         confirmLabel="删除资料"
         onConfirm={async () => {
           try {

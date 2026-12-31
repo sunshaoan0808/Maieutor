@@ -1,6 +1,16 @@
 import { describe, expect, it } from 'vitest'
 import type { RoadmapStage, RoadmapNode } from '../../services/learningRoadmapApi'
-import { MAP_WIDTH, connectedMapNodes, layoutRoadmap, pathBetween, prerequisitePathBetween } from './roadmapMapModel'
+import {
+  COMPACT_MAP_STEP_Y,
+  COMPACT_STAGE_GAP,
+  COMPACT_STAGE_HEADER_PAD,
+  MAP_STEP_Y,
+  MAP_WIDTH,
+  connectedMapNodes,
+  layoutRoadmap,
+  pathBetween,
+  prerequisitePathBetween,
+} from './roadmapMapModel'
 
 const node = (key: string, status: RoadmapNode['status'], requires: string[] = []) => ({
   key, title: key, status, status_label: status,
@@ -55,5 +65,28 @@ describe('actual draggable learning map layout', () => {
     const prereqPath = prerequisitePathBetween(compact.points[0], compact.points[2])
     expect(prereqPath).toMatch(new RegExp(`^M ${centerX} ${compact.points[0].y} C `))
     expect(prereqPath).toMatch(new RegExp(`, ${centerX} ${compact.points[2].y}$`))
+  })
+  it('expands compact stage header, node vertical spacing, and inter-stage gap so mobile headers never overlap cards', () => {
+    const desktop = layoutRoadmap(stages)
+    const compact = layoutRoadmap(stages, { compact: true })
+
+    const desktopHeaderOffset = desktop.points[0].y - desktop.bands[0].y
+    const compactHeaderOffset = compact.points[0].y - compact.bands[0].y
+    expect(compactHeaderOffset).toBe(COMPACT_STAGE_HEADER_PAD)
+    expect(compactHeaderOffset).toBeGreaterThanOrEqual(118)
+    expect(compactHeaderOffset).toBeGreaterThan(desktopHeaderOffset)
+    // First waypoint card renders at top = point.y - 40; leave >= 88px below band top for 2-line wrapped mobile stage headers.
+    expect(compactHeaderOffset - 40).toBeGreaterThanOrEqual(88)
+
+    const desktopStepY = desktop.points[1].y - desktop.points[0].y
+    const compactStepY = compact.points[1].y - compact.points[0].y
+    expect(desktopStepY).toBe(MAP_STEP_Y)
+    expect(compactStepY).toBe(COMPACT_MAP_STEP_Y)
+    expect(compactStepY).toBeGreaterThan(desktopStepY)
+
+    const desktopGap = desktop.bands[1].y - (desktop.bands[0].y + desktop.bands[0].height)
+    const compactGap = compact.bands[1].y - (compact.bands[0].y + compact.bands[0].height)
+    expect(compactGap).toBe(COMPACT_STAGE_GAP)
+    expect(compactGap).toBeGreaterThan(desktopGap)
   })
 })

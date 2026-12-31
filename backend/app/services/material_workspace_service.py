@@ -4,7 +4,6 @@ Auto-prepares an immediately usable learning workspace (zero draft-approval wall
   1. Static whole-book outline mindmap (faithful book structure skeleton, zero LLM).
   2. AI dynamic learning roadmap (may reorder chapters by concept dependencies / user intent,
      annotates why each chapter is ordered there and which intro/appendix chapters are skippable).
-  3. Auto-linked active Goal so learners jump straight into Chapter X in one click.
 """
 from __future__ import annotations
 
@@ -507,32 +506,6 @@ async def prepare_text_lesson(db: AsyncSession, user_id: int, material_id: int) 
         await _store_outline(db, material, outline)
 
 
-async def _ensure_active_material_goal(db: AsyncSession, user_id: int, material: Material) -> int:
-    goal = await db.scalar(
-        select(Goal)
-        .where(
-            Goal.user_id == int(user_id),
-            Goal.material_id == int(material.id),
-            Goal.status != "completed",
-        )
-        .order_by(Goal.id.desc())
-    )
-    if goal is not None:
-        return int(goal.id)
-    clean_title = (material.title or "").split(" / ")[-1].strip()
-    clean_title = re.sub(r"\.(?:pdf|docx|pptx|epub|md|markdown|html|htm|txt)$", "", clean_title, flags=re.I).strip() or (material.title or "")
-    goal = Goal(
-        user_id=int(user_id),
-        material_id=int(material.id),
-        title=f"学习《{clean_title}》"[:200],
-        description="导入资料自动生成的学习目标，可直接按章节进入精讲或自测。",
-        status="active",
-    )
-    db.add(goal)
-    await db.flush()
-    return int(goal.id)
-
-
 async def _load_material_distillations(
     db: AsyncSession,
     user_id: int,
@@ -716,7 +689,6 @@ async def auto_prepare_material_workspace(
         material.book_mindmap_source = build_book_outline_mindmap(material.title, chapters)
     if material.outline_status == "pending":
         material.outline_status = "ready"
-    await _ensure_active_material_goal(db, user_id, material)
     previous = _saved_route(material.dynamic_roadmap_json, chapters)
     previous_raw = material.dynamic_roadmap_json
     content_hash = material.content_hash

@@ -696,6 +696,65 @@ export interface DistillationUpgradeTriggerResult {
   estimated_total_tokens: number
 }
 
+export type DistillationDifficultyTier = 'foundation' | 'intermediate' | 'advanced' | 'mixed'
+
+export interface DifficultyProfile {
+  tier: DistillationDifficultyTier
+  concept_depth?: string
+  exercise_difficulty?: string
+  audience_hint?: string
+}
+
+export type FolderCollectionMode = 'sequential_chapters' | 'parallel_multi_source' | 'mixed'
+
+export interface FolderSourceProfile {
+  material_id: number
+  title: string
+  difficulty_tier: DistillationDifficultyTier
+  difficulty_note?: string
+  style_tags?: string[]
+  strengths?: string[]
+  weak_or_brief_areas?: string[]
+}
+
+export interface TopicRoutingCandidate {
+  material_id: number
+  chapter_id?: number | null
+  title: string
+  chapter_title?: string
+  difficulty_tier: DistillationDifficultyTier
+  best_for?: string
+  reason?: string
+}
+
+export interface TopicRoutingEntry {
+  topic: string
+  recommended_sources: TopicRoutingCandidate[]
+}
+
+export interface PerspectiveTensionViewpoint {
+  material_id: number
+  title: string
+  angle: string
+}
+
+export interface PerspectiveTension {
+  topic: string
+  viewpoints: PerspectiveTensionViewpoint[]
+  synthesis?: string
+}
+
+export interface FolderSynthesis {
+  collection_mode?: FolderCollectionMode
+  source_profiles?: FolderSourceProfile[]
+  topic_routing_map?: TopicRoutingEntry[]
+  perspectives_and_tensions?: PerspectiveTension[]
+  summary_index?: string
+  mental_models?: Array<Record<string, unknown>>
+  concept_chain?: string[]
+  honest_limits?: string[]
+}
+
 export interface MaterialDistillationOverview {
   material_id: number
   title: string
@@ -706,6 +765,9 @@ export interface MaterialDistillationOverview {
   chapters: Array<Record<string, unknown>>
   progress?: MaterialDistillationProgress
   upgrade_info?: MaterialDistillationUpgradeInfo | null
+  difficulty_profile?: DifficultyProfile | null
+  book_skeleton?: (Record<string, unknown> & { difficulty_profile?: DifficultyProfile | null }) | null
+  document_skeleton?: (Record<string, unknown> & { difficulty_profile?: DifficultyProfile | null }) | null
 }
 
 export interface FolderDistillationMember {
@@ -728,6 +790,7 @@ export interface FolderDistillationOverview {
     payload: Record<string, unknown>
     updated_at: string | null
   } | null
+  folder_synthesis?: FolderSynthesis | null
   progress: {
     status: 'completed' | 'running' | 'queued' | 'partial' | 'idle' | string
     percent: number

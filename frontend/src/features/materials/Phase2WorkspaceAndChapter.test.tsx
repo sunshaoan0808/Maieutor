@@ -386,6 +386,31 @@ it('does not render or export a placeholder-only map after preparation', async (
   expect(host.textContent).not.toContain('导出总导图到笔记')
 })
 
+it('does not re-trigger prepareMaterialWorkspace when goal_id is null on a ready workspace', async () => {
+  const onSchedule = vi.fn().mockResolvedValue({ status: 'already_planned', proposal_id: null })
+  mocks.getMaterialWorkspace.mockResolvedValue({
+    ...sampleWorkspace,
+    goal_id: null,
+    outline_status: 'ready',
+  })
+  await act(async () => {
+    root.render(
+      <MemoryRouter>
+        <QueryClientProvider client={qc}>
+          <MaterialWorkspacePanel materialId={12} view="roadmap" onSchedule={onSchedule} />
+        </QueryClientProvider>
+      </MemoryRouter>,
+    )
+  })
+  await settle()
+
+  expect(mocks.prepareMaterialWorkspace).not.toHaveBeenCalled()
+  expect(host.textContent).toContain('全书知识导图')
+  expect(host.textContent).toContain('本书章节导读')
+  expect(host.textContent).toContain('第一章 梯度下降')
+  expect(host.textContent).toContain('按路线排期')
+})
+
 it('renders ChapterFocusHero dual entry buttons (guided vs diagnostic) and triggers chosen study mode', async () => {
   const onStartMode = vi.fn()
   await act(async () => {

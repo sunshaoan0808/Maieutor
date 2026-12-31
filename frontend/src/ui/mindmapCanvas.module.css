@@ -73,20 +73,20 @@
 }
 
 .viewport .relToggle {
-  position: absolute;
-  left: 10px;
-  bottom: 8px;
-  z-index: 2;
+  pointer-events: auto;
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  height: 1.5rem;
-  padding: 0 9px;
+  height: 1.75rem;
+  padding: 0 10px;
   border-radius: 999px;
-  border: 1px solid var(--mx-hairline);
+  border: 0.5px solid var(--mx-hairline-outer);
   background: var(--mx-glass-strong, var(--mx-surface));
-  backdrop-filter: var(--mx-glass-blur, blur(14px));
-  -webkit-backdrop-filter: var(--mx-glass-blur, blur(14px));
+  backdrop-filter: blur(16px) saturate(150%);
+  -webkit-backdrop-filter: blur(16px) saturate(150%);
+  box-shadow:
+    inset 0 1px 0 var(--mx-bezel-top),
+    var(--mx-shadow-sm);
   color: var(--mx-text-3);
   font-family: var(--mx-font-sans);
   font-size: 11px;
@@ -224,20 +224,33 @@
 }
 
 .hint {
-  position: absolute;
-  right: 10px;
-  bottom: 8px;
-  z-index: 2;
-  padding: 3px 9px;
-  border-radius: 999px;
-  border: 1px solid var(--mx-hairline);
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding: 4px 10px;
+  border-radius: var(--mx-r-full);
+  border: 0.5px solid var(--mx-hairline-outer);
   background: var(--mx-glass-strong, var(--mx-surface));
-  backdrop-filter: var(--mx-glass-blur, blur(14px));
-  -webkit-backdrop-filter: var(--mx-glass-blur, blur(14px));
+  backdrop-filter: blur(16px) saturate(150%);
+  -webkit-backdrop-filter: blur(16px) saturate(150%);
+  box-shadow: inset 0 1px 0 var(--mx-bezel-top);
   color: var(--mx-text-3);
   font-size: 11px;
+  line-height: 1.2;
   pointer-events: none;
   font-variant-numeric: tabular-nums;
+}
+
+.hintTouch {
+  display: none;
+}
+
+.hintDesktop {
+  display: inline-flex;
 }
 
 /* In-place direct multiline node editor overlaid directly on the SVG node box (z-index: 8) */
@@ -458,32 +471,147 @@
   box-shadow: var(--mx-btn-ink-shadow-hover);
 }
 
-/* Quiet bottom-left undo/redo pill — only visible when edits exist */
-.bottomLeftBar {
+/* Bottom floating glass dock: left relations/history/touch-hint, right desktop-hint + zoom pill */
+.bottomDock {
   position: absolute;
   left: 10px;
-  bottom: 8px;
+  right: 10px;
+  bottom: 10px;
   z-index: 4;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  pointer-events: none;
+}
+
+.bottomLeftBar {
   display: inline-flex;
   align-items: center;
   gap: 6px;
+  min-width: 0;
+  pointer-events: none;
+}
+
+.bottomRightBar {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  margin-left: auto;
+  flex-shrink: 0;
+  pointer-events: none;
 }
 
 .historyPill {
+  pointer-events: auto;
   display: inline-flex;
   align-items: center;
   gap: 1px;
   padding: 2px 4px;
-  border-radius: 999px;
-  border: 0.5px solid var(--mx-hairline);
+  border-radius: var(--mx-r-full);
+  border: 0.5px solid var(--mx-hairline-outer);
   background: var(--mx-glass-strong, var(--mx-surface));
-  backdrop-filter: var(--mx-glass-blur, blur(14px));
-  -webkit-backdrop-filter: var(--mx-glass-blur, blur(14px));
+  backdrop-filter: blur(16px) saturate(150%);
+  -webkit-backdrop-filter: blur(16px) saturate(150%);
+  box-shadow:
+    inset 0 1px 0 var(--mx-bezel-top),
+    var(--mx-shadow-sm);
+}
+
+/* Floating translucent zoom control pill (Apple HIG vibrancy + hairline bezel) */
+.zoomPill {
+  pointer-events: auto;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 1px;
+  padding: 2px;
+  border-radius: var(--mx-r-full);
+  border: 0.5px solid var(--mx-hairline-outer);
+  background: var(--mx-glass-strong, var(--mx-surface));
+  backdrop-filter: blur(16px) saturate(150%);
+  -webkit-backdrop-filter: blur(16px) saturate(150%);
+  box-shadow:
+    inset 0 1px 0 var(--mx-bezel-top),
+    var(--mx-shadow-sm);
+  color: var(--mx-text);
+  user-select: none;
+}
+
+.viewport .zoomBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 30px;
+  height: 30px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--mx-r-full);
+  background: transparent;
+  color: var(--mx-text-2);
+  font-family: var(--mx-font-sans);
+  line-height: 1;
+  cursor: pointer;
+  transition:
+    background-color var(--mx-t-fast) var(--mx-ease),
+    color var(--mx-t-fast) var(--mx-ease),
+    transform var(--mx-t-spring-snap) var(--mx-spring-snap);
+}
+
+.viewport .zoomPctBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 44px;
+  height: 30px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: var(--mx-r-full);
+  background: transparent;
+  color: var(--mx-text);
+  font-family: var(--mx-font-sans);
+  font-size: 11.5px;
+  font-weight: 560;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.01em;
+  line-height: 1;
+  cursor: pointer;
+  transition:
+    background-color var(--mx-t-fast) var(--mx-ease),
+    color var(--mx-t-fast) var(--mx-ease),
+    transform var(--mx-t-spring-snap) var(--mx-spring-snap);
+}
+
+.viewport .zoomBtn:hover:not(:disabled),
+.viewport .zoomPctBtn:hover:not(:disabled) {
+  background: var(--mx-hover);
+  color: var(--mx-text);
+}
+
+.viewport .zoomBtn:active:not(:disabled),
+.viewport .zoomPctBtn:active:not(:disabled) {
+  transform: scale(0.94);
+  background: var(--mx-selected);
+}
+
+.viewport .zoomBtn:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+
+.zoomSep {
+  flex: none;
+  width: 0.5px;
+  height: 14px;
+  background: var(--mx-hairline);
 }
 
 .viewport .relToggle:focus-visible,
 .viewport .inspectorClose:focus-visible,
-.viewport .inspectorZoomBtn:focus-visible {
+.viewport .inspectorZoomBtn:focus-visible,
+.viewport .zoomBtn:focus-visible,
+.viewport .zoomPctBtn:focus-visible {
   outline: 2px solid var(--mx-focus-color);
   outline-offset: 2px;
 }
@@ -496,13 +624,34 @@
   .inspectorCard {
     left: 8px;
     right: 8px;
-    top: 8px;
+    bottom: 54px;
+    top: auto;
     width: auto;
-    max-height: calc(100% - 48px);
+    max-height: 44%;
   }
 
-  .bottomLeftBar {
+  .bottomDock {
     left: 8px;
-    bottom: 6px;
+    right: 8px;
+    bottom: 8px;
+  }
+
+  .hintDesktop {
+    display: none;
+  }
+
+  .hintTouch {
+    display: inline-flex;
+  }
+
+  .viewport .zoomBtn {
+    min-width: 36px;
+    height: 36px;
+  }
+
+  .viewport .zoomPctBtn {
+    min-width: 48px;
+    height: 36px;
+    font-size: 12px;
   }
 }

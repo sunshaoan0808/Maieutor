@@ -6,6 +6,7 @@ from dataclasses import dataclass, replace
 import json
 import logging
 import re
+import time
 from uuid import UUID, uuid4
 import anyio
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -2842,6 +2843,9 @@ async def chat_send(
             system_prompt += '\n' + live_block
     tool_guidance_text = (
         '需要个人学习数据时优先用只读工具查询，不得编造。'
+        '已蒸馏资料遵循两层渐进读取：概览、盘点知识点、排计划/拆任务、跨章/跨篇串联或核对易错边界时，'
+        '优先调用 read_distilled_knowledge 获取精炼地图；进入具体知识点正式精讲、推导公式/代码/完整例子、'
+        '核对原文细节或蒸馏卡不足时，按需结合 read_material / search_materials 回查原文对应片段（按问题深度自主判断）。'
         '使用未确认记忆时必须表明未经用户确认；没有查询结果时说不知道。'
         '新增笔记、目标、计划、错题等只能生成待确认草案。'
         '用户想定学习计划或讨论学习方向时，信息不足最多问两个关键问题（学习目标、每周可用天数、截止日期）；'
@@ -3188,6 +3192,7 @@ async def chat_send(
 
     receipt_recorded = False
     interruption_saved = False
+    turn_started_mono = time.perf_counter()
 
     async def _event_stream():
         nonlocal receipt_recorded, interruption_saved
@@ -3480,7 +3485,13 @@ async def chat_send(
                         yield f"data: {title_event}\n\n"
                 except (asyncio.TimeoutError, Exception):
                     pass
-            # 保存成功后再发送结束标记，避免前端误判为可恢复成功。
+            # 保存成功后再发送服务端真实耗时与结束标记，避免手机锁屏/切后台把等待时长误算进 AI 工作耗时。
+            server_elapsed_ms = max(0, int((time.perf_counter() - turn_started_mono) * 1000))
+            metrics_event = json.dumps(
+                {"type": "turn_metrics", "elapsed_ms": server_elapsed_ms},
+                ensure_ascii=False,
+            )
+            yield f"data: {metrics_event}\n\n"
             yield "data: [DONE]\n\n"
         except Exception as e:
             failure = classify_ai_failure(e)

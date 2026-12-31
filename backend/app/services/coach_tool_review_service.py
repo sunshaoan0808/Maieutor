@@ -50,6 +50,7 @@ IGNORED_TOOL_NAMES = frozenset({
 CORE_TOOL_NAMES = frozenset({
     "search_materials",
     "read_material",
+    "read_distilled_knowledge",
     "search_notes",
     "update_session_state",
 })

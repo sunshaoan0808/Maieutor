@@ -12,7 +12,6 @@ Design principles:
 from __future__ import annotations
 
 import asyncio
-import asyncio
 import contextlib
 import hashlib
 import inspect
@@ -22,10 +21,10 @@ import math
 import re
 import unicodedata
 from datetime import datetime, timedelta
-from typing import Any
+from typing import Any, Literal
 from uuid import uuid4
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import case, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -130,8 +129,14 @@ CHAPTER_SYSTEM_PROMPT = (
     "与 core_intuition（1 句凝练的大白话直觉/心智画面，抓住该概念本质上在做什么，严禁照抄教材定义原句）。\n"
     "4. counterexample（可选反例）必须满足题设已知条件并推翻错误结论，显式标注 origin 为 source_text 或 model_derived。\n"
     "5. 严禁写入任何关于学习者个人画像或水平的主观判断。\n"
+    "6. 如实评估本节/本篇的 difficulty_profile（客观难度画像，仅依据原文实际内容判断）："
+    "tier 取 foundation（基础入门/夯实）/ intermediate（中阶标准）/ advanced（拔高深挖/难题）/ mixed（由浅入深阶梯混合）；"
+    "concept_depth 简述概念推导深度；exercise_difficulty 简述例题与习题难度（例如基础例题、中高难度习题、拔高或压轴题；若原文无习题或例题则留空字符串 \"\"，严禁编造）；"
+    "audience_hint 简述适合哪类学习阶段或读者。\n"
     "仅输出合法 JSON 对象，不加 Markdown 代码块：\n"
-    '{"summary_index":"不超过280字的本章核心思维骨架索引","concepts":['
+    '{"summary_index":"不超过280字的本章核心思维骨架索引",'
+    '"difficulty_profile":{"tier":"foundation|intermediate|advanced|mixed","concept_depth":"...","exercise_difficulty":"...","audience_hint":"..."},'
+    '"concepts":['
     '{"title":"...","quote":"逐字原文","problem_motivation":"1~2句真实问题起源/旧法卡点",'
     '"core_intuition":"1句大白话核心直觉","requires":["..."],"supports":"...",'
     '"does_not_establish":["..."],"counterexample":{"text":"...","origin":"model_derived"},'
@@ -142,51 +147,14 @@ BOOK_SYSTEM_PROMPT = (
     "你是整本书知识骨架汇聚器。输入是同一本书已提炼的各章知识卡片（或分批归并的中间骨架）。\n"
     "任务：按全书真实知识结构自适应归并跨章核心心智模型、概念因果链路、高频易混对比与诚实边界。\n"
     "提炼原则：不设死板条数上限也不硬凑——有几条真正贯穿多章的底层机制就提炼几条，主动合并同类项、剔除逐节目录式流水账，做到“先把书读厚再把书读薄”。\n"
+    "客观难度画像：结合各章实际概念深度与习题难度，如实汇总全书 difficulty_profile（tier 取 foundation/intermediate/advanced/mixed；区分 concept_depth 与 exercise_difficulty，若无习题依据则 exercise_difficulty 留空字符串 \"\"，严禁编造；audience_hint 简述适合读者与使用定位）。\n"
     "仅输出合法 JSON 对象，不加 Markdown 代码块：\n"
-    '{"summary_index":"不超过360字的全书思维骨架常驻索引","mental_models":['
+    '{"summary_index":"不超过360字的全书思维骨架常驻索引",'
+    '"difficulty_profile":{"tier":"foundation|intermediate|advanced|mixed","concept_depth":"...","exercise_difficulty":"...","audience_hint":"..."},'
+    '"mental_models":['
     '{"name":"...","mechanism":"...","when_to_use":"...","pitfalls":["..."]}],'
     '"concept_chain":["..."],"honest_limits":["..."]}'
 )
-
-
-class CounterexampleSchema(BaseModel):
-    text: str = Field(default="", max_length=600)
-    origin: str = Field(default="model_derived", max_length=32)
-
-
-class DistilledConceptSchema(BaseModel):
-    title: str = Field(min_length=1, max_length=240)
-    quote: str = Field(min_length=6, max_length=500)
-    problem_motivation: str = Field(default="", max_length=500)
-    core_intuition: str = Field(default="", max_length=400)
-    requires: list[str] = Field(default_factory=list)
-    supports: str = Field(min_length=2, max_length=600)
-    does_not_establish: list[str] = Field(default_factory=list)
-    counterexample: CounterexampleSchema | None = None
-    probe: str = Field(default="", max_length=500)
-    rubric: str = Field(default="", max_length=600)
-
-
-DistilledConcept = DistilledConceptSchema
-
-
-class ChapterDistillationOutput(BaseModel):
-    summary_index: str = Field(default="", max_length=600)
-    concepts: list[DistilledConceptSchema] = Field(default_factory=list)
-
-
-class BookMentalModelSchema(BaseModel):
-    name: str = Field(min_length=1, max_length=200)
-    mechanism: str = Field(min_length=2, max_length=600)
-    when_to_use: str = Field(default="", max_length=400)
-    pitfalls: list[str] = Field(default_factory=list)
-
-
-class BookDistillationOutput(BaseModel):
-    summary_index: str = Field(default="", max_length=600)
-    mental_models: list[BookMentalModelSchema] = Field(default_factory=list)
-    concept_chain: list[str] = Field(default_factory=list)
-    honest_limits: list[str] = Field(default_factory=list)
 
 
 def _clip_str(val: Any, max_len: int) -> str:
@@ -214,6 +182,270 @@ def _clip_str_list(val: Any, *, max_items: int | None = None, item_max_len: int 
         if max_items is not None and len(out) >= max_items:
             break
     return out
+
+
+DifficultyTier = Literal["foundation", "intermediate", "advanced", "mixed"]
+
+DIFFICULTY_TIER_LABELS_ZH: dict[str, str] = {
+    "foundation": "基础",
+    "intermediate": "中阶",
+    "advanced": "拔高",
+    "mixed": "阶梯混合",
+}
+
+_DIFFICULTY_TIER_EXACT_MAP: dict[str, DifficultyTier] = {
+    "foundation": "foundation",
+    "basic": "foundation",
+    "beginner": "foundation",
+    "intro": "foundation",
+    "introductory": "foundation",
+    "elementary": "foundation",
+    "entry": "foundation",
+    "fundamental": "foundation",
+    "easy": "foundation",
+    "基础": "foundation",
+    "基础入门": "foundation",
+    "基础夯实": "foundation",
+    "入门": "foundation",
+    "零基础": "foundation",
+    "初级": "foundation",
+    "低阶": "foundation",
+    "intermediate": "intermediate",
+    "medium": "intermediate",
+    "moderate": "intermediate",
+    "standard": "intermediate",
+    "mid": "intermediate",
+    "中阶": "intermediate",
+    "中等": "intermediate",
+    "中级": "intermediate",
+    "标准": "intermediate",
+    "常规": "intermediate",
+    "中阶进阶": "intermediate",
+    "advanced": "advanced",
+    "hard": "advanced",
+    "expert": "advanced",
+    "deep": "advanced",
+    "rigorous": "advanced",
+    "competition": "advanced",
+    "olympiad": "advanced",
+    "challenge": "advanced",
+    "拔高": "advanced",
+    "拔高冲刺": "advanced",
+    "进阶": "advanced",
+    "高阶": "advanced",
+    "高级": "advanced",
+    "难题": "advanced",
+    "压轴": "advanced",
+    "竞赛": "advanced",
+    "mixed": "mixed",
+    "progressive": "mixed",
+    "tiered": "mixed",
+    "hybrid": "mixed",
+    "gradient": "mixed",
+    "阶梯": "mixed",
+    "混合": "mixed",
+    "阶梯混合": "mixed",
+    "分层": "mixed",
+    "递进": "mixed",
+    "综合": "mixed",
+}
+
+
+def normalize_difficulty_tier(val: Any) -> DifficultyTier:
+    """Normalize English/Chinese tier strings to canonical foundation|intermediate|advanced|mixed."""
+    raw = _clip_str(val, 64).lower()
+    if not raw:
+        return "intermediate"
+    if raw in _DIFFICULTY_TIER_EXACT_MAP:
+        return _DIFFICULTY_TIER_EXACT_MAP[raw]
+    compact = re.sub(r"[\s_\-/()（）·•]+", "", raw)
+    if compact in _DIFFICULTY_TIER_EXACT_MAP:
+        return _DIFFICULTY_TIER_EXACT_MAP[compact]
+    if any(k in raw for k in (
+        "mixed", "progressive", "tiered", "hybrid", "gradient",
+        "阶梯", "混合", "由浅入深", "从基础到", "基础到拔高", "基础到进阶", "跨层", "梯度", "兼顾",
+    )):
+        return "mixed"
+    has_foundation = any(k in raw for k in (
+        "foundation", "basic", "beginner", "intro", "elementary", "easy",
+        "基础", "入门", "零基础", "初级", "浅显", "通俗",
+    ))
+    has_advanced = any(k in raw for k in (
+        "advanced", "hard", "expert", "rigorous", "competition", "olympiad",
+        "拔高", "高阶", "高级", "进阶", "压轴", "竞赛", "冲刺", "深度", "难题",
+    ))
+    if has_foundation and has_advanced:
+        return "mixed"
+    if any(k in raw for k in ("intermediate", "medium", "moderate", "standard", "中阶", "中等", "中级", "常规")):
+        return "intermediate"
+    if has_advanced:
+        return "advanced"
+    if has_foundation:
+        return "foundation"
+    return "intermediate"
+
+
+class DifficultyProfile(BaseModel):
+    tier: Literal["foundation", "intermediate", "advanced", "mixed"] = "intermediate"
+    concept_depth: str = Field(default="", max_length=240)
+    exercise_difficulty: str = Field(default="", max_length=240)
+    audience_hint: str = Field(default="", max_length=240)
+
+    @field_validator("tier", mode="before")
+    @classmethod
+    def _validate_tier(cls, v: Any) -> DifficultyTier:
+        return normalize_difficulty_tier(v)
+
+    @field_validator("concept_depth", "exercise_difficulty", "audience_hint", mode="before")
+    @classmethod
+    def _validate_text(cls, v: Any) -> str:
+        return _clip_str(v, 240)
+
+
+def _sanitize_difficulty_profile(raw: Any) -> dict[str, Any] | None:
+    """Validate and normalize an optional difficulty_profile; return None when absent/empty."""
+    if raw is None:
+        return None
+    if isinstance(raw, DifficultyProfile):
+        return raw.model_dump()
+    if not isinstance(raw, dict):
+        return None
+    tier_raw = raw.get("tier")
+    concept_depth = _clip_str(raw.get("concept_depth"), 240)
+    exercise_difficulty = _clip_str(raw.get("exercise_difficulty"), 240)
+    audience_hint = _clip_str(raw.get("audience_hint"), 240)
+    if not _clip_str(tier_raw, 64) and not concept_depth and not exercise_difficulty and not audience_hint:
+        return None
+    return DifficultyProfile(
+        tier=tier_raw,
+        concept_depth=concept_depth,
+        exercise_difficulty=exercise_difficulty,
+        audience_hint=audience_hint,
+    ).model_dump()
+
+
+def extract_difficulty_profile(payload: dict[str, Any] | None) -> dict[str, Any] | None:
+    """Extract normalized difficulty_profile from a distillation payload_json dict."""
+    if not isinstance(payload, dict):
+        return None
+    return _sanitize_difficulty_profile(payload.get("difficulty_profile"))
+
+
+def _merge_difficulty_profiles(profiles: list[Any]) -> dict[str, Any] | None:
+    """Losslessly merge multiple segment/chapter difficulty profiles into one summary."""
+    valid = [dp for p in profiles if (dp := _sanitize_difficulty_profile(p)) is not None]
+    if not valid:
+        return None
+    if len(valid) == 1:
+        return dict(valid[0])
+    tiers = {dp["tier"] for dp in valid}
+    merged_tier: DifficultyTier = (
+        "mixed" if ("mixed" in tiers or len(tiers) > 1) else next(iter(tiers))
+    )
+
+    def _join_field(key: str) -> str:
+        seen: list[str] = []
+        for dp in valid:
+            val = str(dp.get(key) or "").strip()
+            if val and val not in seen:
+                seen.append(val)
+        return "；".join(seen)[:240].strip()
+
+    return DifficultyProfile(
+        tier=merged_tier,
+        concept_depth=_join_field("concept_depth"),
+        exercise_difficulty=_join_field("exercise_difficulty"),
+        audience_hint=_join_field("audience_hint"),
+    ).model_dump()
+
+
+def resolve_material_difficulty_profile(
+    *,
+    book_payload: dict[str, Any] | None = None,
+    document_payload: dict[str, Any] | None = None,
+    chapter_payloads: list[dict[str, Any] | None] = (),
+) -> dict[str, Any] | None:
+    """Resolve the best available difficulty_profile for a single material (book -> document -> chapters)."""
+    book_dp = extract_difficulty_profile(book_payload)
+    if book_dp is not None:
+        return book_dp
+    doc_dp = extract_difficulty_profile(document_payload)
+    if doc_dp is not None:
+        return doc_dp
+    return _merge_difficulty_profiles([extract_difficulty_profile(cp) for cp in chapter_payloads])
+
+
+def _format_difficulty_profile_line(dp_raw: Any) -> str:
+    dp = _sanitize_difficulty_profile(dp_raw)
+    if dp is None:
+        return ""
+    tier_zh = DIFFICULTY_TIER_LABELS_ZH.get(dp["tier"], dp["tier"])
+    parts: list[str] = []
+    if dp.get("concept_depth"):
+        parts.append(f"概念：{dp['concept_depth']}")
+    if dp.get("exercise_difficulty"):
+        parts.append(f"习题：{dp['exercise_difficulty']}")
+    if not parts and dp.get("audience_hint"):
+        parts.append(f"适用：{dp['audience_hint']}")
+    if parts:
+        return f"难度分层：{tier_zh}（{'；'.join(parts)}）"
+    return f"难度分层：{tier_zh}"
+
+
+class CounterexampleSchema(BaseModel):
+    text: str = Field(default="", max_length=600)
+    origin: str = Field(default="model_derived", max_length=32)
+
+
+class DistilledConceptSchema(BaseModel):
+    title: str = Field(min_length=1, max_length=240)
+    quote: str = Field(min_length=6, max_length=500)
+    problem_motivation: str = Field(default="", max_length=500)
+    core_intuition: str = Field(default="", max_length=400)
+    requires: list[str] = Field(default_factory=list)
+    supports: str = Field(min_length=2, max_length=600)
+    does_not_establish: list[str] = Field(default_factory=list)
+    counterexample: CounterexampleSchema | None = None
+    probe: str = Field(default="", max_length=500)
+    rubric: str = Field(default="", max_length=600)
+
+
+DistilledConcept = DistilledConceptSchema
+
+
+class ChapterDistillationOutput(BaseModel):
+    summary_index: str = Field(default="", max_length=600)
+    concepts: list[DistilledConceptSchema] = Field(default_factory=list)
+    difficulty_profile: DifficultyProfile | None = None
+
+    @field_validator("difficulty_profile", mode="before")
+    @classmethod
+    def _validate_difficulty_profile(cls, v: Any) -> dict[str, Any] | None:
+        return _sanitize_difficulty_profile(v)
+
+
+class DocumentDistillationOutput(ChapterDistillationOutput):
+    pass
+
+
+class BookMentalModelSchema(BaseModel):
+    name: str = Field(min_length=1, max_length=200)
+    mechanism: str = Field(min_length=2, max_length=600)
+    when_to_use: str = Field(default="", max_length=400)
+    pitfalls: list[str] = Field(default_factory=list)
+
+
+class BookDistillationOutput(BaseModel):
+    summary_index: str = Field(default="", max_length=600)
+    mental_models: list[BookMentalModelSchema] = Field(default_factory=list)
+    concept_chain: list[str] = Field(default_factory=list)
+    honest_limits: list[str] = Field(default_factory=list)
+    difficulty_profile: DifficultyProfile | None = None
+
+    @field_validator("difficulty_profile", mode="before")
+    @classmethod
+    def _validate_difficulty_profile(cls, v: Any) -> dict[str, Any] | None:
+        return _sanitize_difficulty_profile(v)
 
 
 def _sanitize_chapter_raw(raw: dict[str, Any]) -> dict[str, Any]:
@@ -248,10 +480,14 @@ def _sanitize_chapter_raw(raw: dict[str, Any]) -> dict[str, Any]:
             "probe": _clip_str(item.get("probe"), 500),
             "rubric": _clip_str(item.get("rubric"), 600),
         })
-    return {
+    out: dict[str, Any] = {
         "summary_index": _clip_str(raw.get("summary_index"), 600),
         "concepts": concepts_out,
     }
+    dp = _sanitize_difficulty_profile(raw.get("difficulty_profile"))
+    if dp is not None:
+        out["difficulty_profile"] = dp
+    return out
 
 
 def _sanitize_book_raw(raw: dict[str, Any]) -> dict[str, Any]:
@@ -276,12 +512,16 @@ def _sanitize_book_raw(raw: dict[str, Any]) -> dict[str, Any]:
             "when_to_use": _clip_str(mm.get("when_to_use"), 400),
             "pitfalls": _clip_str_list(mm.get("pitfalls"), item_max_len=240),
         })
-    return {
+    out: dict[str, Any] = {
         "summary_index": _clip_str(raw.get("summary_index"), 600),
         "mental_models": models_out,
         "concept_chain": _clip_str_list(raw.get("concept_chain"), item_max_len=320),
         "honest_limits": _clip_str_list(raw.get("honest_limits"), item_max_len=300),
     }
+    dp = _sanitize_difficulty_profile(raw.get("difficulty_profile"))
+    if dp is not None:
+        out["difficulty_profile"] = dp
+    return out
 
 
 def _normalize_ws(text: str) -> str:
@@ -396,11 +636,13 @@ def verify_chapter_distillation(
     summary = parsed.summary_index.strip()[:380]
     if not summary and accepted:
         summary = "；".join(f"{c['title']}（{c['supports'][:40]}）" for c in accepted[:8])[:380]
-    payload = {
+    payload: dict[str, Any] = {
         "summary_index": summary,
         "concepts": accepted,
         "rejected_count": rejected_count,
     }
+    if parsed.difficulty_profile is not None:
+        payload["difficulty_profile"] = parsed.difficulty_profile.model_dump()
     return payload, status
 
 
@@ -659,6 +901,7 @@ async def _distill_text_segments(
     merged_concepts: list[dict[str, Any]] = []
     seen_keys: set[tuple[str, str]] = set()
     summaries: list[str] = []
+    seg_difficulty_profiles: list[dict[str, Any] | None] = []
     total_rejected = 0
     total_calls = len(seg_results)
     total_est_tokens = 0
@@ -669,6 +912,8 @@ async def _distill_text_segments(
         seg_summary = str(seg_payload.get("summary_index") or "").strip()
         if seg_summary:
             summaries.append(seg_summary)
+        if seg_payload.get("difficulty_profile") is not None:
+            seg_difficulty_profiles.append(seg_payload.get("difficulty_profile"))
         for concept in seg_payload.get("concepts") or []:
             key = (
                 _normalize_quote_text(str(concept.get("title") or "")),
@@ -685,12 +930,15 @@ async def _distill_text_segments(
         combined_summary = "；".join(
             f"{c['title']}（{c['supports'][:40]}）" for c in merged_concepts[:8]
         )[:380]
-    payload = {
+    merged_dp = _merge_difficulty_profiles(seg_difficulty_profiles)
+    payload: dict[str, Any] = {
         "summary_index": combined_summary,
         "concepts": merged_concepts,
         "rejected_count": total_rejected,
         "segment_count": total_segs,
     }
+    if merged_dp is not None:
+        payload["difficulty_profile"] = merged_dp
     return payload, verified_status, total_calls, total_est_tokens
 
 
@@ -726,7 +974,8 @@ async def get_verified_chapter_distillation(
     concepts = payload.get("concepts") if isinstance(payload.get("concepts"), list) else []
     if not concepts:
         return None
-    return {
+    dp = extract_difficulty_profile(payload)
+    out = {
         "id": int(row.id),
         "chapter_id": int(chapter_id),
         "material_id": int(row.material_id),
@@ -737,6 +986,9 @@ async def get_verified_chapter_distillation(
         "concepts": concepts,
         "updated_at": to_utc_iso(row.updated_at),
     }
+    if dp is not None:
+        out["difficulty_profile"] = dp
+    return out
 
 
 async def get_verified_book_distillation(
@@ -762,7 +1014,8 @@ async def get_verified_book_distillation(
     if row is None:
         return None
     payload = row.payload_json if isinstance(row.payload_json, dict) else {}
-    return {
+    dp = extract_difficulty_profile(payload)
+    out = {
         "id": int(row.id),
         "material_id": int(material_id),
         "source_hash": row.source_hash,
@@ -772,6 +1025,9 @@ async def get_verified_book_distillation(
         "payload": payload,
         "updated_at": to_utc_iso(row.updated_at),
     }
+    if dp is not None:
+        out["difficulty_profile"] = dp
+    return out
 
 
 def serialize_bounded_json_items(
@@ -847,6 +1103,7 @@ def _merge_book_skeletons_deterministically(partials: list[dict[str, Any]]) -> d
     seen_chains: set[str] = set()
     limits: list[str] = []
     seen_limits: set[str] = set()
+    difficulty_profiles: list[Any] = []
 
     for p in partials:
         if not isinstance(p, dict):
@@ -854,6 +1111,8 @@ def _merge_book_skeletons_deterministically(partials: list[dict[str, Any]]) -> d
         s = str(p.get("summary_index") or "").strip()
         if s:
             summaries.append(s)
+        if p.get("difficulty_profile") is not None:
+            difficulty_profiles.append(p.get("difficulty_profile"))
         for mm in p.get("mental_models") or []:
             if not isinstance(mm, dict):
                 continue
@@ -873,12 +1132,16 @@ def _merge_book_skeletons_deterministically(partials: list[dict[str, Any]]) -> d
                 seen_limits.add(ls)
                 limits.append(ls)
 
-    return _sanitize_book_raw({
+    merged_dp = _merge_difficulty_profiles(difficulty_profiles)
+    raw_merged: dict[str, Any] = {
         "summary_index": "；".join(summaries)[:580],
         "mental_models": mental_models,
         "concept_chain": chains,
         "honest_limits": limits,
-    })
+    }
+    if merged_dp is not None:
+        raw_merged["difficulty_profile"] = merged_dp
+    return _sanitize_book_raw(raw_merged)
 
 
 async def synthesize_items_lossless(
@@ -922,7 +1185,7 @@ async def synthesize_items_lossless(
             use_full_provider_output=True,
         )
         parsed = BookDistillationOutput.model_validate(_sanitize_book_raw(parse_structured_json(raw_reply)))
-        return parsed.model_dump(), 1
+        return parsed.model_dump(exclude_none=True), 1
 
     partials: list[dict[str, Any]] = []
     total_calls = 0
@@ -945,7 +1208,7 @@ async def synthesize_items_lossless(
         )
         total_calls += 1
         parsed = BookDistillationOutput.model_validate(_sanitize_book_raw(parse_structured_json(raw_reply)))
-        partials.append(parsed.model_dump())
+        partials.append(parsed.model_dump(exclude_none=True))
 
     if _depth >= _max_depth:
         return _merge_book_skeletons_deterministically(partials), total_calls
@@ -963,6 +1226,10 @@ async def synthesize_items_lossless(
         _depth=_depth + 1,
         _max_depth=_max_depth,
     )
+    if not merged.get("difficulty_profile"):
+        fallback_dp = _merge_difficulty_profiles([p.get("difficulty_profile") for p in partials])
+        if fallback_dp is not None:
+            merged["difficulty_profile"] = fallback_dp
     return merged, total_calls + reduce_calls
 
 
@@ -1013,6 +1280,12 @@ def format_chapter_distillation_for_prompt(
     prefix_lines = [header]
     if distillation.get("summary_index") and not independent:
         prefix_lines.append(f"骨架：{distillation['summary_index']}")
+    dp_raw = distillation.get("difficulty_profile")
+    if dp_raw is None and isinstance(distillation.get("payload"), dict):
+        dp_raw = distillation["payload"].get("difficulty_profile")
+    dp_line = _format_difficulty_profile_line(dp_raw)
+    if dp_line:
+        prefix_lines.append(dp_line)
 
     card_lines: list[tuple[str, str]] = []
     for idx, c in enumerate(concepts, 1):
@@ -1121,7 +1394,11 @@ async def build_distilled_knowledge_index_hint(db: AsyncSession, user_id: int) -
     if not entries:
         return ""
     prefix = "[已静默蒸馏知识索引（渐进式按需读取）] "
-    suffix = "。需要跨章/文件夹心智模型、概念前提与不可推出边界、真题命题陷阱或核对学习 DNA 时，可主动调用 read_distilled_knowledge 按需读取。"
+    suffix = (
+        "。两层渐进读取：①概览、盘点知识点、排计划/拆任务、跨章/跨篇串联或核对易错边界时，"
+        "优先调用 read_distilled_knowledge 获取精炼地图（省 token 且看全貌）；"
+        "②正式精讲、推导公式/代码/完整例子、核对原文细节或蒸馏卡不足时，按需结合 read_material / search_materials 回查原文（按问题深度自主判断）。"
+    )
     # Keep the free-chat catalog pointer compact while preserving total count visibility.
     kept_entries: list[str] = []
     budget = 640 - len(prefix) - len(suffix) - 24
@@ -1359,17 +1636,20 @@ async def execute_read_distilled_knowledge_tool(
 
         if scope == "index":
             items_by_mat: dict[int, dict[str, Any]] = {}
+            mat_dp_sources: dict[int, dict[str, Any]] = {}
             folders_list: list[dict[str, Any]] = []
             seen_folders: set[str] = set()
             for r in all_rows:
                 if r.scope == "folder":
-                    fp = str((r.payload_json or {}).get("folder_path") or "").strip()
+                    fp_payload = r.payload_json or {}
+                    fp = str(fp_payload.get("folder_path") or "").strip()
                     if fp and fp not in seen_folders:
                         seen_folders.add(fp)
                         folders_list.append({
                             "folder_path": fp,
+                            "collection_mode": str(fp_payload.get("collection_mode") or "").strip(),
                             "summary_index": str(r.summary_index or "")[:200],
-                            "source_count": len((r.payload_json or {}).get("source_material_ids") or []),
+                            "source_count": len(fp_payload.get("source_material_ids") or []),
                         })
                     continue
                 mid = int(r.material_id)
@@ -1385,13 +1665,19 @@ async def execute_read_distilled_knowledge_tool(
                     "distilled_chapters": [],
                     "summary_index": "",
                 })
+                dp_slot = mat_dp_sources.setdefault(mid, {"book": None, "document": None, "chapters": []})
+                row_dp = extract_difficulty_profile(r.payload_json if isinstance(r.payload_json, dict) else None)
                 if r.scope == "book" and not entry["has_book_skeleton"]:
                     entry["has_book_skeleton"] = True
                     entry["summary_index"] = str(r.summary_index or "")[:220]
+                    if row_dp is not None:
+                        dp_slot["book"] = row_dp
                 elif r.scope == "document" and not entry["has_document_distillation"]:
                     entry["has_document_distillation"] = True
                     if not entry["summary_index"]:
                         entry["summary_index"] = str(r.summary_index or "")[:220]
+                    if row_dp is not None:
+                        dp_slot["document"] = row_dp
                 elif r.scope == "exam" and not entry["has_exam_playbook"]:
                     entry["has_exam_playbook"] = True
                     if not entry["summary_index"]:
@@ -1399,10 +1685,23 @@ async def execute_read_distilled_knowledge_tool(
                 elif r.scope == "chapter" and r.chapter_id is not None:
                     cid = int(r.chapter_id)
                     if not any(x["chapter_id"] == cid for x in entry["distilled_chapters"]):
-                        entry["distilled_chapters"].append({
+                        ch_idx_entry: dict[str, Any] = {
                             "chapter_id": cid,
                             "title": ch_map[cid].title if cid in ch_map else f"章节#{cid}",
-                        })
+                        }
+                        if row_dp is not None:
+                            ch_idx_entry["difficulty_tier"] = row_dp["tier"]
+                            dp_slot["chapters"].append(row_dp)
+                        entry["distilled_chapters"].append(ch_idx_entry)
+            for mid, entry in items_by_mat.items():
+                dp_slot = mat_dp_sources.get(mid) or {}
+                resolved_dp = (
+                    dp_slot.get("book")
+                    or dp_slot.get("document")
+                    or _merge_difficulty_profiles(dp_slot.get("chapters") or [])
+                )
+                if resolved_dp is not None:
+                    entry["difficulty_tier"] = resolved_dp["tier"]
             dna_info = await get_learner_dna(db, int(user_id))
             return {
                 "status": "ok",
@@ -1430,48 +1729,82 @@ async def execute_read_distilled_knowledge_tool(
                 "status": "ok",
                 "scope": "folder",
                 "folder_path": fp_payload.get("folder_path") or "",
+                "collection_mode": str(fp_payload.get("collection_mode") or "").strip(),
                 "summary_index": chosen_f.summary_index or "",
                 "mental_models": fp_payload.get("mental_models") or [],
                 "concept_chain": fp_payload.get("concept_chain") or [],
                 "honest_limits": fp_payload.get("honest_limits") or [],
+                "source_material_ids": fp_payload.get("source_material_ids") or [],
                 "source_materials": fp_payload.get("source_material_titles") or [],
+                "source_profiles": fp_payload.get("source_profiles") or [],
+                "topic_routing_map": fp_payload.get("topic_routing_map") or [],
+                "perspectives_and_tensions": fp_payload.get("perspectives_and_tensions") or [],
             }
 
-        if scope == "book":
+        if scope in ("book", "document"):
             mid = _match_mat_id()
             if mid is None:
-                return {"status": "not_found", "scope": "book", "message": "未找到匹配的已蒸馏资料，请先调用 scope='index' 查看可用资料 ID。"}
+                return {"status": "not_found", "scope": scope, "message": "未找到匹配的已蒸馏资料，请先调用 scope='index' 查看可用资料 ID。"}
             book_row = next((r for r in all_rows if int(r.material_id) == mid and r.scope == "book"), None)
             doc_row = next((r for r in all_rows if int(r.material_id) == mid and r.scope == "document"), None)
             ch_rows = [r for r in all_rows if int(r.material_id) == mid and r.scope == "chapter"]
             seen_c: set[int] = set()
             ch_list = []
+            ch_dps: list[dict[str, Any] | None] = []
             for r in ch_rows:
                 if r.chapter_id is None or int(r.chapter_id) in seen_c:
                     continue
                 seen_c.add(int(r.chapter_id))
                 cid = int(r.chapter_id)
-                ch_list.append({
+                ch_dp = extract_difficulty_profile(r.payload_json if isinstance(r.payload_json, dict) else None)
+                if ch_dp is not None:
+                    ch_dps.append(ch_dp)
+                ch_entry: dict[str, Any] = {
                     "chapter_id": cid,
                     "title": ch_map[cid].title if cid in ch_map else f"章节#{cid}",
                     "summary_index": str(r.summary_index or "")[:180],
-                })
+                }
+                if ch_dp is not None:
+                    ch_entry["difficulty_tier"] = ch_dp["tier"]
+                ch_list.append(ch_entry)
             if book_row is None and doc_row is None and not ch_list:
-                return {"status": "not_found", "scope": "book", "material_id": mid, "message": "该资料尚未生成全书骨架或章节蒸馏。"}
+                return {"status": "not_found", "scope": scope, "material_id": mid, "message": "该资料尚未生成全书骨架或章节蒸馏。"}
             payload = (book_row.payload_json or {}) if book_row is not None else {}
             doc_payload = (doc_row.payload_json or {}) if doc_row is not None else {}
-            return {
+            doc_concepts = []
+            if doc_row is not None:
+                for c in (doc_payload.get("concepts") or []):
+                    if not isinstance(c, dict):
+                        continue
+                    if independent:
+                        doc_concepts.append({
+                            k: v for k, v in c.items()
+                            if k not in ("counterexample", "probe", "problem_motivation", "core_intuition")
+                        })
+                    else:
+                        doc_concepts.append(c)
+            book_dp = extract_difficulty_profile(payload)
+            doc_dp = extract_difficulty_profile(doc_payload)
+            resolved_dp = (
+                (doc_dp or book_dp or _merge_difficulty_profiles(ch_dps))
+                if scope == "document"
+                else (book_dp or doc_dp or _merge_difficulty_profiles(ch_dps))
+            )
+            res: dict[str, Any] = {
                 "status": "ok",
-                "scope": "book",
+                "scope": scope,
                 "material_id": mid,
                 "title": mat_map[mid].title,
                 "summary_index": (book_row.summary_index if book_row else (doc_row.summary_index if doc_row else "")) or "",
                 "mental_models": payload.get("mental_models") or [],
                 "concept_chain": payload.get("concept_chain") or [],
                 "honest_limits": payload.get("honest_limits") or [],
-                "document_concepts": (doc_payload.get("concepts") or []) if doc_row is not None else [],
+                "document_concepts": doc_concepts,
                 "distilled_chapters": ch_list,
             }
+            if resolved_dp is not None:
+                res["difficulty_profile"] = resolved_dp
+            return res
 
         if scope == "exam":
             mid = _match_mat_id()
@@ -1554,7 +1887,8 @@ async def execute_read_distilled_knowledge_tool(
                     item["probe"] = c.get("probe") or ""
                 concepts.append(item)
             m = mat_map.get(int(target_row.material_id))
-            return {
+            ch_dp = extract_difficulty_profile(payload)
+            ch_res: dict[str, Any] = {
                 "status": "ok",
                 "scope": "chapter",
                 "material_id": int(target_row.material_id),
@@ -1564,8 +1898,11 @@ async def execute_read_distilled_knowledge_tool(
                 "summary_index": target_row.summary_index or "",
                 "concepts": concepts,
             }
+            if ch_dp is not None:
+                ch_res["difficulty_profile"] = ch_dp
+            return ch_res
 
-        return {"status": "error", "message": f"不支持的 scope: {scope}（可选 index / book / chapter / exam / learner_dna）"}
+        return {"status": "error", "message": f"不支持的 scope: {scope}（可选 index / book / document / chapter / folder / exam / learner_dna）"}
 
 
 def export_material_distillation_skill_md(
@@ -1593,6 +1930,12 @@ def export_material_distillation_skill_md(
         if book_distill.get("summary_index"):
             lines.append(book_distill["summary_index"])
             lines.append("")
+        book_dp_line = _format_difficulty_profile_line(
+            book_distill.get("difficulty_profile") or payload.get("difficulty_profile")
+        )
+        if book_dp_line:
+            lines.append(f"- {book_dp_line}")
+            lines.append("")
         for mm in payload.get("mental_models") or []:
             lines.append(f"- **{mm.get('name', '')}**：{mm.get('mechanism', '')}")
             if mm.get("when_to_use"):
@@ -1606,6 +1949,12 @@ def export_material_distillation_skill_md(
         lines.append("## 核心知识骨架与边界卡片（整篇提炼）")
         if document_distill.get("summary_index"):
             lines.append(document_distill["summary_index"])
+            lines.append("")
+        doc_dp_line = _format_difficulty_profile_line(
+            document_distill.get("difficulty_profile") or dpayload.get("difficulty_profile")
+        )
+        if doc_dp_line:
+            lines.append(f"- {doc_dp_line}")
             lines.append("")
         for c in dpayload.get("concepts") or []:
             lines.append(f"- **{c.get('title', '')}**")
@@ -3311,6 +3660,11 @@ async def run_book_distillation(
             {
                 "chapter_id": cid,
                 "summary_index": r.summary_index,
+                **(
+                    {"difficulty_profile": ch_dp}
+                    if (ch_dp := extract_difficulty_profile(r.payload_json if isinstance(r.payload_json, dict) else None)) is not None
+                    else {}
+                ),
                 "concepts": [
                     {
                         "title": c.get("title"),

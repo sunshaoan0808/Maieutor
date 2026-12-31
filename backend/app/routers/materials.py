@@ -2075,9 +2075,11 @@ async def get_material_distillation_overview(
     from sqlalchemy import select as sa_select
     from app.models.material_distillation import MaterialDistillation
     from app.services.material_distillation_service import (
+        extract_difficulty_profile,
         get_legacy_distillation_upgrade_status,
         get_material_distillation_progress,
         prefer_current_extractor_version_order,
+        resolve_material_difficulty_profile,
     )
     from app.utils.utc import to_utc_iso
 
@@ -2101,6 +2103,8 @@ async def get_material_distillation_overview(
     chapters = []
     seen_ch: set[int] = set()
     for r in rows:
+        item_payload = r.payload_json or {}
+        item_dp = extract_difficulty_profile(item_payload)
         item = {
             "id": int(r.id),
             "scope": r.scope,
@@ -2108,7 +2112,8 @@ async def get_material_distillation_overview(
             "extractor_version": r.extractor_version,
             "status": r.status,
             "summary_index": r.summary_index,
-            "payload": r.payload_json or {},
+            "payload": item_payload,
+            "difficulty_profile": item_dp,
             "updated_at": to_utc_iso(r.updated_at),
         }
         if r.scope == "book" and book is None:
@@ -2120,6 +2125,12 @@ async def get_material_distillation_overview(
         elif r.scope == "chapter" and r.chapter_id is not None and int(r.chapter_id) not in seen_ch:
             seen_ch.add(int(r.chapter_id))
             chapters.append(item)
+
+    top_difficulty_profile = resolve_material_difficulty_profile(
+        book_payload=(book["payload"] if book else None),
+        document_payload=(document["payload"] if document else None),
+        chapter_payloads=[ch["payload"] for ch in chapters],
+    )
 
     progress = await get_material_distillation_progress(
         db,
@@ -2136,6 +2147,7 @@ async def get_material_distillation_overview(
         "material_id": int(material.id),
         "title": material.title,
         "ready": bool(book or document or exam or chapters),
+        "difficulty_profile": top_difficulty_profile,
         "book": book,
         "document": document,
         "exam": exam,
