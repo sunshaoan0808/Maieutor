@@ -50,9 +50,26 @@ from app.services.learning_event_service import record_learning_event, record_re
 from app.services.review_schedule_identity import ensure_review_schedule
 from app.utils.sync import begin_idempotent_operation, complete_idempotent_operation, flush_sync_mutation, require_matching_version
 from app.utils.utc import UTC, to_db_utc, to_utc, to_utc_iso, utc_now_db
+from app.services.wrong_question_helpers import (
+    _PROGRESS_EVENT_TYPES,
+    _REVOCATION_EVENT_TYPES,
+    _REVIEW_EVENT_TYPES,
+    _L1_EVENT_TYPES,
+    _VERIFIED_OUTCOME_VALUES,
+    _OBJECTIVE_SOURCES,
+    VALID_CONSOLIDATION_STAGES,
+    _safe_int,
+    _safe_utc,
+    _event_wrong_question_id,
+    _evidence_wrong_question_id,
+    _conflicts_with_independence,
+    _independent_result,
+    _normalize_l1_outcome,
+    _fallback_progress,
+    serialize_wrong_question_metrics,
+)
 
 router = APIRouter()
-
 
 class WrongQuestionCreate(BaseModel):
     content: str
@@ -66,7 +83,6 @@ class WrongQuestionCreate(BaseModel):
     error_type: Optional[str] = None
     tags: Optional[str] = None
 
-
 class WrongQuestionUpdate(BaseModel):
     mastery_status: Optional[str] = None
     next_review_at: Optional[datetime] = None
@@ -76,7 +92,6 @@ class WrongQuestionUpdate(BaseModel):
     error_type: Optional[str] = None
     tags: Optional[str] = None
 
-
 class WrongQuestionReview(BaseModel):
     user_answer: str | None = Field(None, max_length=500)
     used_hint: bool | None = None
@@ -84,7 +99,6 @@ class WrongQuestionReview(BaseModel):
     attempt_id: UUID
     quality: int  # 0-5
     recall_difficulty: Optional[str] = None  # easy / hard / forgot
-
 
 async def _ensure_default_chapter(db: AsyncSession, user_id: int) -> int:
     chapter_result = await db.execute(
@@ -120,145 +134,6 @@ async def _ensure_default_chapter(db: AsyncSession, user_id: int) -> int:
     db.add(chapter)
     await db.flush()
     return chapter.id
-
-
-_PROGRESS_EVENT_TYPES: tuple[str, ...] = (
-    "review.completed",
-    "review_complete",
-    "practice.answered",
-    "practice.explanation",
-    "l1.evaluated",
-    "outcome.objective_assessed",
-    "wrong_question.manual_status_updated",
-    "wrong_question.verified",
-    "practice.revoked",
-    "review.revoked",
-    "evidence.revoked",
-)
-
-_REVOCATION_EVENT_TYPES: frozenset[str] = frozenset(
-    {"practice.revoked", "review.revoked", "evidence.revoked"}
-)
-
-_REVIEW_EVENT_TYPES: frozenset[str] = frozenset({"review.completed", "review_complete"})
-_L1_EVENT_TYPES: frozenset[str] = frozenset({"practice.answered", "practice.explanation", "l1.evaluated"})
-_VERIFIED_OUTCOME_VALUES: frozenset[str] = frozenset({"verified_correct", "verified_incorrect"})
-_OBJECTIVE_SOURCES = frozenset({"first_party_outcome", "outcome_retest", "retest_grader", "output_evaluation", "retest"})
-
-VALID_CONSOLIDATION_STAGES: tuple[ConsolidationStage, ...] = (
-    "unpracticed",
-    "practiced",
-    "consolidating",
-    "awaiting_verification",
-    "verified_passed",
-    "needs_recheck",
-)
-
-
-def _safe_int(value: Any) -> int | None:
-    if value is None or isinstance(value, bool):
-        return None
-    try:
-        return int(value)
-    except (TypeError, ValueError):
-        return None
-
-
-def _safe_utc(dt: datetime | None) -> datetime:
-    if dt is None:
-        return datetime.min.replace(tzinfo=UTC)
-    return to_utc(dt)
-
-
-def _event_wrong_question_id(ev: LearningEvent, data: dict[str, Any]) -> int | None:
-    direct = _safe_int(ev.wrong_question_id)
-    if direct is not None:
-        return direct
-    in_data = _safe_int(data.get("wrong_question_id"))
-    if in_data is not None:
-        return in_data
-    item_type = str(data.get("item_type") or data.get("target_type") or "").strip()
-    if item_type in ("question", "wrong_question"):
-        return _safe_int(data.get("item_id") if data.get("item_id") is not None else data.get("target_id"))
-    return None
-
-
-def _evidence_wrong_question_id(row: LearnerEvidence, payload: dict[str, Any]) -> int | None:
-    in_payload = _safe_int(payload.get("wrong_question_id"))
-    if in_payload is not None:
-        return in_payload
-    source_id = str(row.source_id or "").strip()
-    for prefix in ("question:", "wrong_question:"):
-        if source_id.startswith(prefix):
-            return _safe_int(source_id[len(prefix):])
-    return None
-
-
-def _conflicts_with_independence(data: dict[str, Any]) -> bool:
-    return (
-        data.get("independent") is False or data.get("answer_revealed_before_attempt") is True
-        or data.get("used_hint") is True or data.get("hint_used") is True
-        or data.get("hint_exposure") not in (None, "none")
-        or data.get("verification") in ("assisted", "unverified", "self_rated")
-    )
-
-
-def _independent_result(data: dict[str, Any]) -> bool:
-    """Missing/unknown help status is not affirmative evidence of independence."""
-    return (
-        data.get("independent") is True and not _conflicts_with_independence(data)
-        and (data.get("hint_exposure") == "none" or data.get("hint_used") is False or data.get("used_hint") is False)
-    )
-
-
-def _normalize_l1_outcome(raw: Any) -> OpenOutcome | None:
-    if raw is None:
-        return None
-    val = str(raw).strip().lower()
-    if val in ("covered", "correct"):
-        return "covered"
-    if val in ("partial", "partly_correct"):
-        return "partial"
-    if val in ("contradicted", "incorrect", "wrong"):
-        return "contradicted"
-    if val == "omitted":
-        return "omitted"
-    if val == "unknown":
-        return "unknown"
-    return None
-
-
-def _fallback_progress(wq: WrongQuestion) -> WrongQuestionProgress:
-    is_legacy_manual = wq.mastery_status in ("partial", "mastered")
-    return derive_wrong_question_progress(
-        WrongQuestionProgressInput(
-            wrong_question_id=int(wq.id),
-            practice_count=max(0, int(wq.review_count or 0)),
-            manual_status=wq.mastery_status if is_legacy_manual else None,
-            manual_source="user_manual" if is_legacy_manual else None,
-            revoked=wq.retracted_at is not None,
-        )
-    )
-
-
-def serialize_wrong_question_metrics(metrics: WrongQuestionMetrics) -> dict[str, Any]:
-    """Serialize ``WrongQuestionMetrics`` to the canonical G2 D08 API payload."""
-    return {
-        "metric_version": metrics.metric_version,
-        "total_wrong_questions": metrics.active_count,
-        "active_count": metrics.active_count,
-        "revoked_count": metrics.revoked_count,
-        "legacy_marked_count": metrics.legacy_marked_count,
-        "practiced_count": metrics.practiced_count,
-        "verified_count": metrics.verified_count,
-        "latest_verified_pass_count": metrics.latest_verified_pass_count,
-        "legacy_marked_rate": metrics.legacy_marked_rate,
-        "legacy_marked_rate_label": "标记比例",
-        "practiced_rate": metrics.practiced_rate,
-        "verified_coverage_rate": metrics.verified_coverage_rate,
-        "latest_verified_pass_rate": metrics.latest_verified_pass_rate,
-    }
-
 
 async def load_wrong_question_progress_map(
     db: AsyncSession,
@@ -719,7 +594,6 @@ async def load_wrong_question_progress_map(
 
     return progress_map
 
-
 async def compute_user_wrong_question_metrics(
     db: AsyncSession,
     user_id: int,
@@ -750,7 +624,6 @@ async def compute_user_wrong_question_metrics(
     progress_map = await load_wrong_question_progress_map(db, int(user_id), wrongs)
     metrics = compute_wrong_question_metrics([progress_map[int(w.id)] for w in wrongs])
     return metrics, progress_map
-
 
 def _to_item(
     wq: WrongQuestion,
@@ -807,10 +680,8 @@ def _to_item(
         "sync_version": wq.sync_version,
     }
 
-
 def _with_question_and_chapter(query):
     return query.options(selectinload(WrongQuestion.question).selectinload(Question.chapter))
-
 
 async def _get_wrong_question_for_response(
     db: AsyncSession,
@@ -827,7 +698,6 @@ async def _get_wrong_question_for_response(
     )
     return result.scalar_one_or_none()
 
-
 async def _ensure_user_chapter(db: AsyncSession, chapter_id: int, user_id: int) -> None:
     result = await db.execute(
         select(Chapter)
@@ -836,7 +706,6 @@ async def _ensure_user_chapter(db: AsyncSession, chapter_id: int, user_id: int) 
     )
     if not result.scalar_one_or_none():
         raise HTTPException(status_code=404, detail="章节不存在")
-
 
 @router.get("")
 async def list_wrong_questions(
@@ -884,7 +753,6 @@ async def list_wrong_questions(
     locale = await user_locale(db, int(current_user.id))
     return [_to_item(i, locale, progress=progress_map[int(i.id)]) for i in items]
 
-
 @router.get("/summary")
 async def get_wrong_questions_summary(
     db: AsyncSession = Depends(get_db),
@@ -931,7 +799,6 @@ async def get_wrong_questions_summary(
         "wrong_question_metrics": metrics_payload,
         **metrics_payload,
     }
-
 
 @router.get("/export")
 async def export_wrong_questions(
@@ -1004,7 +871,6 @@ async def export_wrong_questions(
         "wrong_question_metrics": serialize_wrong_question_metrics(metrics),
     }
 
-
 @router.get("/{wrong_question_id}")
 async def get_wrong_question(
     wrong_question_id: int,
@@ -1017,7 +883,6 @@ async def get_wrong_question(
     progress_map = await load_wrong_question_progress_map(db, int(current_user.id), [item])
     locale = await user_locale(db, int(current_user.id))
     return _to_item(item, locale, progress=progress_map[int(item.id)])
-
 
 @router.post("")
 async def create_wrong_question(
@@ -1095,12 +960,6 @@ async def create_wrong_question(
         scheduled_date=first_review_at, interval_days=1, ease_factor=250, repetitions=0, status="pending")
 
     await db.refresh(wrong)
-    created_result = await db.execute(
-        select(WrongQuestion)
-        .options(selectinload(WrongQuestion.question).selectinload(Question.chapter))
-        .where(WrongQuestion.id == wrong.id, WrongQuestion.user_id == current_user.id)
-    )
-    wrong_item = created_result.scalar_one_or_none() or wrong
 
     # 记录学习事件：新增错题
     try:
@@ -1134,7 +993,6 @@ async def create_wrong_question(
     if not has_manual_classification:
         schedule_wrong_question_auto_tag(int(wrong.id), int(current_user.id))
     return item
-
 
 @router.put("/{wrong_question_id}")
 async def update_wrong_question(
@@ -1229,7 +1087,6 @@ async def update_wrong_question(
     await complete_idempotent_operation(db, operation, response)
     return response
 
-
 @router.post("/auto-tag-unclassified")
 async def auto_tag_unclassified_wrong_questions(
     limit: int = Query(25, ge=1, le=100),
@@ -1250,7 +1107,6 @@ async def auto_tag_unclassified_wrong_questions(
         "items": refreshed,
     }
 
-
 @router.post("/{wrong_question_id}/auto-tag")
 async def auto_tag_single_wrong_question(
     wrong_question_id: int,
@@ -1266,7 +1122,6 @@ async def auto_tag_single_wrong_question(
     if not saved:
         raise HTTPException(status_code=500, detail="错题保存失败")
     return _to_item(saved, await user_locale(db, int(current_user.id)))
-
 
 @router.post("/{wrong_question_id}/review")
 async def review_wrong_question(
@@ -1384,7 +1239,6 @@ async def review_wrong_question(
     )
     return await finish_review_attempt(db, operation, response)
 
-
 @router.delete("/{wrong_question_id}")
 async def delete_wrong_question(
     wrong_question_id: int,
@@ -1442,10 +1296,8 @@ async def delete_wrong_question(
     await complete_idempotent_operation(db, operation, response)
     return response
 
-
 class WrongQuestionRetractRequest(BaseModel):
     reason: Optional[str] = Field(default=None, max_length=240)
-
 
 @router.post("/{wrong_question_id}/retract")
 async def retract_wrong_question(
