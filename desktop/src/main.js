@@ -6,7 +6,6 @@ const { registerHandoffResume } = require('./handoffResume')
 const {
   createAutoUpdateManager,
   readUpdateSettings,
-  shouldAutoCheckForUpdates,
   writeUpdateSettings,
 } = require('./autoUpdate')
 
@@ -33,11 +32,22 @@ const {
   readSavedSplashThemeMode,
   resolveSplashTheme,
 } = require('./desktopSplash')
-const { createTrayIcon } = require('./trayIcon')
+const { createAppIcon, createTrayIcon } = require('./trayIcon')
+const {
+  applyApplicationMenuChrome,
+  applyMainWindowChrome,
+  buildMainWindowChromeOptions,
+  buildTitleBarOverlay,
+} = require('./windowChrome')
 const { stableBackendPort } = require('./stableOrigin')
-const { createBackendLifecycle, createQuitCoordinator } = require('./backendLifecycle')
+const {
+  createBackendLifecycle,
+  createQuitCoordinator,
+  waitForBackendHealth,
+} = require('./backendLifecycle')
 const { RotatingLogWriter } = require('./rotatingLogWriter')
 
+// Keep 'Mnemox' as Electron app name so upgrades preserve existing %APPDATA%\Mnemox\data\study.db.
 app.setName('Mnemox')
 
 const SPLASH_HTML_PATH = path.join(__dirname, 'splash.html')
@@ -72,28 +82,6 @@ const quitCoordinator = createQuitCoordinator({
     reminderManager?.clearReminder()
   },
 })
-
-function wait(ms) {
-  return new Promise((resolve) => setTimeout(resolve, ms))
-}
-
-async function waitForHealth(port, timeoutMs = 45000) {
-  const deadline = Date.now() + timeoutMs
-  let lastError = null
-  while (Date.now() < deadline) {
-    try {
-      const response = await fetch(`http://127.0.0.1:${port}/health`)
-      if (response.ok) {
-        return
-      }
-      lastError = new Error(`health returned ${response.status}`)
-    } catch (error) {
-      lastError = error
-    }
-    await wait(750)
-  }
-  throw lastError || new Error('backend health check timed out')
-}
 
 async function startBackend() {
   backendPort = await stableBackendPort(app.getPath('userData'))
@@ -137,7 +125,8 @@ async function startBackend() {
     appPath,
   })
 
-  const logWriter = new RotatingLogWriter({ logPath: path.join(userData, 'backend.log') })
+  const backendLogPath = path.join(userData, 'backend.log')
+  const logWriter = new RotatingLogWriter({ logPath: backendLogPath })
   const backendProcess = spawn(executable, args, {
     cwd,
     env,
@@ -145,9 +134,13 @@ async function startBackend() {
     stdio: ['ignore', 'pipe', 'pipe'],
   })
 
-  backendLifecycle.track(backendProcess, logWriter)
+  const backendState = backendLifecycle.track(backendProcess, logWriter)
 
-  await waitForHealth(backendPort)
+  await waitForBackendHealth({
+    port: backendPort,
+    backendState,
+    logPath: backendLogPath,
+  })
 }
 
 function syncSplashBounds() {
@@ -240,14 +233,17 @@ function loadMainWindowApp() {
   void mainWindow.loadURL(`http://127.0.0.1:${backendPort}/dashboard`)
 }
 
-function createWindow({ withSplash = false, backgroundColor = '#F4F1EA' } = {}) {
+function createWindow({ withSplash = false, theme = 'light', backgroundColor = getSplashBackgroundColor(theme) } = {}) {
   mainWindow = new BrowserWindow({
     width: 1280,
     height: 860,
     minWidth: 960,
     minHeight: 680,
     title: 'Maieutor',
+    icon: createAppIcon(nativeImage),
+    autoHideMenuBar: true,
     backgroundColor,
+    ...buildMainWindowChromeOptions({ theme }),
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
@@ -255,6 +251,7 @@ function createWindow({ withSplash = false, backgroundColor = '#F4F1EA' } = {}) 
       sandbox: true,
     },
   })
+  applyMainWindowChrome({ win: mainWindow })
 
   const preventUntrustedNavigation = (event, url) => {
     if (!isTrustedRendererUrl(url, backendPort)) {
@@ -347,15 +344,15 @@ function showMainWindow() {
     savedMode: readSavedSplashThemeMode(desktopPreferenceStore),
     shouldUseDarkColors: nativeTheme.shouldUseDarkColors,
   })
-  createWindow({ withSplash: false, backgroundColor: getSplashBackgroundColor(theme) })
+  createWindow({ withSplash: false, theme, backgroundColor: getSplashBackgroundColor(theme) })
 }
 
 function createTray() {
   if (tray) return
   tray = new Tray(createTrayIcon(nativeImage))
-  tray.setToolTip('Mnemox')
+  tray.setToolTip('Maieutor')
   tray.setContextMenu(Menu.buildFromTemplate([
-    { label: '打开 Mnemox', click: showMainWindow },
+    { label: '打开 Maieutor', click: showMainWindow },
     { type: 'separator' },
     {
       label: '退出',
@@ -395,7 +392,7 @@ function registerAutoUpdater() {
     onInstallError: async ({ message }) => {
       const { response } = await dialog.showMessageBox({
         type: 'error',
-        title: 'Mnemox 更新失败',
+        title: 'Maieutor 更新失败',
         message,
         buttons: ['退出应用'],
         defaultId: 0,
@@ -448,6 +445,26 @@ function registerDesktopPreferences() {
   })
   handleTrustedIpc('desktop-preferences:get', (key) => desktopPreferenceStore.get(key))
   handleTrustedIpc('desktop-preferences:set', (key, value) => desktopPreferenceStore.set(key, value))
+}
+
+function syncMainWindowTheme(theme) {
+  const resolvedTheme = theme === 'dark' ? 'dark' : 'light'
+  if (
+    process.platform === 'win32' &&
+    mainWindow &&
+    !mainWindow.isDestroyed() &&
+    typeof mainWindow.setTitleBarOverlay === 'function'
+  ) {
+    mainWindow.setTitleBarOverlay(buildTitleBarOverlay({ theme: resolvedTheme }))
+  }
+  if (mainWindow && !mainWindow.isDestroyed() && typeof mainWindow.setBackgroundColor === 'function') {
+    mainWindow.setBackgroundColor(getSplashBackgroundColor(resolvedTheme))
+  }
+  return resolvedTheme
+}
+
+function registerDesktopWindowChrome() {
+  handleTrustedIpc('desktop-window:set-titlebar-theme', (theme) => syncMainWindowTheme(theme))
 }
 
 function registerDesktopReminder() {
@@ -504,9 +521,12 @@ function registerDesktopFiles() {
 }
 
 async function maybeAutoCheckForUpdates() {
-  const { autoCheck, intervalMinutes, lastCheckedAt } = readUpdateSettings(updateSettingsPath)
+  if (!app.isPackaged) {
+    return
+  }
+  const { autoCheck, intervalMinutes } = readUpdateSettings(updateSettingsPath)
 
-  if (!shouldAutoCheckForUpdates(autoCheck, lastCheckedAt, intervalMinutes)) {
+  if (autoCheck === false) {
     return
   }
 
@@ -525,6 +545,7 @@ async function maybeAutoCheckForUpdates() {
 if (singleInstanceLock) {
   app.whenReady().then(async () => {
     try {
+      applyApplicationMenuChrome({ menu: Menu })
       registerHandoffResume(powerMonitor, () => mainWindow)
       updateSettingsPath = path.join(app.getPath('userData'), 'desktop-update-settings.json')
       registerDesktopPreferences()
@@ -537,13 +558,24 @@ if (singleInstanceLock) {
         theme: splashTheme,
       })
       registerSplashIpc()
+      nativeTheme.on('updated', () => {
+        const savedMode = readSavedSplashThemeMode(desktopPreferenceStore)
+        if (savedMode && savedMode !== 'system') return
+        const nextTheme = resolveSplashTheme({
+          savedMode,
+          shouldUseDarkColors: nativeTheme.shouldUseDarkColors,
+        })
+        syncMainWindowTheme(nextTheme)
+      })
       createWindow({
         withSplash: true,
+        theme: splashTheme,
         backgroundColor: getSplashBackgroundColor(splashTheme),
       })
 
       await startBackend()
       registerAutoUpdater()
+      registerDesktopWindowChrome()
       registerDesktopAuth()
       registerDesktopFiles()
       registerDesktopReminder()
@@ -562,11 +594,15 @@ if (singleInstanceLock) {
       if (splashView && splashView.webContents && !splashView.webContents.isDestroyed()) {
         splashView.webContents.send('desktop-splash:error', '启动失败')
       }
+      const detail =
+        error && typeof error.message === 'string' && error.message.includes('日志文件：')
+          ? error.message
+          : String(error && error.stack ? error.stack : error)
       await dialog.showMessageBox({
         type: 'error',
         title: 'Maieutor 启动失败',
         message: 'Maieutor 启动失败',
-        detail: String(error && error.stack ? error.stack : error),
+        detail,
       })
       detachSplashView()
       app.quit()

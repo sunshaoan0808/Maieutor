@@ -1,4 +1,4 @@
-.canvas{display:flex;flex-direction:column;gap:1.1rem;min-width:0}
+.canvas{display:flex;flex-direction:column;gap:1.1rem;min-width:0;overflow-x:clip}
 .top,.importPanel,.summary,.stageCard,.confirmBar{background:var(--mx-surface);border:1px solid var(--mx-hairline);border-radius:var(--mx-r-card);padding:1rem 1.15rem;box-shadow:inset 0 1px 0 var(--mx-bezel-top),var(--mx-shadow-xs);transition:border-color var(--mx-t-fast) var(--mx-ease),box-shadow var(--mx-t-base) var(--mx-ease)}
 .stageCard:hover{border-color:var(--mx-border-strong);box-shadow:var(--mx-shadow-card-hover)}
 .top,.confirmBar{display:flex;justify-content:space-between;align-items:flex-start;gap:1rem}
@@ -45,5 +45,5 @@
 .check{display:flex!important;align-items:center;gap:.5rem;font-size:.78rem;color:var(--mx-text)}
 .check input{width:1rem;height:1rem;accent-color:var(--mx-ink,#3577b0)}
 .confirmBar strong{font-size:.86rem}
-@media(max-width:640px){.top,.confirmBar,.stageTop{flex-direction:column;align-items:stretch}.stageTop .inlineActions{align-self:flex-end}.importPanel,.stageCard{padding:.8rem}}
+@media(max-width:640px){.top,.confirmBar,.stageTop{flex-direction:column;align-items:stretch;gap:.75rem}.top,.importPanel,.stageCard,.confirmBar,.summary{padding:.95rem}.stageTop .inlineActions{align-self:flex-end}.nodeTop{flex-wrap:wrap;gap:.5rem}.nodeCard{padding:.9rem}.inlineActions{gap:.2rem}.inlineActions button{min-height:36px;min-width:36px;padding:.3rem .45rem}.addCard{min-height:40px}.editor{padding:.95rem;gap:.9rem}.editorActions{flex-wrap:wrap;gap:.5rem}.editorActions button,.top button,.confirmBar button{min-height:36px}}
 @media(prefers-reduced-motion:reduce){.editor{animation:none}.nodeCard,.inlineActions button,.addCard{transition:none}.nodeCard:hover,.inlineActions button:active:not(:disabled),.addCard:active:not(:disabled){transform:none}}

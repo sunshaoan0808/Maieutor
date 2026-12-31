@@ -8,6 +8,29 @@
 
 需求范围见 [需求基线](requirements.md)，工程实现见 [技术基线](technical.md)，执行顺序以 [路线图](roadmap.md) 为唯一权威来源。
 
+## 2026-12-27 三层渐进式题目蒸馏与学习行为教练（Step 0 + P0 后端核心均已本地落地验收）
+
+已将三层渐进式蒸馏策略同步写入[需求](requirements.md)、[路线图](roadmap.md)与[设计与验收单](updates/2026/2026-12-27-question-distillation-and-learning-coach.md)，并完成 **Step 0** 与 **P0 后端三层漏斗全链路**代码落地与本地 SQLite 验收（新增 Alembic 迁移 `20261227_114`，尚未发布线上）。
+
+| 阶段 | 已有基础 | 当前状态 |
+| --- | --- | --- |
+| **Step 0（已完成，提交 `2779a7a4`）** | 知识蒸馏、记忆三色自治、学习 DNA、笔记诊断与夜读调度 | **本地完成（62 passed）**：知识蒸馏去 12,000 字硬截断、`silent_ai_policy` 类型防御、A06 反向偏好拦截/稳定 `root_id` 去重/DNA 变体组去重与人格标签清理、A07 笔记双引文与同秒换文复核/`surfaced` 恢复/夜读 120 人轮转 |
+| **P0 全栈闭环（本地交付验收完成，待线上发布）** | `question_sources` + `question_analyses` 双表迁移（`20261227_114`）、4 个后端核心服务 + 1 个路由模块 + Coach 工具 + 生产 PDF PUA/扫描件视觉 OCR 兜底 + 3 处极简前端触点 | **SQLite + PostgreSQL 16.15 双库及前端全绿**：① **Tier 0**（`question_source_service.py` + `textbook_exercises.py`）解除 80 题/1,000 字/16 行/400 字截断并过滤多页 OCR 页眉页脚，支持正文例题、大题共享材料、子问路径、紧凑答案表（`1-5 ABCDA`）、同文件夹真题+解析卷配对、含图题页图绑定、结构化 JSON 题库与教材正文/习题分区防双蒸；② **生产 PDF OCR 兜底**（`pdf_ocr_service.py` + `material_service.py` + `material_workspace_service.py`）自动识别 0 字扫描件与 MathType PUA/`(cid:N)` 乱码并按页转视觉 OCR；③ **Tier 1/2**（`question_distillation_service.py` + `exam_distillation_service.py`）动态分批全卷轻扫与缺项单次补扫，公式容错引文对齐、JIT 按需深析缓存与 `N=1` 单人标错撤回；④ **JIT 变式与统一出题**（`question_variant_service.py` + `targeted_practice_service.py` + `chapter_quiz_service.py` + `routers/question_distillation.py` + `plan_targeted_practice`）支持紧凑 Tier 1 语义选题、错因路由器/知识卡直出反例、LaTeX/Unicode 盲答等价归一化、题干自包含与 `formal` 保留题隔离；⑤ **极简前端 UI**（`QuestionDistillationPill` + `QuestionDisputePopover` + 防剧透 `QuestionVariantStrip` + `questionDistillationApi.ts`）零新增一级页面接入资料/章节/题卡/章节测验 |
+| **P1 考法地图、行为教练与精确复测（全栈本地交付验收完成，待线上发布）** | `exam_pattern_map_service.py`、`p1_behavior_coach_service.py`、`/api/question-distillation/p1/*` 4 个接口与零新增一级页极简前端触点（零新增 DB 迁移） | **SQLite + PG16 双库 + 前端 + 真实模型 v3 复测全绿（B01–B04 验收全通过）**：① **P1-01** 跨年考法地图（诚实年份口径 `6/8 年` + 未纳入单列、重印/改号去重、20 组极性轴防相反条件误合并、真题/教材/错题三列分计、隐藏方法名混排辨析、`reserved`/跨用户零泄露；后已升级全学段无年份中性适配与防数量词误判年份）；② **P1-02/03/04** 先排因根证据防虚报、14 天跨日跨任务门槛、前台零术语五级支架渐撤状态机、精确 UTC 48h 锚定最晚事件、七日异题×陌生情境同题联合通过与单题标错即时刷新；③ **前端克制嵌入** `ExamPatternMapPanel`（`FolderMindmapView` 按需 `导图 \| 考法` 切换）、`QuestionScaffoldHint`、`PracticeFeedback` 反证 CTA、`P1BehaviorSuggestionCard`、`RetestIntervalBadge`、`LearningGrowthSignals`（24 词前台禁用术语红线全过） |
+| **蒸馏零业务硬上限与超窗口无损归并（本地完成，待线上发布）** | 覆盖 `silent_ai_policy.py`、`material_distillation_service.py`、`folder_distillation_service.py`、`chapter_quiz_ai/service.py`、`question_variant_service.py`、`targeted_practice_service.py`、`chapter_focus_service.py`、`material_workspace_service.py`、`material_service.py`（10 个核心服务） | **16 个后端关联测试套件 174/174 全绿**：彻底取消章节卡片、全书/文件夹心智模型/因果链/边界、队列章数/文档数、蒸馏查库及单章/单书下游读取的全部人为业务上限；蒸馏输出直通模型自身/用户配置 `max_output_tokens`（仅做物理上下文防 400 保护）；全书/文件夹超单次窗口自动升级为分层无损 Map-Reduce 归并（零遗漏、零破损 JSON） |
+| **P2（远期规划）** | 迁移校验、自主性分析和实验保护逻辑 | 待验证（C01–C03）：跨周自主性、跨学科与作品迁移、教练策略后台静默有界试用；STEM 沙箱与共享题库 IRT 推迟为远期按需研究 |
+
+**本轮本地测试、PG16 双库与真实 PDF 实测证据**：
+- **后端 SQLite 回归**：Step 0 + P0 + P1 + PDF OCR 联合回归共 **80 项全通过**（含 B01 9 项、B02–B04 19 项、P1 挂载路由 E2E 2 项、P0 40 项、PDF PUA OCR 4 项、Step 0 6 项），全量关联回归 0 失败；
+- **PostgreSQL 16.15 隔离实库验收**：`alembic upgrade head → downgrade -1 → upgrade head` 与 `alembic check` 零漂移（P1 零新增迁移）；`test_postgres_release_gate.py`（11 passed）、`test_chapter_prep.py`（8 passed）、`qa_v21_database.sh postgresql`（8 passed）、9/9 P0 题目蒸馏 asyncpg E2E 与 P1 挂载路由 asyncpg E2E 全部通过；
+- **前端验收**：`tsc --noEmit`、`eslint --max-warnings 0`、`npm run css:audit`、`i18n-audit`、Vitest **82/82 通过**（含 12 项 P1 组件测与 24 词前台禁用术语红线测试）与 `npm run build` 全绿；
+- **真实考研高数 + 工科 Agent 双领域跨模型盲测（`gpt-6.1-sol` 生成，3 个物理盲化异源子智能体评审，X/Y 跨领域互换）**：
+  - **高数三轮盲评**：Arm C 由 v1 `5.75` → v2 `9.25` → **v3 `9.375`** 反超原文直灌（`9.125`），独立盲答校验 **3/3 = 100%**，每轮边际省 **77.56% Token**（2.07 轮回本）；
+  - **全学段通用化 + 螺旋「读厚/读薄」+ 反三观送分双领域跨模型盲测**：
+    - 教学体验与读厚/读薄盲评（评委 #3）：Arm C 在高数（**`9.00` vs `6.75`**）与工科 Agent 架构（**`8.75` vs `6.75`**）双领域大胜，Pass 1 篇幅压缩 55–60%，后续 Token 分别省 **82.9% / 49.9%**；
+    - 未学路人盲答（评委 #1）：一眼送分题由 **87.5%（7/8）降至 25.0%（2/8）**；
+    - 学科与近邻陷阱质检（评委 #2）：工科 Agent 选择题 Arm C **`8.67` vs `5.33`** 碾压（近邻机制陷阱 `9 vs 4`），并在高数跳过 Step 2 校验的单次出题中抓出 1 例多选项同时成立漏洞，随即收紧 `question_variant_service.py` Step 2 逐项（A/B/C/D）独立真值核验与防题干回声剧透。尚未执行线上生产发布与 GitHub 推送。
+
 ## 2026-12-12：学习成长闭环 1.2（用户路径复核，未发布）
 
 已完成 [GPT-6.3 Astra 正常窗口 T01–T09 回放](updates/2026/2026-12-12-growth-12-live-model.md)，修复真实课堂暴露的题卡讲评、收尾与次日先讲、复测入口和证据归属问题。受限窗口、Windows 真机与连续自用未验。

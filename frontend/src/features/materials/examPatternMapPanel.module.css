@@ -1,0 +1,410 @@
+/* P1-01: Restrained Exam Pattern Map panel (macOS Editorial Paper & Liquid Glass) */
+
+.panel {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+
+.header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+  min-height: 1.75rem;
+}
+
+.coverageRow {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+  font-size: var(--mx-type-caption);
+  color: var(--mx-text-2);
+  font-variant-numeric: tabular-nums;
+}
+
+.coverageSummary {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  font-weight: 560;
+  color: var(--mx-text);
+}
+
+.excludedToggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.22rem;
+  padding: 0.16rem 0.5rem;
+  border-radius: var(--mx-r-full);
+  border: 0.5px solid var(--mx-warning-line);
+  background: var(--mx-warning-soft);
+  color: var(--mx-warning);
+  font-size: var(--mx-type-xs);
+  font-weight: 540;
+  cursor: pointer;
+  transition:
+    background-color var(--mx-t-fast) var(--mx-ease),
+    transform var(--mx-t-instant) var(--mx-ease);
+}
+
+.excludedToggle:hover {
+  background: color-mix(in srgb, var(--mx-warning) 16%, transparent);
+}
+
+.excludedToggle:active {
+  transform: scale(var(--mx-press-scale-sm));
+}
+
+.excludedToggle:focus-visible,
+.cardSummaryBtn:focus-visible,
+.practiceBtn:focus-visible,
+.sourceLink:focus-visible,
+.secondaryBtn:focus-visible,
+.expandAllBtn:focus-visible {
+  outline: 2px solid var(--mx-focus-color);
+  outline-offset: 2px;
+}
+
+.chevron {
+  transition: transform var(--mx-t-fast) var(--mx-ease-apple);
+}
+
+.chevron[data-open='true'] {
+  transform: rotate(180deg);
+}
+
+.excludedPanel {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  padding: 0.6rem 0.75rem;
+  border-radius: var(--mx-r-md);
+  border: 0.5px solid var(--mx-hairline);
+  background: var(--mx-sunken);
+  box-shadow: inset 0 1px 0 var(--mx-bezel-top);
+}
+
+.excludedList {
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.excludedItem {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  font-size: var(--mx-type-caption);
+  color: var(--mx-text-2);
+}
+
+.excludedTitle {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  min-width: 0;
+  font-weight: 540;
+  color: var(--mx-text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.excludedReason {
+  flex-shrink: 0;
+  font-size: var(--mx-type-xs);
+  color: var(--mx-text-3);
+}
+
+.cardList {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.card {
+  display: flex;
+  flex-direction: column;
+  border-radius: var(--mx-r-card);
+  border: 0.5px solid var(--mx-border);
+  background: var(--mx-surface);
+  box-shadow: inset 0 1px 0 var(--mx-bezel-top), var(--mx-shadow-xs);
+  transition:
+    border-color var(--mx-t-fast) var(--mx-ease),
+    box-shadow var(--mx-t-base) var(--mx-ease);
+}
+
+.card:hover {
+  border-color: var(--mx-border-strong);
+  box-shadow: var(--mx-shadow-card-hover);
+}
+
+.cardRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 0.7rem 0.85rem;
+}
+
+.cardSummaryBtn {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.28rem;
+  padding: 0;
+  border: none;
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+  color: inherit;
+}
+
+.lineOne {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  max-width: 100%;
+  min-width: 0;
+}
+
+.statusDot {
+  width: 0.4375rem;
+  height: 0.4375rem;
+  border-radius: var(--mx-r-full);
+  flex-shrink: 0;
+  background: var(--mx-text-4);
+}
+
+.statusDot[data-status='needs_attention'] {
+  background: var(--mx-evidence);
+}
+
+.statusDot[data-status='steady'] {
+  background: var(--mx-success);
+}
+
+.tag {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--mx-type-ui);
+  font-weight: 600;
+  color: var(--mx-text);
+  line-height: var(--mx-leading-tight);
+}
+
+.yearPill {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  padding: 0.08rem 0.45rem;
+  border-radius: var(--mx-r-full);
+  border: 0.5px solid var(--mx-hairline);
+  background: var(--mx-sunken);
+  color: var(--mx-text-2);
+  font-size: var(--mx-type-xs);
+  font-weight: 540;
+  font-variant-numeric: tabular-nums;
+}
+
+.lineTwo {
+  margin: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--mx-type-caption);
+  color: var(--mx-text-2);
+  line-height: var(--mx-leading-ui);
+}
+
+.practiceBtn {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.28rem;
+  height: 1.85rem;
+  padding: 0 0.72rem;
+  border-radius: var(--mx-r-control);
+  border: 0.5px solid transparent;
+  background: var(--mx-btn-ink-bg);
+  color: var(--mx-on-ink);
+  box-shadow: var(--mx-btn-ink-shadow);
+  font-size: var(--mx-type-caption);
+  font-weight: 580;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background var(--mx-t-fast) var(--mx-ease),
+    transform var(--mx-t-instant) var(--mx-ease);
+}
+
+.practiceBtn:hover {
+  background: var(--mx-btn-ink-bg-hover);
+}
+
+.practiceBtn:active {
+  transform: scale(var(--mx-press-scale));
+}
+
+.expandedBody {
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+  padding: 0.65rem 0.85rem 0.8rem;
+  border-top: 0.5px solid var(--mx-hairline);
+  background: var(--mx-raised);
+  border-radius: 0 0 var(--mx-r-card) var(--mx-r-card);
+}
+
+.countsRow {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+}
+
+.countChip {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.14rem 0.5rem;
+  border-radius: var(--mx-r-xs);
+  border: 0.5px solid var(--mx-hairline);
+  background: var(--mx-sunken);
+  color: var(--mx-text-2);
+  font-size: var(--mx-type-xs);
+  font-variant-numeric: tabular-nums;
+}
+
+.countChip[data-tone='wrong'] {
+  border-color: var(--mx-evidence-line);
+  background: var(--mx-evidence-soft);
+  color: var(--mx-evidence);
+}
+
+.sourceList {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+}
+
+.sourceLink {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  padding: 0.24rem 0.55rem;
+  border-radius: var(--mx-r-sm);
+  border: 0.5px solid var(--mx-border);
+  background: var(--mx-surface);
+  color: var(--mx-text);
+  font-size: var(--mx-type-xs);
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  transition:
+    background-color var(--mx-t-fast) var(--mx-ease),
+    border-color var(--mx-t-fast) var(--mx-ease);
+}
+
+.sourceLink:hover:not(:disabled) {
+  background: var(--mx-hover);
+  border-color: var(--mx-border-strong);
+}
+
+.sourceLink:disabled {
+  cursor: default;
+  opacity: 0.72;
+}
+
+.secondaryActions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+}
+
+.secondaryBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.28rem;
+  height: 1.7rem;
+  padding: 0 0.6rem;
+  border-radius: var(--mx-r-sm);
+  border: 0.5px solid var(--mx-border);
+  background: var(--mx-btn-paper-bg);
+  color: var(--mx-text);
+  box-shadow: var(--mx-btn-paper-shadow);
+  font-size: var(--mx-type-xs);
+  font-weight: 540;
+  cursor: pointer;
+  transition:
+    background var(--mx-t-fast) var(--mx-ease),
+    transform var(--mx-t-instant) var(--mx-ease);
+}
+
+.secondaryBtn:hover {
+  background: var(--mx-btn-paper-bg-hover);
+}
+
+.secondaryBtn:active {
+  transform: scale(var(--mx-press-scale-sm));
+}
+
+.expandAllBtn {
+  align-self: flex-start;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.28rem;
+  padding: 0.3rem 0.65rem;
+  border-radius: var(--mx-r-sm);
+  border: 0.5px solid var(--mx-hairline);
+  background: transparent;
+  color: var(--mx-text-2);
+  font-size: var(--mx-type-caption);
+  font-weight: 540;
+  cursor: pointer;
+  transition:
+    background-color var(--mx-t-fast) var(--mx-ease),
+    color var(--mx-t-fast) var(--mx-ease);
+}
+
+.expandAllBtn:hover {
+  background: var(--mx-hover);
+  color: var(--mx-text);
+}
+
+@media (max-width: 520px) {
+  .cardRow {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+
+  .practiceBtn {
+    align-self: flex-end;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .excludedToggle,
+  .chevron,
+  .card,
+  .practiceBtn,
+  .sourceLink,
+  .secondaryBtn,
+  .expandAllBtn {
+    transition: none;
+  }
+}

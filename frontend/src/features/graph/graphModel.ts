@@ -21,7 +21,7 @@ interface EdgeMeta {
 }
 
 export const EDGE_META: Record<EdgeType, EdgeMeta> = {
-  prerequisite_of: { label: '先修', directed: true, group: 'prerequisite', roles: ['后续', '先修'] },
+  prerequisite_of: { label: '前置知识', directed: true, group: 'prerequisite', roles: ['后续', '前置'] },
   part_of: { label: '组成', directed: true, group: 'structure', roles: ['所属整体', '组成部分'] },
   example_of: { label: '例子', directed: true, group: 'structure', roles: ['所属概念', '例子'] },
   related_to: { label: '相关', directed: false, group: 'related', roles: ['相关', '相关'] },
@@ -29,7 +29,7 @@ export const EDGE_META: Record<EdgeType, EdgeMeta> = {
 }
 
 export const EDGE_GROUP_LABEL: Record<EdgeGroup, string> = {
-  prerequisite: '先修关系',
+  prerequisite: '前置关系',
   related: '相关与冲突',
   structure: '组成与例子',
 }
@@ -256,7 +256,7 @@ function nameList(relations: Relation[], max = 4): string {
 /** What to ask the coach so it starts from the concept's place in the graph. */
 export function coachAsk(node: GraphNode, relations: RelationGroups): string {
   const parts = [`帮我把「${node.name}」和相关的知识点串起来。`]
-  if (relations.prerequisites.length) parts.push(`它的先修是${nameList(relations.prerequisites)}。`)
+  if (relations.prerequisites.length) parts.push(`需要先会${nameList(relations.prerequisites)}。`)
   if (relations.unlocks.length) parts.push(`学完它可以继续学${nameList(relations.unlocks)}。`)
   if (relations.related.length) parts.push(`和它相关的有${nameList(relations.related)}。`)
   parts.push('先用两三个问题看看我是不是真的理解了它，再告诉我哪一环最薄弱。')

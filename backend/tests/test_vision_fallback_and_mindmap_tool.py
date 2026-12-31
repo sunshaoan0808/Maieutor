@@ -295,3 +295,149 @@ async def test_present_mindmap_tool_guardrails_relations_and_persistence(tmp_pat
             assert f"/api/materials/{mid}/assets/pdf_images/p2_fig1.png" in mm_block["mermaid_source"]
     finally:
         await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_present_mindmap_normalizes_llm_aliases_whole_book_depth_and_rejects_unknown_fields(tmp_path):
+    from pydantic import ValidationError
+    from app.services.tool_registry import presentation_argument_refinement
+
+    tool = COACH_READ_TOOLS["present_mindmap"]
+
+    # 1) Call 484/485 pattern: node uses "title"/"name"/"subtopics", string leaves,
+    #    relation uses "from"/"to"/"relation", depth-4 has empty or depth-5 children.
+    aliased_payload = {
+        "topic": "《深入理解 Agent》全书知识导图",
+        "branches": [
+            {
+                "title": "第一部分：如何构建 Agent",
+                "subtopics": [
+                    {
+                        "name": "第1章 AI Agent 入门",
+                        "children": [
+                            {
+                                "text": "核心运行闭环",
+                                "children": [
+                                    {"label": "观测与环境反馈", "children": []},
+                                    {
+                                        "title": "规划与工具行动",
+                                        "children": [
+                                            {"label": "工具发现与调用"},
+                                            "停止条件判定",
+                                        ],
+                                    },
+                                ],
+                            }
+                        ],
+                    }
+                ],
+            },
+            {
+                # Call 486 pattern: BOTH "label" and redundant "title" present on the same branch
+                "label": "第二部分：评估与提升能力",
+                "title": "第二部分：评估与提升能力",
+                "children": [
+                    {
+                        "label": "第7章 Agent 的评估",
+                        "children": [
+                            {
+                                "label": "失败归因与回归验证",
+                                "children": ["轨迹采集与断言", "评测集回归"],
+                            }
+                        ],
+                    }
+                ],
+            },
+        ],
+        "relations": [
+            {
+                "from": "核心运行闭环",
+                "to": "失败归因与回归验证",
+                "relation": "轨迹驱动迭代",
+            }
+        ],
+    }
+
+    validated = tool.validate(aliased_payload, user_id=1)
+    assert validated["title"] == "《深入理解 Agent》全书知识导图"
+    assert validated["branches"][0]["label"] == "第一部分：如何构建 Agent"
+    assert validated["branches"][1]["label"] == "第二部分：评估与提升能力"
+    assert "title" not in validated["branches"][1]
+    leaf_with_depth5 = validated["branches"][0]["children"][0]["children"][0]["children"][1]
+    assert leaf_with_depth5["label"] == "规划与工具行动"
+    assert "工具发现与调用" in (leaf_with_depth5.get("detail") or "")
+    assert "停止条件判定" in (leaf_with_depth5.get("detail") or "")
+    assert validated["relations"] == [
+        {
+            "from_label": "核心运行闭环",
+            "to_label": "失败归因与回归验证",
+            "label": "轨迹驱动迭代",
+        }
+    ]
+
+    # 2) Persist normalized whole-book map end-to-end
+    engine = create_async_engine("sqlite+aiosqlite:///" + str(tmp_path / "mindmap_alias.db"))
+    try:
+        async with engine.begin() as conn:
+            await conn.run_sync(Base.metadata.create_all)
+        maker = async_sessionmaker(engine, expire_on_commit=False)
+        async with maker() as db:
+            user = User(username="mm_alias_u", email="mm_alias@example.com", hashed_password="x")
+            db.add(user)
+            await db.flush()
+            conv = ChatConversation(user_id=user.id, title="整书导图")
+            db.add(conv)
+            await db.flush()
+            msg = ChatMessage(conversation_id=conv.id, role="assistant", content="", turn_id="turn-alias-1")
+            db.add(msg)
+            await db.commit()
+            uid, cid = user.id, conv.id
+
+        res = await create_coach_mindmap(uid, cid, "turn-alias-1", aliased_payload, sessionmaker=maker)
+        assert res["status"] == "presented"
+        assert res["max_depth"] == 4
+        assert res["relation_count"] == 1
+    finally:
+        await engine.dispose()
+
+    # 3) Whole-book capacity: 14 top-level branches validate cleanly
+    wide_book = {
+        "title": "14章教材总览",
+        "branches": [
+            {
+                "label": f"第{i}章 主题",
+                "children": [{"label": f"核心机制 {i}", "children": [f"具体结论 {i}"]}],
+            }
+            for i in range(1, 15)
+        ],
+    }
+    assert len(tool.validate(wide_book, user_id=1)["branches"]) == 14
+
+    # 4) Blank alias label still fails strictly on label
+    with pytest.raises(ValidationError) as blank_err:
+        tool.validate(
+            {"title": "测试", "branches": [{"title": "   ", "children": [{"label": "子项"}]}]},
+            user_id=1,
+        )
+    blank_feedback = presentation_argument_refinement("present_mindmap", blank_err.value)
+    assert blank_feedback["error"] == "invalid_label"
+    assert "不要用 title" in blank_feedback["message"]
+
+    # 5) Truly unknown keys remain strictly forbidden and surface exact field + allowed-keys hint
+    with pytest.raises(ValidationError) as extra_err:
+        tool.validate(
+            {
+                "title": "测试",
+                "branches": [
+                    {
+                        "bogus_flag": 1,
+                        "children": [{"label": "子项"}],
+                    }
+                ],
+            },
+            user_id=1,
+        )
+    extra_feedback = presentation_argument_refinement("present_mindmap", extra_err.value)
+    assert "branches[0].label" in extra_feedback["message"]
+    assert "branches[0].bogus_flag" in extra_feedback["message"]
+    assert "label/children/detail/image_url/image_label" in extra_feedback["message"]

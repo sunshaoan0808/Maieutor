@@ -4,8 +4,9 @@ import re
 from app.services.learning_intent import TurnIntent, negated_at
 
 
+_BIE = r'(?<![识区辨鉴判甄分特个级类性告辞道离永久阔派国界组班科门差之])别(?!人|的|处|样)'
 _SHORT = re.compile(r'一句话|只查词|只(?:报|给|要|说)(?:数字|结果|答案|定义)|\b(?:one sentence|just the answer)\b', re.I)
-_NOT_SHORT = re.compile(r'别.{0,4}一句话|不要.{0,4}一句话|不止一句话|一句话(?:说不清|不够)|先.{0,3}一句话.{0,25}再|not (?:just )?one sentence', re.I)
+_NOT_SHORT = re.compile(rf'{_BIE}.{{0,4}}一句话|不要.{{0,4}}一句话|不止一句话|一句话(?:说不清|不够)|先.{{0,3}}一句话.{{0,25}}再|not (?:just )?one sentence', re.I)
 _TERM = re.compile(r'^(?:请问|请|这里的|这个|所谓的)?\s*(?:什么是.{1,30}|.{1,30}?(?:是啥|是什么|什么意思|怎么读|怎么念|的全称|的定义)|(?:what is|define|meaning of) .{1,50})[呢啊呀吗?？\s]*$', re.I)
 _STUCK = re.compile(r'没(?:有)?(?:听|看|弄|搞)?懂|不(?:太|能)?理解|看不懂|不明白|没跟上|卡在|卡住|没学过|换个(?:说法|讲法)|跳步|\b(?:still confused|don.t understand|lost me|stuck)\b', re.I)
 _REASON = re.compile(r'为什么|为何|怎么会|怎么来|如何|原理|前置|先修|关系|关联|区别|联系|条件|\b(?:why|how|prerequisites?|difference)\b', re.I)
@@ -13,7 +14,7 @@ _DEPTH = re.compile(r'详细|深入|展开讲|完整推导|慢慢推(?:导)?|一
 _EXAMPLE = re.compile(r'举例|例子|示范|演示|\bexample\b', re.I)
 _QUANTITY = re.compile(r'(?:一共|总共|合计|总耗时|总用时|总时间|共需).{0,8}(?:多久|多少|几秒|几分钟)|\bhow long (?:in total|does it take)\b', re.I)
 _VISUAL = re.compile(r'(?:画(?:一下|个|出|图|一)|图解|配图|动画|动态演示|交互|拖动|拖拽|滑块|演示一下|可视化|\b(?:draw|drag|animate|animation|interactive|visuali[sz]e)\b)', re.I)
-_NO_VISUAL = re.compile(r'(?:不要|别|不用|不需要|只用|无需)(?:再|给我)?(?:画|图|配图|看图|动画|演示|教具)|只用文字|纯文字|纯文本|口头解释|\b(?:text only|no (?:diagram|animation|visual))\b', re.I)
+_NO_VISUAL = re.compile(rf'(?:不要|{_BIE}|不用|不需要|无需)(?:再|给我)?(?:画|图|配图|看图|动画|演示|教具)|只用(?:文字|纯文字|文本|语言|口头)|纯文字|纯文本|口头解释|\b(?:text only|no (?:diagram|animation|visual))\b', re.I)
 _CHANGE = re.compile(r'改变|变化|调整|增加|减少|加速|缩短|变快|变慢|反超|临界|拐点|翻转|瓶颈|逼近|趋近|平移|斜切|松弛|逐步交换|第一次(?:发现|找到|搜到)终点|\b(?:change|vary|threshold|bottleneck)\b', re.I)
 
 

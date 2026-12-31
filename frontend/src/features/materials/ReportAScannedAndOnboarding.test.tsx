@@ -254,6 +254,11 @@ describe('Report A: scanned PDF OCR bar & onboarding fixes', () => {
       setter.call(modelInput, 'custom-chat-v1')
       modelInput.dispatchEvent(new Event('input', { bubbles: true }))
     })
+    const retryConnectBtn = findButton('手动连接')!
+    expect(retryConnectBtn).toBeTruthy()
+    await act(async () => {
+      retryConnectBtn.click()
+    })
     await act(async () => {
       await vi.advanceTimersByTimeAsync(650)
     })

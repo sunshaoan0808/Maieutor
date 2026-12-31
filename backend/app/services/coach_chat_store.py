@@ -52,7 +52,8 @@ async def load_coach_history(db: AsyncSession, user_id: int, conversation_id: in
     stmt = select(ChatMessage.id, ChatMessage.role, ChatMessage.content, ChatMessage.status, ChatMessage.turn_id).where(
         ChatMessage.conversation_id == conversation_id,
         ChatMessage.role.in_(('user', 'assistant')),
-        ChatMessage.status.in_(('completed', 'interrupted', 'streaming')))
+        ChatMessage.status.in_(('completed', 'interrupted', 'streaming')),
+        ChatMessage.is_active_variant.is_(True))
     exclude = str(exclude_turn_id) if exclude_turn_id is not None else None
     if before_message_id is not None:
         stmt = stmt.where(ChatMessage.id < before_message_id)
@@ -383,7 +384,8 @@ async def _compact(db: AsyncSession, user_id: int, conversation_id: int, provide
             ChatMessage.conversation_id == conversation_id,
             ChatMessage.id.between(dropped[0].id, dropped[-1].id),
             ChatMessage.role.in_(('user', 'assistant')),
-            ChatMessage.status.in_(('completed', 'interrupted'))).order_by(ChatMessage.id))
+            ChatMessage.status.in_(('completed', 'interrupted')),
+            ChatMessage.is_active_variant.is_(True)).order_by(ChatMessage.id))
         if [row for row in actual if row.content.strip()] != [(m.id, m.role, m.source_text) for m in dropped]:
             await db.rollback()
             raise HTTPException(409, '对话记录已修改，请重新发送。')

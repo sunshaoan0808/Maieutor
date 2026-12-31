@@ -82,7 +82,8 @@ class AgentMemoryLearningServiceTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(result["processed_event_count"], 2)
         self.assertEqual(result["auto_confirmed_count"], 0)
-        self.assertEqual(result["staged_count"], 1)
+        self.assertEqual(result["staged_count"], 0)
+        self.assertEqual(result["tentative_count"], 1)
         self.assertEqual(result["checkpoint"]["last_event_id"], note_event["id"])
 
         async with self.sessionmaker() as session:
@@ -95,12 +96,12 @@ class AgentMemoryLearningServiceTests(unittest.IsolatedAsyncioTestCase):
                 await session.execute(select(UserMemory).where(UserMemory.user_id == other_id))
             ).scalars().all()
 
-        staged = [row for row in rows if row.review_status == "staged"]
+        tentative = [row for row in rows if row.review_status == "tentative"]
         confirmed = [row for row in rows if row.review_status == "confirmed" and row.status == "active"]
-        self.assertEqual(len(staged), 1)
-        self.assertEqual(staged[0].status, "staged")
-        self.assertIn("线性代数错题总结", staged[0].memory_value)
-        self.assertNotIn("raw note body", staged[0].memory_value)
+        self.assertEqual(len(tentative), 1)
+        self.assertEqual(tentative[0].status, "tentative")
+        self.assertIn("线性代数错题总结", tentative[0].memory_value)
+        self.assertNotIn("raw note body", tentative[0].memory_value)
         self.assertFalse(any(row.memory_key == "agent_recent_learning_activity" for row in rows))
         self.assertFalse(any(row.memory_key == "agent_dominant_learning_category" for row in rows))
         self.assertTrue(any(row.memory_key == "agent_core_profile" for row in confirmed))

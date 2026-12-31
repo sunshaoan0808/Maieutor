@@ -15,6 +15,7 @@ import { lifetimeLabel, scopeShort } from '../../oauth/oauthText'
 import { Group, Row, Rows } from '../SettingsDialog'
 import c from './connections.module.css'
 import { PersonalTokensSection } from './PersonalTokensSection'
+import { ExternalMcpServersSection } from './ExternalMcpServersSection'
 
 const QUERY_KEY = ['oauth', 'grants'] as const
 
@@ -127,11 +128,14 @@ export function ConnectionsSection() {
   if (grants.isError) {
     if (grants.error instanceof ApiRequestError && grants.error.status === 404) {
       return (
-        <Group>
-          <Notice tone="ink" title="这个启问部署还没开启应用连接">
-            需要在服务端开启 MCP，并配置对外访问地址（PUBLIC_BASE_URL），ChatGPT 才能连接。
-          </Notice>
-        </Group>
+        <>
+          <Group>
+            <Notice tone="ink" title="这个启问部署还没开启应用连接">
+              需要在服务端开启 MCP，并配置对外访问地址（PUBLIC_BASE_URL），ChatGPT 才能连接。
+            </Notice>
+          </Group>
+          {userId !== undefined && <ExternalMcpServersSection key={`ext-mcp:${userId}`} silentOnUnavailable />}
+        </>
       )
     }
     return (
@@ -166,6 +170,7 @@ export function ConnectionsSection() {
         )}
       </Group>
       {userId !== undefined && <PersonalTokensSection key={`tokens:${userId}`} />}
+      {userId !== undefined && <ExternalMcpServersSection key={`ext-mcp:${userId}`} />}
       <Group title="连接一个新应用">
         <McpAddress />
       </Group>

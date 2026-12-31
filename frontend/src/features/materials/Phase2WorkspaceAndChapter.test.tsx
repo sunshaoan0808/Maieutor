@@ -386,6 +386,31 @@ it('does not render or export a placeholder-only map after preparation', async (
   expect(host.textContent).not.toContain('导出总导图到笔记')
 })
 
+it('does not re-trigger prepareMaterialWorkspace when goal_id is null on a ready workspace', async () => {
+  const onSchedule = vi.fn().mockResolvedValue({ status: 'already_planned', proposal_id: null })
+  mocks.getMaterialWorkspace.mockResolvedValue({
+    ...sampleWorkspace,
+    goal_id: null,
+    outline_status: 'ready',
+  })
+  await act(async () => {
+    root.render(
+      <MemoryRouter>
+        <QueryClientProvider client={qc}>
+          <MaterialWorkspacePanel materialId={12} view="roadmap" onSchedule={onSchedule} />
+        </QueryClientProvider>
+      </MemoryRouter>,
+    )
+  })
+  await settle()
+
+  expect(mocks.prepareMaterialWorkspace).not.toHaveBeenCalled()
+  expect(host.textContent).toContain('全书知识导图')
+  expect(host.textContent).toContain('本书章节导读')
+  expect(host.textContent).toContain('第一章 梯度下降')
+  expect(host.textContent).toContain('按路线排期')
+})
+
 it('renders ChapterFocusHero dual entry buttons (guided vs diagnostic) and triggers chosen study mode', async () => {
   const onStartMode = vi.fn()
   await act(async () => {
@@ -476,11 +501,17 @@ it('renders both whole-book and per-chapter distillation progress bars and suppo
   })
   await settle()
 
+  // Book-level distillation bar starts collapsed behind a compact toggle pill
+  const togglePill = host.querySelector<HTMLButtonElement>('button[aria-expanded="false"]')
+  expect(togglePill).not.toBeNull()
+  await act(async () => { togglePill!.click() })
+  await settle()
+
   // Book-level progress bar
-  const bookBar = host.querySelector('[role="progressbar"][aria-label="整本书知识蒸馏进度"]')
+  const bookBar = host.querySelector('[role="progressbar"][aria-label="本篇知识蒸馏进度"]')
   expect(bookBar).not.toBeNull()
   expect(bookBar?.getAttribute('aria-valuenow')).toBe('33')
-  expect(host.textContent).toContain('1/3 章 · 33%')
+  expect(host.textContent).toContain('1/3 节 · 33%')
   expect(host.textContent).toContain('再完成 2 章将自动合成全书总纲')
 
   // Chapter-level inline progress bars inside roadmap steps
@@ -489,7 +520,7 @@ it('renders both whole-book and per-chapter distillation progress bars and suppo
   expect(host.textContent).toContain('正在蒸馏本章…')
 
   const triggerBookBtn = [...host.querySelectorAll<HTMLButtonElement>('button')].find(b =>
-    b.textContent?.includes('补全其余章节'),
+    b.textContent?.includes('补全其余分节'),
   )
   expect(triggerBookBtn).toBeDefined()
   await act(async () => { triggerBookBtn!.click() })
@@ -518,5 +549,5 @@ it('renders chapter distillation progress card with book summary inside ChapterF
   const chCardBar = host.querySelector('[role="progressbar"][aria-label="本章知识蒸馏进度"]')
   expect(chCardBar?.getAttribute('aria-valuenow')).toBe('100')
   expect(host.textContent).toContain('已完成 · 4 个核心知识卡')
-  expect(host.textContent).toContain('整本书进度：1/3 章')
+  expect(host.textContent).toContain('本篇进度：1/3 节')
 })

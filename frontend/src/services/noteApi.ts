@@ -107,6 +107,45 @@ export async function deleteNote(id: number): Promise<boolean> {
   }
 }
 
+export interface NoteImportSkippedItem {
+  filename: string
+  reason: string
+}
+
+export interface NoteImportDuplicateItem {
+  id?: number | null
+  title: string
+  folder_path?: string | null
+  filename: string
+}
+
+export interface NoteImportResult {
+  created: NoteItem[]
+  duplicates?: NoteImportDuplicateItem[]
+  skipped: NoteImportSkippedItem[]
+  total: number
+}
+
+export async function importNoteFile(
+  file: File,
+  options?: { folderPath?: string; relativePath?: string },
+): Promise<NoteImportResult> {
+  const formData = new FormData()
+  formData.append('file', file)
+  if (options?.folderPath && options.folderPath.trim()) {
+    formData.append('folder_path', options.folderPath.trim())
+  }
+  if (options?.relativePath && options.relativePath.trim()) {
+    formData.append('relative_path', options.relativePath.trim())
+  }
+  return apiFetch<NoteImportResult>('/api/notes/import-file', {
+    method: 'POST',
+    body: formData,
+    timeoutMs: 180_000,
+    quiet: true,
+  })
+}
+
 export async function renameNoteFolder(oldPath: string, newPath: string): Promise<{ ok: boolean; updated: number } | null> {
   try {
     return await apiFetch<{ ok: boolean; updated: number }>('/api/notes/folders/rename', {

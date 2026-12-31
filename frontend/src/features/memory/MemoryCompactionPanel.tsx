@@ -13,7 +13,12 @@ import {
   type MemoryCompactionProposal,
   type MemoryCompactionScanResponse,
 } from '../../services/memoryApi'
-import { categoryLabel, confidenceLabel } from './memoryModel'
+import {
+  categoryLabel,
+  confidenceLabel,
+  isUserFacingCompactionProposal,
+  readableCompactionValue,
+} from './memoryModel'
 import s from './memory.module.css'
 
 const TYPE_META: Record<string, { label: string; tone: 'ink' | 'evidence' | 'warning' | 'neutral' }> = {
@@ -64,7 +69,7 @@ export function MemoryCompactionPanel({
   const [historyToggled, setHistoryToggled] = useState<boolean | null>(null)
 
   const proposals: MemoryCompactionProposal[] = (overview?.proposals ?? []).filter(
-    p => p.status === 'pending',
+    p => p.status === 'pending' && isUserFacingCompactionProposal(p),
   )
   const activeHistory: MemoryCompactionHistoryItem[] = (overview?.history ?? []).filter(
     h => !h.reverted,
@@ -172,7 +177,7 @@ export function MemoryCompactionPanel({
             )}
           </div>
           <div className={s.compactionSub}>
-            <span>高把握重复与可迁移偏好会自动整理 · 手动锁定的记忆会自动跳过</span>
+            <span>相似或互补记忆由教练自动合并 · 仅明显矛盾或拿不准时请你拍板 · 手动锁定的记忆会自动跳过</span>
             {overview?.last_scanned_at && (
               <span>· {trf('上次扫描 {0}', [formatStamp(overview.last_scanned_at)])}</span>
             )}
@@ -266,7 +271,7 @@ export function MemoryCompactionPanel({
                           {proposal.source_memories.map(src => (
                             <li key={src.id} className={s.sourceItem}>
                               {src.is_locked ? <Lock size={12} aria-hidden style={{ marginRight: 4, verticalAlign: '-1px' }} /> : null}
-                              {src.memory_value}
+                              {readableCompactionValue(src.memory_value, src)}
                               <span className={s.sourceItemMeta}>
                                 {categoryLabel(src.category)}
                                 {typeof src.confidence === 'number' ? ` · ${tr(confidenceLabel(src.confidence))}` : ''}
@@ -284,7 +289,12 @@ export function MemoryCompactionPanel({
                         <span className={s.diffLabel}>
                           {proposal.compaction_type === 'abstract' ? tr('提炼后通用偏好') : tr('合并后核心表述')}
                         </span>
-                        <p className={s.proposedValue}>{proposal.proposed_value}</p>
+                        <p className={s.proposedValue}>
+                          {readableCompactionValue(proposal.proposed_value, {
+                            category: proposal.proposed_category,
+                            memory_key: proposal.proposed_key,
+                          })}
+                        </p>
                         <span className={s.sideMeta}>
                           {categoryLabel(proposal.proposed_category)}
                           {typeof proposal.proposed_confidence === 'number'
@@ -357,14 +367,16 @@ export function MemoryCompactionPanel({
                             {hScope && <Badge tone="neutral">{tr(hScope)}</Badge>}
                             <span>{formatStamp(item.applied_at)}</span>
                           </div>
-                          <p className={s.historyValue}>{item.resulting_value}</p>
+                          <p className={s.historyValue}>
+                            {readableCompactionValue(item.resulting_value)}
+                          </p>
                           {item.reason && (
                             <p className={s.historyReason}>{item.reason}</p>
                           )}
                           {sourceRows.length > 0 && (
                             <ul className={s.historySources}>
                               {sourceRows.map(src => (
-                                <li key={src.id}>{src.memory_value}</li>
+                                <li key={src.id}>{readableCompactionValue(src.memory_value, src)}</li>
                               ))}
                             </ul>
                           )}

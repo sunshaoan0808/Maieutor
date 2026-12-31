@@ -29,7 +29,11 @@ logger = logging.getLogger(__name__)
 def _normalize_folder_path(raw: Optional[str]) -> Optional[str]:
     if raw is None:
         return None
-    parts = [seg.strip() for seg in str(raw).replace("\\", "/").split("/") if seg.strip()]
+    parts = [
+        seg.strip()
+        for seg in str(raw).replace("\\", "/").split("/")
+        if seg.strip() and seg.strip() not in (".", "..")
+    ]
     if not parts:
         return None
     return " / ".join(parts)[:500]

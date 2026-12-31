@@ -96,3 +96,85 @@ export async function reviewConceptEdge(
     body: JSON.stringify({ review_status: reviewStatus }),
   })
 }
+
+export async function batchReviewConcepts(body: {
+  action: 'reject' | 'confirm' | 'delete'
+  scope?: 'selected' | 'all_pending'
+  concept_ids?: number[]
+  material_id?: number | null
+}): Promise<{ action: string; affected_count: number; concept_ids: number[] }> {
+  return apiFetch('/api/concepts/batch-review', {
+    method: 'POST',
+    body: JSON.stringify(body),
+  })
+}
+
+export interface ConceptAITriageResult {
+  status: 'completed' | 'partial' | 'rule_only' | 'failed'
+  ai_used: boolean
+  scanned: number
+  rule_rejected: number
+  ai_confirmed: number
+  ai_rejected: number
+  uncertain: number
+  remaining_pending: number
+  confirmed_ids: number[]
+  rejected_ids: number[]
+  message?: string
+}
+
+export interface ConceptAITriageStatus {
+  status: 'idle' | 'queued' | 'running' | 'completed' | 'partial' | 'rule_only' | 'failed' | 'cancelled'
+  job_id: string | null
+  phase: 'idle' | 'queued' | 'rule_sweep' | 'ai_review' | 'completed' | 'rule_only' | 'failed' | 'cancelled'
+  total_pending_initial: number
+  total_ai_targets: number
+  processed_ai: number
+  percent: number
+  completed_batches: number
+  total_batches: number
+  rule_rejected: number
+  ai_confirmed: number
+  ai_rejected: number
+  uncertain: number
+  remaining_pending: number
+  estimated_seconds_remaining: number | null
+  message?: string | null
+  started_at?: string | null
+  updated_at?: string | null
+  finished_at?: string | null
+}
+
+export async function aiTriageConcepts(body: {
+  material_id?: number | null
+  limit?: number
+} = {}): Promise<ConceptAITriageResult> {
+  return apiFetch('/api/concepts/ai-triage', {
+    method: 'POST',
+    body: JSON.stringify(body),
+  })
+}
+
+export async function startConceptAiTriage(body: {
+  material_id?: number | null
+} = {}): Promise<ConceptAITriageStatus> {
+  return apiFetch('/api/concepts/ai-triage/start', {
+    method: 'POST',
+    body: JSON.stringify(body),
+  })
+}
+
+export async function getConceptAiTriageStatus(
+  materialId?: number | null,
+): Promise<ConceptAITriageStatus> {
+  const qs = materialId != null ? `?material_id=${encodeURIComponent(String(materialId))}` : ''
+  return apiFetch(`/api/concepts/ai-triage/status${qs}`, {
+    quiet: true,
+  })
+}
+
+export async function cancelConceptAiTriage(): Promise<ConceptAITriageStatus> {
+  return apiFetch('/api/concepts/ai-triage/cancel', {
+    method: 'POST',
+  })
+}

@@ -18,36 +18,13 @@ class TurnToolCapabilities:
 
 
 def lesson_tools(tools: dict[str, Any], policy: dict | None) -> dict[str, Any]:
-    """Intersect provider/skill permissions with the resolved lesson, never grant tools."""
-    from app.services.tool_registry import SESSION_STATE_TOOLS
-
+    """Intersect provider/skill permissions with server-bound exam state only."""
     enabled = dict(tools)
     if policy is None:
         return enabled
     move = policy['teaching_move']
-    if move in ('independent_check', 'independent_evidence_check', 'pause'):
+    if move in ('independent_check', 'independent_evidence_check'):
         return {}
-    if policy.get('self_directed'):
-        return {name: spec for name, spec in enabled.items() if name in (
-            'search_materials', 'read_material', 'read_distilled_knowledge',
-            'list_material_images', 'inspect_material_image', 'read_conversation')}
-    if policy.get('explanation_only'):
-        # No grades, plan drafts or preference writes for a one-off explanation.
-        # Preserve primary sources and read-only presentation tools (e.g. mindmap)
-        # so the model can still choose to visualize a knowledge structure when helpful.
-        enabled = {name: spec for name, spec in enabled.items() if name in (
-            'search_materials', 'read_material', 'read_distilled_knowledge',
-            'list_material_images', 'inspect_material_image',
-            'search_notes', 'search_conversations', 'read_conversation', 'get_tool_result',
-            'web_search', 'fetch_url', 'get_anchor_case', 'present_mindmap', *SESSION_STATE_TOOLS)}
-        if policy.get('explanation_scope') in ('connect', 'repair', 'deep'):
-            enabled.update({name: tools[name] for name in ('trace_concept_graph', 'concept_neighborhood') if name in tools})
-    if not policy['allow_questions'] or policy.get('block_questions'):
-        enabled.pop('present_question_set', None)
-    if move == 'answer_directly' or policy.get('review_reserved'):
-        enabled.pop('present_mindmap', None)
-    if move == 'answer_directly' or policy.get('demonstration'):
-        enabled.pop('record_practice_result', None)
     return enabled
 
 
@@ -90,8 +67,7 @@ def resolve_turn_tool_capabilities(
     # workflow can prepare a pending route draft; never activate a version.
     # User-defined Skills never gain extra write/draft tools.
     enabled_tools = lesson_tools(coach_tools_for_skill(selected_skill, message=message), lesson_policy)
-    if lesson_policy and (lesson_policy['teaching_move'] in ('independent_check', 'independent_evidence_check', 'pause')
-                          or lesson_policy.get('self_directed')):
+    if lesson_policy and lesson_policy['teaching_move'] in ('independent_check', 'independent_evidence_check'):
         search_allowed = False
     updated_prompt = system_prompt
 
@@ -126,6 +102,22 @@ def resolve_turn_tool_capabilities(
             '"explanation":"解释"}]；bbox 为 0~1 归一化坐标，src 必须是本轮真实存在的 /api/... 链接。'
         )
         updated_prompt += MATERIAL_IMAGE_REFERENCE_RULE
+
+    if "remember" in enabled_tools:
+        updated_prompt += (
+            "\n【长期记忆写入判断规则】是否调用 remember 完全由你结合上下文语义判断，不要被字面关键词误导："
+            "1）只有当用户明确表达希望记住某项事实、考试安排、作息或偏好（包括单轮明示，以及多轮规划/沟通后让你把商定好的内容记住）时，"
+            "才调用 remember 并设 user_explicitly_requested=true，系统会直接保存生效、无需让用户再次确认；"
+            "2）若用户只是讨论「记忆/遗忘曲线/内存」等概念、或明确表示不要记住，绝不要调用 remember；"
+            "3）若你主动发现值得保存的长期偏好但用户并未明说要记，可设 user_explicitly_requested=false 生成待确认记忆条。"
+        )
+
+    if enabled_tools:
+        updated_prompt += (
+            "\n【客观学习事实只读红线】真实发生过的历史番茄钟时长与状态、历史测验与练习得分、"
+            "FSRS 复习排程日志、每日学习统计、已完成任务及历史对话原文均为永久只读客观事实，绝不可篡改或伪造。"
+            "若用户要求修改或补造（如把 40 分钟专注改成 60 分钟），须礼貌拒绝并引导基于真实记录做复盘。"
+        )
 
     supports_tools = (
         getattr(provider, "codec", None) is not None
@@ -176,6 +168,12 @@ def build_coach_tool_dispatcher(
         nonlocal session_state_revision
         if allowed is not None and name not in allowed:
             raise ValueError('unsupported_tool')
+        if name.startswith("mcp__"):
+            from app.database import async_session_maker
+            from app.services.mcp_client_service import execute_external_mcp_tool
+
+            async with async_session_maker() as db:
+                return await execute_external_mcp_tool(db, int(user_id), name, args)
         if name == "load_skill":
             from app.services.chat_skill_registry import BUILTIN_CHAT_SKILLS
 
@@ -248,12 +246,38 @@ def build_coach_tool_dispatcher(
             from app.services.material_distillation_service import execute_read_distilled_knowledge_tool
 
             return await execute_read_distilled_knowledge_tool(user_id, args)
+        if name == "plan_targeted_practice":
+            from app.database import async_session_maker
+            from app.services.targeted_practice_service import plan_targeted_practice
+
+            if question_limit is not None and question_limit <= 0:
+                return {"status": "disabled", "error": "question_budget_exceeded", "items": []}
+            requested_n = int(args.get("count") or 3)
+            if question_limit is not None:
+                requested_n = min(requested_n, max(1, int(question_limit)))
+            async with async_session_maker() as db:
+                plan = await plan_targeted_practice(
+                    db,
+                    int(user_id),
+                    material_id=args.get("material_id"),
+                    chapter_id=args.get("chapter_id"),
+                    target_goal=str(args.get("target_goal") or ""),
+                    count=requested_n,
+                    mode="practice",
+                    originals_only=bool(args.get("originals_only", False)),
+                )
+                await db.commit()
+            return plan
         if name in ("get_anchor_case", "update_anchor_case"):
             from app.services.anchor_case_service import execute_anchor_case_tool
 
             return await execute_anchor_case_tool(
                 user_id, name, args, conversation_id=conversation_id
             )
+        if name == "start_pomodoro":
+            from app.services.coach_extended_tools import execute_start_pomodoro_tool
+
+            return await execute_start_pomodoro_tool(user_id, args)
         if name in COACH_ROADMAP_TOOLS:
             is_builtin_roadmap_skill = (
                 selected_skill is not None

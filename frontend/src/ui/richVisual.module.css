@@ -257,6 +257,7 @@
 }
 
 .canvas {
+  position: relative;
   overflow: hidden;
   cursor: grab;
   user-select: none;
@@ -266,19 +267,117 @@
   background-image: radial-gradient(var(--mx-diagram-dot) 1px, transparent 1px);
   background-size: 18px 18px;
 }
-.canvas:active {
+.canvas:active,
+.canvas[data-dragging='true'] {
   cursor: grabbing;
 }
 
 .expanded .canvas {
   flex: 1;
   max-height: none;
+  min-height: 0;
 }
 
 .mermaidInner {
   display: flex;
   justify-content: center;
-  padding: 1.25rem;
+  padding: 1.25rem 1.25rem 3.25rem;
+}
+
+/* Floating translucent zoom control pill inside MermaidCanvas (Apple HIG vibrancy) */
+.zoomPill {
+  position: absolute;
+  right: 10px;
+  bottom: 10px;
+  z-index: 4;
+  display: inline-flex;
+  align-items: center;
+  gap: 1px;
+  padding: 2px;
+  border-radius: var(--mx-r-full);
+  border: 0.5px solid var(--mx-hairline-outer);
+  background: var(--mx-glass-strong, var(--mx-surface));
+  backdrop-filter: blur(16px) saturate(150%);
+  -webkit-backdrop-filter: blur(16px) saturate(150%);
+  box-shadow:
+    inset 0 1px 0 var(--mx-bezel-top),
+    var(--mx-shadow-sm);
+  color: var(--mx-text);
+  user-select: none;
+}
+
+.canvas .zoomBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 30px;
+  height: 30px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--mx-r-full);
+  background: transparent;
+  color: var(--mx-text-2);
+  font-family: var(--mx-font-sans);
+  line-height: 1;
+  cursor: pointer;
+  transition:
+    background-color var(--mx-t-fast) var(--mx-ease),
+    color var(--mx-t-fast) var(--mx-ease),
+    transform var(--mx-t-spring-snap) var(--mx-spring-snap);
+}
+
+.canvas .zoomPctBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 44px;
+  height: 30px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: var(--mx-r-full);
+  background: transparent;
+  color: var(--mx-text);
+  font-family: var(--mx-font-sans);
+  font-size: 11.5px;
+  font-weight: 560;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.01em;
+  line-height: 1;
+  cursor: pointer;
+  transition:
+    background-color var(--mx-t-fast) var(--mx-ease),
+    color var(--mx-t-fast) var(--mx-ease),
+    transform var(--mx-t-spring-snap) var(--mx-spring-snap);
+}
+
+.canvas .zoomBtn:hover:not(:disabled),
+.canvas .zoomPctBtn:hover:not(:disabled) {
+  background: var(--mx-hover);
+  color: var(--mx-text);
+}
+
+.canvas .zoomBtn:active:not(:disabled),
+.canvas .zoomPctBtn:active:not(:disabled) {
+  transform: scale(0.94);
+  background: var(--mx-selected);
+}
+
+.canvas .zoomBtn:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+
+.canvas .zoomBtn:focus-visible,
+.canvas .zoomPctBtn:focus-visible {
+  outline: 2px solid var(--mx-focus-color);
+  outline-offset: 2px;
+}
+
+.zoomSep {
+  flex: none;
+  width: 0.5px;
+  height: 14px;
+  background: var(--mx-hairline);
 }
 
 .mermaidInner svg {
@@ -458,13 +557,74 @@
   }
 
   .expanded {
-    inset: 0.5rem;
+    inset: 0;
+    border-radius: 0;
+    padding-top: env(safe-area-inset-top, 0px);
+    padding-bottom: env(safe-area-inset-bottom, 0px);
+    box-shadow: none;
+  }
+
+  .toolbar {
+    min-height: 44px;
+    padding: 0.45rem 0.625rem;
+    gap: 0.4rem;
   }
 
   .actions {
     width: 100%;
     margin-left: 0;
-    justify-content: flex-end;
+    flex-wrap: nowrap;
+    justify-content: flex-start;
+    overflow-x: auto;
+    overflow-y: hidden;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: none;
+    gap: 0.35rem;
+    padding-bottom: 1px;
+  }
+
+  .actions::-webkit-scrollbar {
+    display: none;
+  }
+
+  .actions > * {
+    flex-shrink: 0;
+  }
+
+  .toolbar .tab,
+  .card .tab {
+    height: 2rem;
+    padding: 0 0.7rem;
+  }
+
+  .toolbar .toolBtn,
+  .card .toolBtn,
+  .toolbar .mindmapSaveBtn,
+  .card .mindmapSaveBtn {
+    height: 2.125rem;
+    padding: 0 0.75rem;
+  }
+
+  .toolbar .iconBtn,
+  .card .iconBtn {
+    width: 2.125rem;
+    height: 2.125rem;
+  }
+
+  .zoomPill {
+    right: 8px;
+    bottom: 8px;
+  }
+
+  .canvas .zoomBtn {
+    min-width: 36px;
+    height: 36px;
+  }
+
+  .canvas .zoomPctBtn {
+    min-width: 48px;
+    height: 36px;
+    font-size: 12px;
   }
 
   .streamingCard {

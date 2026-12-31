@@ -20,6 +20,7 @@
   "build": {
     "appId": "app.mnemox.desktop",
     "productName": "Maieutor",
+    "icon": "assets/icon.ico",
     "directories": {
       "output": "../release/desktop"
     },
@@ -49,6 +50,7 @@
       "**/*.node"
     ],
     "win": {
+      "icon": "assets/icon.ico",
       "target": [
         {
           "target": "nsis",
@@ -62,9 +64,12 @@
       "oneClick": false,
       "perMachine": false,
       "allowToChangeInstallationDirectory": true,
-      "createDesktopShortcut": true,
+      "createDesktopShortcut": "always",
       "createStartMenuShortcut": true,
-      "shortcutName": "Maieutor"
+      "shortcutName": "Maieutor",
+      "installerIcon": "assets/icon.ico",
+      "uninstallerIcon": "assets/icon.ico",
+      "installerHeaderIcon": "assets/icon.ico"
     }
   }
 }

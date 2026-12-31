@@ -374,7 +374,7 @@ async def create_coach_mindmap(
             raw_children = raw.get("children") if isinstance(raw.get("children"), list) else []
             children: list[dict[str, Any]] = []
             if depth < 4:
-                for child_raw in raw_children[:16]:
+                for child_raw in raw_children[:18]:
                     built = build_node(child_raw, depth + 1, branch_idx)
                     if built is not None:
                         children.append(built)
@@ -415,7 +415,7 @@ async def create_coach_mindmap(
             return node_dict
 
         built_branches: list[dict[str, Any]] = []
-        for idx, branch_raw in enumerate(raw_branches[:12]):
+        for idx, branch_raw in enumerate(raw_branches[:16]):
             built = build_node(branch_raw, depth=1, branch_idx=idx)
             if built is not None:
                 built_branches.append(built)
@@ -486,7 +486,7 @@ async def create_coach_mindmap(
 
         resolved_relations: list[dict[str, Any]] = []
         seen_rel: set[tuple[str, str, str]] = set()
-        for r_idx, rel in enumerate(raw_relations[:16]):
+        for r_idx, rel in enumerate(raw_relations[:20]):
             if not isinstance(rel, dict):
                 continue
             src = resolve_ref_id(str(rel.get("from_label") or rel.get("from") or ""))

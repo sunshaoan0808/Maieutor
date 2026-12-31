@@ -50,13 +50,13 @@ IGNORED_TOOL_NAMES = frozenset({
 CORE_TOOL_NAMES = frozenset({
     "search_materials",
     "read_material",
+    "read_distilled_knowledge",
     "search_notes",
     "update_session_state",
 })
 
 DEFAULT_DYNAMIC_HOT_TOOLS: tuple[str, ...] = (
     "web_search",
-    "fetch_url",
     "present_mindmap",
     "present_question_set",
     "create_note",
@@ -71,6 +71,7 @@ DEFAULT_SKILL_ORDER: tuple[str, ...] = (
     "deepread",
     "quiz",
     "roadmap",
+    "self_audit",
 )
 
 

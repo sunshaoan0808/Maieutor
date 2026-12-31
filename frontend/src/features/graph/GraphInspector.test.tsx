@@ -98,6 +98,7 @@ beforeEach(() => {
   learnerMocks.applyConceptOverride.mockResolvedValue({})
   learnerMocks.clearConceptOverride.mockResolvedValue({})
   learnerMocks.recomputeConceptState.mockResolvedValue({})
+  learnerMocks.reviewConcept.mockResolvedValue({ id: 1, review_status: 'rejected' })
   learnerMocks.listLearnerConcepts.mockResolvedValue([])
   knowledgeMocks.listResolutionCandidates.mockResolvedValue([])
 
@@ -239,5 +240,108 @@ describe('GraphInspector concept management & ResolutionDrawer routing', () => {
     await clickByText('去知识星图合并重复概念')
     expect(onOpenChange).toHaveBeenCalledWith(false)
     expect(currentRoute).toBe('/graph?focus=pending')
+  })
+
+  it('exposes quick reject and delete actions for confirmed nodes without expanding 概念管理 and renders distillation provenance badge', async () => {
+    const distilled = makeNode(7, '特征值分解', { source: 'distillation', review_status: 'confirmed' })
+    const onClose = vi.fn()
+
+    await act(async () => root.render(
+      <QueryClientProvider client={client}>
+        <MemoryRouter>
+          <TooltipProvider>
+            <GraphInspector
+              node={distilled}
+              nodes={[distilled]}
+              edges={[]}
+              candidates={[distilled]}
+              mode="global"
+              highlightEdgeId={null}
+              onSelect={vi.fn()}
+              onClose={onClose}
+              onToggleLocal={vi.fn()}
+            />
+          </TooltipProvider>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    ))
+
+    // Provenance pill for distilled source
+    expect(host.textContent).toContain('来自蒸馏')
+
+    // 概念管理 remains collapsed while quick actions are immediately visible
+    const manageDetails = [...host.querySelectorAll('details')].find(el => el.textContent?.includes('概念管理'))!
+    expect(manageDetails.open).toBe(false)
+
+    const rejectBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.trim() === '不是知识点')
+    const deleteBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.trim() === '删除概念')
+    expect(rejectBtn).toBeTruthy()
+    expect(deleteBtn).toBeTruthy()
+    expect(manageDetails.contains(rejectBtn!)).toBe(false)
+    expect(manageDetails.contains(deleteBtn!)).toBe(false)
+
+    // Clicking 不是知识点 marks as rejected and closes inspector
+    await clickByText('不是知识点')
+    expect(learnerMocks.reviewConcept).toHaveBeenCalledWith(7, 'rejected')
+    expect(onClose).toHaveBeenCalledTimes(1)
+
+    // Clicking 删除概念 opens the confirmation modal and deletes on confirm
+    await clickByText('删除概念')
+    await vi.waitFor(() => expect(document.body.textContent).toContain('删除概念「特征值分解」？'))
+    const confirmBtns = [...document.body.querySelectorAll('button')].filter(b => b.textContent?.trim() === '删除概念')
+    expect(confirmBtns.length).toBeGreaterThanOrEqual(2)
+    await act(async () => {
+      confirmBtns[confirmBtns.length - 1]!.click()
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+    expect(learnerMocks.deleteConcept).toHaveBeenCalledWith(7)
+    expect(onClose).toHaveBeenCalledTimes(2)
+  })
+
+  it('renders mindmap and manual source provenance badges in inspector header', async () => {
+    const mindmapNode = makeNode(8, '链式法则', { source: 'mindmap' })
+    await act(async () => root.render(
+      <QueryClientProvider client={client}>
+        <MemoryRouter>
+          <TooltipProvider>
+            <GraphInspector
+              node={mindmapNode}
+              nodes={[mindmapNode]}
+              edges={[]}
+              candidates={[mindmapNode]}
+              mode="global"
+              highlightEdgeId={null}
+              onSelect={vi.fn()}
+              onClose={vi.fn()}
+              onToggleLocal={vi.fn()}
+            />
+          </TooltipProvider>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    ))
+    expect(host.textContent).toContain('来自导图')
+
+    const manualNode = makeNode(9, '自建节点', { source: 'manual' })
+    await act(async () => root.render(
+      <QueryClientProvider client={client}>
+        <MemoryRouter>
+          <TooltipProvider>
+            <GraphInspector
+              node={manualNode}
+              nodes={[manualNode]}
+              edges={[]}
+              candidates={[manualNode]}
+              mode="global"
+              highlightEdgeId={null}
+              onSelect={vi.fn()}
+              onClose={vi.fn()}
+              onToggleLocal={vi.fn()}
+            />
+          </TooltipProvider>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    ))
+    expect(host.textContent).toContain('手动添加')
   })
 })

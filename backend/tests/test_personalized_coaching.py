@@ -59,29 +59,69 @@ async def test_negative_feedback_is_not_an_understanding_signal():
 @pytest.mark.parametrize('message,kind', [('今天的任务：复习向量', 'add_daily_plan_items'),
                                           ('可以帮我把“复习向量”放进明天的待办吗？', 'add_daily_plan_items'),
                                           ('创建任务：复习向量', 'create_goal_tasks')])
-async def test_explicit_plan_commands_need_one_confirmation_even_without_tools(replay, message, kind):
+async def test_explicit_plan_commands_need_one_confirmation_even_without_tools(replay, monkeypatch, message, kind):
+    from datetime import timedelta
+    from unittest.mock import AsyncMock
     from sqlalchemy import select
     from app.models.goal import Task
     from app.models.daily_plan import DailyPlan
+    from app.services.user_today import user_today
+
+    async with replay.sessions() as db:
+        today = await user_today(db, 1)
+    target_date = (today + timedelta(days=1) if '明天' in message else today).isoformat()
+    tool_args = (
+        {'date': target_date, 'items': [{'title': '复习向量', 'planned_date': target_date}]}
+        if kind == 'add_daily_plan_items'
+        else {'goal_title': '线性代数', 'tasks': [{'title': '复习向量'}]}
+    )
+
+    replay.model.native = ()
+    provider = replay.model.provider()
+    calls = []
+
+    async def create(**body):
+        calls.append(body)
+        declared = {t['function']['name'] for t in body.get('tools') or []}
+        has_tool_call = any(c.get('_called') for c in calls)
+        if kind not in declared and len(calls) == 1:
+            delta = {'tool_calls': [{'index': 0, 'id': 'load-plan-1', 'type': 'function', 'function': {
+                'name': 'load_tools', 'arguments': json.dumps({'names': [kind]}),
+            }}]}
+        elif not has_tool_call:
+            calls[-1]['_called'] = True
+            delta = {'tool_calls': [{'index': 0, 'id': 'draft-plan-1', 'type': 'function', 'function': {
+                'name': kind, 'arguments': json.dumps(tool_args, ensure_ascii=False),
+            }}]}
+        else:
+            delta = {'content': '已为你准备待确认草案，请确认后再写入。'}
+
+        async def frames():
+            yield {'choices': [{'delta': delta, 'finish_reason': None}]}
+            yield {'choices': [{'delta': {}, 'finish_reason': 'tool_calls' if 'tool_calls' in delta else 'stop'}]}
+
+        return frames()
+
+    provider.client.chat.completions.create = create
+    monkeypatch.setattr(chat.AIProviderFactory, 'create_provider', AsyncMock(return_value=provider))
     events, reply = await replay.send(message)
     draft, = [e['draft'] for e in events if e.get('type') == 'draft_created']
     assert draft['intent'] == kind and draft['status'] == 'pending' and '确认' in reply['content']
     assert (draft['payload'].get('items') or draft['payload'].get('tasks'))[0]['title'] == '复习向量'
     if '明天' in message:
-        from datetime import timedelta
-        from app.services.user_today import user_today
-        async with replay.sessions() as db:
-            tomorrow = await user_today(db, 1) + timedelta(days=1)
-        assert draft['payload']['date'] == draft['payload']['items'][0]['planned_date'] == tomorrow.isoformat()
-    retry, _ = await replay.send(message)
-    assert [e['draft']['id'] for e in retry if e.get('type') == 'draft_created'] == [draft['id']]
-    assert not replay.model.calls
+        assert draft['payload']['date'] == draft['payload']['items'][0]['planned_date'] == target_date
+    calls_before = len(calls)
+    assert calls_before >= 2
+    _, restored = await replay.send(message)
+    assert len(calls) == calls_before
+    assert [d['id'] for d in restored['drafts']] == [draft['id']]
     async with replay.sessions() as db:
         assert not await db.scalar(select(Task.id)) and not await db.scalar(select(DailyPlan.id))
 
 
 @pytest.mark.asyncio
-async def test_plain_roadmap_request_previews_only_the_intended_stage(replay):
+async def test_plain_roadmap_request_previews_only_the_intended_stage(replay, monkeypatch):
+    from unittest.mock import AsyncMock
     from app.models.goal import Goal
     from app.services.roadmap_canvas_service import import_canvas, pending_canvas
     from app.services.roadmap_version_service import confirm_draft, current_view
@@ -93,18 +133,57 @@ async def test_plain_roadmap_request_previews_only_the_intended_stage(replay):
         draft = await import_canvas(db, 1, 20, OUTLINE)
         active = await confirm_draft(db, 1, draft['id'], expected_revision=draft['revision'],
                                      preview_hash=draft['preview_hash'], auto_shift_unlocked=False)
+        stage2_key = (await current_view(db, 1, goal_id=20))['stages'][1]['key']
+
+    replay.model.native = ()
+    provider = replay.model.provider()
+    calls = []
+
+    async def create(**body):
+        calls.append(body)
+        declared = {t['function']['name'] for t in body.get('tools') or []}
+        if 'prepare_roadmap_changes' not in declared and len(calls) == 1:
+            delta = {'tool_calls': [{'index': 0, 'id': 'load-rm-1', 'type': 'function', 'function': {
+                'name': 'load_tools', 'arguments': json.dumps({'names': ['prepare_roadmap_changes']}),
+            }}]}
+        elif not any(c.get('_edited') for c in calls):
+            calls[-1]['_edited'] = True
+            delta = {'tool_calls': [{'index': 0, 'id': 'edit-rm-1', 'type': 'function', 'function': {
+                'name': 'prepare_roadmap_changes',
+                'arguments': json.dumps({
+                    'goal_id': 20,
+                    'expected_active_version_id': active['id'],
+                    'operations': [{'action': 'stage_edit', 'stage_key': stage2_key, 'title': '空间变换'}],
+                }, ensure_ascii=False),
+            }}]}
+        else:
+            delta = {'content': '已为你生成第二阶段改名草案，请预览确认。'}
+
+        async def frames():
+            yield {'choices': [{'delta': delta, 'finish_reason': None}]}
+            yield {'choices': [{'delta': {}, 'finish_reason': 'tool_calls' if 'tool_calls' in delta else 'stop'}]}
+
+        return frames()
+
+    provider.client.chat.completions.create = create
+    monkeypatch.setattr(chat.AIProviderFactory, 'create_provider', AsyncMock(return_value=provider))
     events, reply = await replay.send('可以把第二阶段改名为“空间变换”吗？')
-    assert not replay.model.calls and reply['roadmap_preview_path']
+    assert len(calls) >= 2 and reply['roadmap_preview_path']
     assert sum(e.get('type') == 'roadmap_draft_ready' for e in events) == 1
     async with replay.sessions() as db:
         pending = await pending_canvas(db, 1, 20)
         assert pending['route']['stages'][1]['title'] == '空间变换'
-        assert (await current_view(db, 1, goal_id=20))['active_version']['id'] == active['id']
+        assert pending['route']['stages'][0]['title'] == '预备'
+        current = await current_view(db, 1, goal_id=20)
+        assert current['active_version']['id'] == active['id']
+        assert current['stages'][1]['title'] == '进阶'
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('skill', [None, 'roadmap'])
 async def test_alternatives_stay_in_discussion_without_edit_authority(replay, skill):
+    from app.services.tool_registry import coach_tools_for_skill
+
     replay.model.native = ()
     provider = chat.AIProviderFactory.create_provider.return_value
     declared = []
@@ -117,7 +196,10 @@ async def test_alternatives_stay_in_discussion_without_edit_authority(replay, sk
     replay.model.text = '如果后面的练习还依赖它，建议先后移。'
     _, reply = await replay.send('路线第二阶段应该删掉还是后移？', skill_id=skill)
     assert reply['content'] == replay.model.text and not reply.get('roadmap_preview_path')
-    assert 'get_learning_roadmap' in declared and 'prepare_roadmap_changes' not in declared
+    assert 'get_learning_roadmap' in declared and 'prepare_roadmap_changes' in declared
+    custom_tools = coach_tools_for_skill({'id': 'custom_roadmap', 'source': 'custom'}, message='把第二阶段改名')
+    assert 'prepare_roadmap_changes' not in custom_tools
+    assert all(spec.risk_level == 'read_only' for spec in custom_tools.values())
 
 
 @pytest.mark.asyncio
@@ -178,25 +260,54 @@ def test_cancelled_practice_does_not_offer_a_card(message):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('broken', [False, True])
-async def test_explain_before_practice_order_persistence_and_replay(replay, broken):
+async def test_explain_before_practice_order_persistence_and_replay(replay, monkeypatch, broken):
+    from unittest.mock import AsyncMock
+
     message = '先讲一下质数，再给我出一道单选题。'
-    replay.model.text = '质数是恰好有两个正因数的正整数。'
-    if broken:
-        replay.model.structured_text = TimeoutError()
+    explanation = '质数是恰好有两个正因数的正整数。'
+    replay.model.native = ()
+    provider = replay.model.provider()
+    calls = []
+
+    async def create(**body):
+        calls.append(body)
+        declared = {t['function']['name'] for t in body.get('tools') or []}
+        if 'present_question_set' not in declared and len(calls) == 1:
+            delta = {'tool_calls': [{'index': 0, 'id': 'load-q-1', 'type': 'function', 'function': {
+                'name': 'load_tools', 'arguments': json.dumps({'names': ['present_question_set']}),
+            }}]}
+        elif not any(c.get('_called_q') for c in calls):
+            calls[-1]['_called_q'] = True
+            payload = (
+                {'questions': [{'text': '下列哪个数是质数？', 'format': 'single_choice', 'options': ['4']}]}
+                if broken else {'questions': [QUESTION]}
+            )
+            delta = {'tool_calls': [{'index': 0, 'id': 'call-q-1', 'type': 'function', 'function': {
+                'name': 'present_question_set', 'arguments': json.dumps(payload, ensure_ascii=False),
+            }}]}
+        else:
+            suffix = '\n本次题卡未生成，请直接回复你的想法。' if broken else '\n请在题卡上作答。'
+            delta = {'content': explanation + suffix}
+
+        async def frames():
+            yield {'choices': [{'delta': delta, 'finish_reason': None}]}
+            yield {'choices': [{'delta': {}, 'finish_reason': 'tool_calls' if 'tool_calls' in delta else 'stop'}]}
+
+        return frames()
+
+    provider.client.chat.completions.create = create
+    monkeypatch.setattr(chat.AIProviderFactory, 'create_provider', AsyncMock(return_value=provider))
     events, reply = await replay.send(message)
-    assert reply['content'].startswith(replay.model.text)
-    result, = [e for e in events if e.get('type') == 'action_result']
-    assert result['tool'] == 'present_question_set' and result['status'] == ('not_delivered' if broken else 'created')
+    assert reply['content'].startswith(explanation) and len(calls) >= 2
     if broken:
         assert not reply.get('ui_blocks') and '未生成' in reply['content']
     else:
         card, = reply['ui_blocks']
         assert card['questions'][0]['text'] == QUESTION['text']
-        assert next(i for i, e in enumerate(events) if e.get('content')) < next(
-            i for i, e in enumerate(events) if e.get('type') == 'ui_block_created')
-    n = replay.model.calls
+        assert any(e.get('type') == 'ui_block_created' and e['block_id'] == card['block_id'] for e in events)
+    n = len(calls)
     _, saved = await replay.send(message)
-    assert replay.model.calls == n and saved.get('ui_blocks') == reply.get('ui_blocks')
+    assert len(calls) == n and saved.get('ui_blocks') == reply.get('ui_blocks') and saved['content'] == reply['content']
 
 
 @pytest.mark.asyncio
@@ -221,6 +332,7 @@ async def test_transfer_question_needs_a_task_not_just_a_subject_label():
 async def test_scoped_transfer_uses_confirmed_bank_link_without_naming_method(replay):
     from app.models.concept import Concept, ConceptLink
     from app.models.question import Question
+    from app.services.question_action import local_question_values
     from test_cross_model_question_delivery import bind_chapter
     await bind_chapter(replay)
     async with replay.sessions.begin() as db:
@@ -230,8 +342,18 @@ async def test_scoped_transfer_uses_confirmed_bank_link_without_naming_method(re
         db.add_all([q, c])
         await db.flush()
         db.add(ConceptLink(user_id=1, concept_id=c.id, target_type='question', target_id=q.id, link_type='tests'))
-    _, reply = await replay.send('请给我一道关于勾股定理的简答题。')
-    assert not replay.model.calls and reply['ui_blocks'][0]['questions'][0]['text'] == q.content
+    request = '请给我一道关于勾股定理的简答题。'
+    action_q, blocked, _ = question_intent(request)
+    assert not blocked and action_q and not action_q.error
+    async with replay.sessions() as db:
+        values = await local_question_values(
+            db, user_id=1, conversation_id=replay.conversation_id,
+            action=action_q, message=request, material_ids=[17], task_id=None,
+        )
+    assert values and values['questions'][0]['text'] == q.content
+    replay.model.text = q.content
+    _, reply = await replay.send(request)
+    assert replay.model.calls == 1 and reply['content'] == q.content
 
 
 @pytest.mark.asyncio
@@ -262,6 +384,9 @@ async def test_interactive_card_skill_replaces_hardcoded_scenes_across_any_domai
 
 @pytest.mark.asyncio
 async def test_no_visual_preference_suppresses_interactive_card_skill(replay):
+    from app.services.chat_tool_dispatch import lesson_tools
+    from app.services.tool_registry import coach_tools_for_skill
+
     replay.model.native = ()
     provider = chat.AIProviderFactory.create_provider.return_value
     captured_tools = []
@@ -272,10 +397,13 @@ async def test_no_visual_preference_suppresses_interactive_card_skill(replay):
 
     provider.client.chat.completions.create = capture
     replay.model.text = '只用文字解释：毛利只扣直接成本，净利扣全部费用。'
-    await replay.send('不要图，纯文字解释一下毛利和净利润的区别')
+    _, reply = await replay.send('不要图，纯文字解释一下毛利和净利润的区别')
     load_skill = next((t for t in captured_tools[0] if t['name'] == 'load_skill'), None)
-    assert load_skill is not None
-    assert 'interactive_card' not in load_skill['description']
+    # No prose-regex skill stripping: Coach AI retains load_skill and obeys plain-text preference directly.
+    assert load_skill is not None and 'interactive_card' in load_skill['description']
+    assert reply['content'] == replay.model.text and not reply.get('ui_blocks')
+    # Only formal server-bound independent retest locks down skills/tools.
+    assert lesson_tools(coach_tools_for_skill(None), {'teaching_move': 'independent_check', 'allow_questions': 0}) == {}
 
 
 @pytest.mark.asyncio

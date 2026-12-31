@@ -34,6 +34,9 @@ export interface ConversationMessage {
   stop_reason?: string
   memory_events?: import('./chatApi').MemoryEvent[]
   drafts?: import('./chatApi').ChatActionDraft[]
+  variant_group_id?: string
+  variant_index?: number
+  variants?: import('./chatApi').AssistantMessageVariant[]
   id: number
   role: 'user' | 'assistant'
   content: string
@@ -220,6 +223,16 @@ export async function truncateConversation(
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ keep_count: Math.max(0, Math.floor(keepCount)) }),
   })
+}
+
+export async function selectMessageVariant(
+  conversationId: number,
+  messageId: number,
+): Promise<{ ok: boolean; active_message_id: number; variant_group_id: string; variant_index: number }> {
+  return await apiFetch<{ ok: boolean; active_message_id: number; variant_group_id: string; variant_index: number }>(
+    `${CONV_BASE}/${conversationId}/messages/${messageId}/select-variant`,
+    { method: 'POST' },
+  )
 }
 
 export async function deleteConversation(id: number): Promise<boolean> {

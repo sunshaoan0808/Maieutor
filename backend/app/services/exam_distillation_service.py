@@ -11,7 +11,7 @@ Design principles:
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 import json
 import logging
 import re
@@ -19,10 +19,11 @@ from typing import Any
 from uuid import uuid4
 
 from pydantic import BaseModel, Field
-from sqlalchemy import select
+from sqlalchemy import case, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.ai.base import close_provider_safely
+from app.ai.model_profile import compute_budget
 from app.ai.structured import parse_structured_json
 from app.config import settings
 from app.models.agent import AgentJob
@@ -30,14 +31,30 @@ from app.models.material import Chapter, Material
 from app.models.material_distillation import MaterialDistillation
 from app.models.question import Question
 from app.services.agent_budget_service import get_agent_kernel_daily_budget
+from app.services.agent_job_recovery_service import (
+    distillation_lease_seconds,
+    recover_stale_distillation_jobs,
+)
+from app.services.context_builder import estimate_tokens
 from app.services.context_policy import relevance
 from app.services.folder_mindmap_service import FOLDER_SEP, natural_sort_key, parse_material_folder_parts
-from app.services.material_distillation_service import EXTRACTOR_VERSION, content_hash
+from app.services.material_distillation_service import (
+    EXTRACTOR_VERSION,
+    content_hash,
+    prefer_current_extractor_version_order,
+)
+from app.services.question_distillation_service import (
+    _resolve_provider_profile,
+    determine_model_tier,
+)
 from app.services.silent_ai_policy import (
     call_silent_chat,
     classify_silent_ai_failure,
     get_active_ai_config_state,
+    get_effective_silent_daily_limits,
     is_silent_agent_in_backoff,
+    resolve_silent_timeout,
+    silent_output_budget,
 )
 from app.utils.mutation_lock import lock_user_mutation
 from app.utils.utc import to_utc_iso, utc_now_db
@@ -46,7 +63,9 @@ logger = logging.getLogger(__name__)
 
 EXAM_DISTILL_AGENT = "exam_distill"
 EXAM_DISTILL_SCENARIO = "exam_distill_v1"
-MAX_EXAM_INPUT_CHARS = 12000
+TRANSIENT_SKIP_REASONS = frozenset({"backoff", "budget_exhausted", "no_provider"})
+_EXAM_OUTPUT_OVERHEAD = 400
+_EXAM_OUTPUT_PER_ITEM = 85
 
 _PAGE_MARKER_RE = re.compile(r"^(?:\[P\.(\d+)\]|---\s*Page\s*(\d+)\s*---|第\s*(\d+)\s*页)\s*$", re.I)
 _ANSWER_SECTION_RE = re.compile(
@@ -57,9 +76,17 @@ _ITEM_START_RE = re.compile(
     r"^(?:第\s*(\d{1,3})\s*题[：:.\s]*|[（(](\d{1,3})[）)]\s*|Q\s*(\d{1,3})\s*[.:：)）\s]+|(\d{1,3})\s*[、.．)）:：]\s*(?!\d+\.))",
     re.I,
 )
-_OPTION_LINE_RE = re.compile(r"^[A-F]\s*[、.．)）:：]\s*", re.I)
+_OPTION_LINE_RE = re.compile(r"^[A-H]\s*[、.．)）:：]\s*", re.I)
 _INLINE_ANSWER_RE = re.compile(
     r"(?:【?(?:参考答案|标准答案|答案|解析)】?|answer)\s*[：:]\s*(.+)$",
+    re.I,
+)
+_COMPACT_RANGE_RE = re.compile(
+    r"(?<!\d)(\d{1,3})\s*[-–—~～至]\s*(\d{1,3})\s*[：:.\s]*([A-Ha-h](?:[\s,，、]*[A-Ha-h])+)"
+)
+_COMPACT_PAIR_RE = re.compile(
+    r"(?:^|[\s,，;；])(?:\((\d{1,3})\)|（(\d{1,3})）|(\d{1,3})\s*[.、．)）:：])\s*"
+    r"([A-Ha-h]{1,6}|对|错|√|×|True|False)(?=$|[\s,，;；])",
     re.I,
 )
 _VISUAL_REF_RE = re.compile(
@@ -85,7 +112,7 @@ EXAM_SYSTEM_PROMPT = (
     '"if_then_heuristics":[{"trigger":"题干出现什么题眼/条件","strategy":"优先尝试什么解法","boundary":"失效或易错边界"}],'
     '"examiner_traps":["..."],'
     '"counterfactual_variants":["把哪个条件改掉后解法会完全切换"],'
-    '"item_analyses":[{"item_no":"1","target_concept":"...","given":["..."],"missing":["..."],"trap":"..."}]}'
+    '"item_analyses":[{"item_no":"1","target_concept":"...","structural_signature":"一句话概括本题考法结构与决定条件","key_condition":"最容易漏掉或改变解法的决定性条件","novel_vs_sibling":true,"given":["..."],"missing":["..."],"trap":"..."}]}'
 )
 
 
@@ -119,76 +146,136 @@ class ExamSplitItem:
 
 
 class ExamTopicSchema(BaseModel):
-    topic: str = Field(min_length=1, max_length=100)
-    item_nos: list[str] = Field(default_factory=list, max_length=20)
+    topic: str = Field(min_length=1, max_length=200)
+    item_nos: list[str] = Field(default_factory=list)
 
 
 class ExamHeuristicSchema(BaseModel):
-    trigger: str = Field(min_length=2, max_length=200)
-    strategy: str = Field(min_length=2, max_length=240)
-    boundary: str = Field(default="", max_length=200)
+    trigger: str = Field(min_length=2, max_length=400)
+    strategy: str = Field(min_length=2, max_length=500)
+    boundary: str = Field(default="", max_length=400)
 
 
 class ExamItemAnalysisSchema(BaseModel):
-    item_no: str = Field(min_length=1, max_length=16)
-    target_concept: str = Field(default="", max_length=120)
-    given: list[str] = Field(default_factory=list, max_length=6)
-    missing: list[str] = Field(default_factory=list, max_length=6)
-    trap: str = Field(default="", max_length=200)
+    item_no: str = Field(min_length=1, max_length=32)
+    target_concept: str = Field(default="", max_length=240)
+    structural_signature: str = Field(default="", max_length=320)
+    key_condition: str = Field(default="", max_length=240)
+    novel_vs_sibling: bool | None = None
+    given: list[str] = Field(default_factory=list)
+    missing: list[str] = Field(default_factory=list)
+    trap: str = Field(default="", max_length=400)
 
 
 class ExamPlaybookOutput(BaseModel):
-    summary_index: str = Field(default="", max_length=400)
-    high_freq_topics: list[ExamTopicSchema] = Field(default_factory=list, max_length=12)
-    if_then_heuristics: list[ExamHeuristicSchema] = Field(default_factory=list, max_length=10)
-    examiner_traps: list[str] = Field(default_factory=list, max_length=10)
-    counterfactual_variants: list[str] = Field(default_factory=list, max_length=8)
-    item_analyses: list[ExamItemAnalysisSchema] = Field(default_factory=list, max_length=40)
+    summary_index: str = Field(default="", max_length=800)
+    high_freq_topics: list[ExamTopicSchema] = Field(default_factory=list)
+    if_then_heuristics: list[ExamHeuristicSchema] = Field(default_factory=list)
+    examiner_traps: list[str] = Field(default_factory=list)
+    counterfactual_variants: list[str] = Field(default_factory=list)
+    item_analyses: list[ExamItemAnalysisSchema] = Field(default_factory=list)
 
 
 def _sanitize_exam_raw(raw: dict[str, Any]) -> dict[str, Any]:
     if not isinstance(raw, dict):
         return {}
-    def _s(v: Any, n: int) -> str:
-        return str(v or "").strip()[:n]
-    def _sl(v: Any, k: int, n: int) -> list[str]:
+
+    def _s(v: Any, n: int | None = None) -> str:
+        text = str(v or "").strip()
+        return text[:n] if n is not None else text
+
+    def _sl(v: Any, k: int | None = None, n: int | None = None) -> list[str]:
         if not isinstance(v, list):
             return []
-        return [_s(x, n) for x in v if _s(x, n)][:k]
+        cleaned = [_s(x, n) for x in v if _s(x, n)]
+        return cleaned[:k] if k is not None else cleaned
+
     topics = []
-    for t in (raw.get("high_freq_topics") if isinstance(raw.get("high_freq_topics"), list) else [])[:12]:
-        if isinstance(t, dict) and _s(t.get("topic"), 100):
-            topics.append({"topic": _s(t.get("topic"), 100), "item_nos": _sl(t.get("item_nos"), 20, 16)})
+    for t in (raw.get("high_freq_topics") if isinstance(raw.get("high_freq_topics"), list) else []):
+        if isinstance(t, dict) and _s(t.get("topic"), 200):
+            topics.append({
+                "topic": _s(t.get("topic"), 200),
+                "item_nos": _sl(t.get("item_nos"), None, 32),
+            })
     heuristics = []
-    for h in (raw.get("if_then_heuristics") if isinstance(raw.get("if_then_heuristics"), list) else [])[:10]:
-        if isinstance(h, dict) and len(_s(h.get("trigger"), 200)) >= 2 and len(_s(h.get("strategy"), 240)) >= 2:
+    for h in (raw.get("if_then_heuristics") if isinstance(raw.get("if_then_heuristics"), list) else []):
+        if isinstance(h, dict) and len(_s(h.get("trigger"), 400)) >= 2 and len(_s(h.get("strategy"), 500)) >= 2:
             heuristics.append({
-                "trigger": _s(h.get("trigger"), 200),
-                "strategy": _s(h.get("strategy"), 240),
-                "boundary": _s(h.get("boundary"), 200),
+                "trigger": _s(h.get("trigger"), 400),
+                "strategy": _s(h.get("strategy"), 500),
+                "boundary": _s(h.get("boundary"), 400),
             })
     analyses = []
-    for a in (raw.get("item_analyses") if isinstance(raw.get("item_analyses"), list) else [])[:40]:
-        if isinstance(a, dict) and _s(a.get("item_no"), 16):
-            analyses.append({
-                "item_no": _s(a.get("item_no"), 16),
-                "target_concept": _s(a.get("target_concept"), 120),
-                "given": _sl(a.get("given"), 6, 160),
-                "missing": _sl(a.get("missing"), 6, 160),
-                "trap": _s(a.get("trap"), 200),
-            })
+    for a in (raw.get("item_analyses") if isinstance(raw.get("item_analyses"), list) else []):
+        if isinstance(a, dict) and _s(a.get("item_no"), 32):
+            raw_novel = a.get("novel_vs_sibling")
+            item_entry: dict[str, Any] = {
+                "item_no": _s(a.get("item_no"), 32),
+                "target_concept": _s(a.get("target_concept"), 240),
+                # Preserve all conditions and full tail text (never cap at 6 items or 160 chars).
+                "given": _sl(a.get("given")),
+                "missing": _sl(a.get("missing")),
+                "trap": _s(a.get("trap"), 400),
+            }
+            sig_val = _s(a.get("structural_signature"), 320)
+            if sig_val:
+                item_entry["structural_signature"] = sig_val
+            kc_val = _s(a.get("key_condition"), 240)
+            if kc_val:
+                item_entry["key_condition"] = kc_val
+            if isinstance(raw_novel, bool):
+                item_entry["novel_vs_sibling"] = raw_novel
+            analyses.append(item_entry)
     return {
-        "summary_index": _s(raw.get("summary_index"), 400),
+        "summary_index": _s(raw.get("summary_index"), 800),
         "high_freq_topics": topics,
         "if_then_heuristics": heuristics,
-        "examiner_traps": _sl(raw.get("examiner_traps"), 10, 220),
-        "counterfactual_variants": _sl(raw.get("counterfactual_variants"), 8, 220),
+        "examiner_traps": _sl(raw.get("examiner_traps")),
+        "counterfactual_variants": _sl(raw.get("counterfactual_variants")),
         "item_analyses": analyses,
     }
 
 
+def _parse_compact_answer_map_fallback(text: str) -> dict[str, str]:
+    """Fallback compact answer table parser (e.g. `1-5 ABCDA 6-10 BCDAA` or `1.A 2.B 3.C`)."""
+    out: dict[str, str] = {}
+    if not text or not text.strip():
+        return out
+    for m in _COMPACT_RANGE_RE.finditer(text):
+        start_no = int(m.group(1))
+        end_no = int(m.group(2))
+        letters = re.findall(r"[A-Ha-h]", m.group(3))
+        if end_no >= start_no and len(letters) == (end_no - start_no + 1):
+            for offset, letter in enumerate(letters):
+                out[str(start_no + offset)] = letter.upper()
+    pair_matches = list(_COMPACT_PAIR_RE.finditer(text))
+    if len(pair_matches) >= 2:
+        for m in pair_matches:
+            item_no = m.group(1) or m.group(2) or m.group(3)
+            ans_val = m.group(4).strip()
+            if item_no and ans_val and item_no not in out:
+                out[item_no] = ans_val.upper() if ans_val.isascii() and len(ans_val) <= 6 else ans_val
+    return out
+
+
+def _parse_compact_answer_map(text: str) -> dict[str, str]:
+    """Parse compact answer tables via `question_source_service` when available, with safe fallback."""
+    try:
+        from app.services.question_source_service import parse_compact_answer_map
+        parsed = parse_compact_answer_map(text)
+        if isinstance(parsed, dict) and parsed:
+            return {
+                str(k).strip(): str(v).strip()
+                for k, v in parsed.items()
+                if str(k).strip() and str(v).strip()
+            }
+    except Exception:
+        pass
+    return _parse_compact_answer_map_fallback(text)
+
+
 def split_exam_items(text: str, *, title: str = "") -> list[ExamSplitItem]:
-    """Deterministically split an exam paper into complete numbered items without requiring '习题' headings."""
+    """Deterministically split an exam paper into complete lossless numbered items."""
     del title
     if not text or not text.strip():
         return []
@@ -196,6 +283,7 @@ def split_exam_items(text: str, *, title: str = "") -> list[ExamSplitItem]:
     raw_items: list[dict[str, Any]] = []
     answer_map: dict[str, str] = {}
     in_answer_section = False
+    current_answer_no: str | None = None
     current_page: int | None = None
     current: dict[str, Any] | None = None
 
@@ -220,18 +308,51 @@ def split_exam_items(text: str, *, title: str = "") -> list[ExamSplitItem]:
         if _ANSWER_SECTION_RE.match(line):
             flush_current()
             in_answer_section = True
+            current_answer_no = None
             continue
         if in_answer_section:
+            compact = _parse_compact_answer_map(line)
+            if compact:
+                answer_map.update(compact)
+                current_answer_no = None
+                continue
             m_ans = _ITEM_START_RE.match(line)
             if m_ans:
                 item_no = next((g for g in m_ans.groups() if g), "")
                 ans_body = line[m_ans.end():].strip()
                 if item_no and ans_body:
-                    answer_map[item_no] = ans_body[:300]
+                    answer_map[item_no] = ans_body
+                    current_answer_no = item_no
+                else:
+                    current_answer_no = item_no or None
+                continue
+            if current_answer_no is not None:
+                prev = answer_map.get(current_answer_no, "")
+                answer_map[current_answer_no] = f"{prev}\n{line}".strip() if prev else line
             continue
         if _SECTION_BANNER_RE.match(line):
             flush_current()
             continue
+
+        # Handle standalone compact answer table lines even without a separate heading line.
+        m_header_ans = _INLINE_ANSWER_RE.match(line)
+        if m_header_ans:
+            compact_inline = _parse_compact_answer_map(m_header_ans.group(1))
+            if compact_inline:
+                flush_current()
+                answer_map.update(compact_inline)
+                continue
+        elif (
+            _COMPACT_RANGE_RE.match(line)
+            and not _ITEM_START_RE.match(line)
+            and not _OPTION_LINE_RE.match(line)
+            and not _COMPACT_RANGE_RE.sub("", line).strip(" ,，;；|｜\t")
+        ):
+            compact_line = _parse_compact_answer_map(line)
+            if compact_line:
+                flush_current()
+                answer_map.update(compact_line)
+                continue
 
         m_item = _ITEM_START_RE.match(line)
         if m_item:
@@ -241,7 +362,7 @@ def split_exam_items(text: str, *, title: str = "") -> list[ExamSplitItem]:
             inline_ans = ""
             m_in_ans = _INLINE_ANSWER_RE.search(rest)
             if m_in_ans:
-                inline_ans = m_in_ans.group(1).strip()[:300]
+                inline_ans = m_in_ans.group(1).strip()
                 rest = rest[:m_in_ans.start()].strip()
             current = {
                 "item_no": item_no,
@@ -256,13 +377,13 @@ def split_exam_items(text: str, *, title: str = "") -> list[ExamSplitItem]:
             continue
         m_in_ans = _INLINE_ANSWER_RE.match(line)
         if m_in_ans:
-            current["inline_answer"] = m_in_ans.group(1).strip()[:300]
+            current["inline_answer"] = m_in_ans.group(1).strip()
             continue
         if _OPTION_LINE_RE.match(line):
-            current["options"].append(line[:240])
+            current["options"].append(line)
             continue
         if current["options"]:
-            current["options"][-1] = (current["options"][-1] + " " + line)[:240]
+            current["options"][-1] = current["options"][-1] + " " + line
         else:
             current["stem_lines"].append(line)
 
@@ -274,7 +395,7 @@ def split_exam_items(text: str, *, title: str = "") -> list[ExamSplitItem]:
         item_no = str(entry["item_no"] or idx)
         unique_no = item_no if item_no not in seen_nos else f"{item_no}_{idx}"
         seen_nos.add(unique_no)
-        stem = entry["stem"][:1200]
+        stem = entry["stem"]
         official_ans = entry["inline_answer"] or answer_map.get(item_no, "")
         answer_origin = "official_key" if official_ans else "none"
         missing_visual = bool(_VISUAL_REF_RE.search(stem))
@@ -283,7 +404,7 @@ def split_exam_items(text: str, *, title: str = "") -> list[ExamSplitItem]:
         results.append(ExamSplitItem(
             item_no=unique_no,
             stem=stem,
-            options=tuple(entry["options"][:6]),
+            options=tuple(entry["options"]),
             official_answer=official_ans,
             answer_origin=answer_origin,
             page_no=entry["page_no"],
@@ -338,19 +459,22 @@ async def retrieve_relevant_exam_context(
 
     selected_materials = ordered[:max_files]
     selected_ids = [int(m.id) for m in selected_materials]
-    distilled_rows = {
-        int(r.material_id): r
-        for r in (await db.scalars(
-            select(MaterialDistillation)
-            .where(
-                MaterialDistillation.user_id == int(user_id),
-                MaterialDistillation.material_id.in_(selected_ids),
-                MaterialDistillation.scope == "exam",
-                MaterialDistillation.status.in_(("auto_verified", "human_confirmed")),
-            )
-            .order_by(MaterialDistillation.updated_at.desc())
-        )).all()
-    }
+    distilled_rows: dict[int, MaterialDistillation] = {}
+    for r in (await db.scalars(
+        select(MaterialDistillation)
+        .where(
+            MaterialDistillation.user_id == int(user_id),
+            MaterialDistillation.material_id.in_(selected_ids),
+            MaterialDistillation.scope == "exam",
+            MaterialDistillation.status.in_(("auto_verified", "human_confirmed")),
+        )
+        .order_by(
+            prefer_current_extractor_version_order(),
+            MaterialDistillation.updated_at.desc(),
+            MaterialDistillation.id.desc(),
+        )
+    )).all():
+        distilled_rows.setdefault(int(r.material_id), r)
 
     parts: list[str] = []
     sources: list[dict[str, Any]] = []
@@ -427,32 +551,119 @@ async def queue_exam_distillation(
     material_id: int,
     *,
     source_hash_val: str,
+    force_retry: bool = False,
+    force: bool = False,
+    preserve_human_confirmed: bool = False,
     now: datetime | None = None,
 ) -> bool:
     """Idempotently enqueue silent exam playbook distillation."""
     current = now or utc_now_db()
-    existing = await db.scalar(
-        select(MaterialDistillation.id).where(
+    if not force or preserve_human_confirmed:
+        human_locked = await db.scalar(
+            select(MaterialDistillation.id).where(
+                MaterialDistillation.user_id == int(user_id),
+                MaterialDistillation.material_id == int(material_id),
+                MaterialDistillation.scope_key == "exam",
+                MaterialDistillation.status == "human_confirmed",
+            )
+        )
+        if human_locked is not None:
+            return False
+
+    if not force_retry and not force:
+        # Silent background queueing preserves legacy v1 and disabled exam rows untouched.
+        existing_stmt = select(MaterialDistillation.id).where(
             MaterialDistillation.user_id == int(user_id),
             MaterialDistillation.material_id == int(material_id),
             MaterialDistillation.scope_key == "exam",
-            MaterialDistillation.source_hash == source_hash_val,
-            MaterialDistillation.extractor_version == EXTRACTOR_VERSION,
+            MaterialDistillation.status.in_(("auto_verified", "human_confirmed", "disabled")),
         )
-    )
-    if existing is not None:
-        return False
-    run_key = f"examdistill:{user_id}:{material_id}:{source_hash_val[:16]}:{EXTRACTOR_VERSION}"
-    has_job = await db.scalar(
-        select(AgentJob.id).where(
+        if source_hash_val:
+            existing_stmt = existing_stmt.where(MaterialDistillation.source_hash == source_hash_val)
+        if await db.scalar(existing_stmt) is not None:
+            return False
+    elif not force or preserve_human_confirmed:
+        existing_v2_stmt = select(MaterialDistillation.id).where(
+            MaterialDistillation.user_id == int(user_id),
+            MaterialDistillation.material_id == int(material_id),
+            MaterialDistillation.scope_key == "exam",
+            MaterialDistillation.extractor_version == EXTRACTOR_VERSION,
+            MaterialDistillation.status.in_(("auto_verified", "human_confirmed")),
+        )
+        if source_hash_val:
+            existing_v2_stmt = existing_v2_stmt.where(MaterialDistillation.source_hash == source_hash_val)
+        if await db.scalar(existing_v2_stmt) is not None:
+            return False
+
+    active_job = await db.scalar(
+        select(AgentJob).where(
             AgentJob.user_id == int(user_id),
             AgentJob.agent == EXAM_DISTILL_AGENT,
-            AgentJob.run_key == run_key,
-            AgentJob.status.in_(("pending", "running", "completed")),
-        )
+            AgentJob.task == "distill_exam",
+            AgentJob.status.in_(("pending", "running")),
+        ).where(AgentJob.run_key.like(f"examdistill:{user_id}:{material_id}:%"))
+        .limit(1)
     )
-    if has_job is not None:
+    if active_job is not None:
+        if active_job.status == "pending":
+            prev_payload = dict(active_job.payload or {})
+            needs_force_upgrade = bool(force) and not bool(prev_payload.get("force"))
+            was_deferred = bool(
+                isinstance(active_job.result, dict)
+                and active_job.result.get("status") == "skipped"
+                and str(active_job.result.get("reason") or "") in TRANSIENT_SKIP_REASONS
+            )
+            needs_reschedule = bool(
+                force_retry
+                and (
+                    (active_job.scheduled_for is not None and active_job.scheduled_for > current)
+                    or was_deferred
+                )
+            )
+            if needs_force_upgrade or needs_reschedule:
+                if needs_reschedule:
+                    active_job.scheduled_for = current
+                    active_job.result = None
+                active_job.payload = {
+                    **prev_payload,
+                    **({"force": True} if force else {}),
+                    **({"preserve_human_confirmed": True} if preserve_human_confirmed else {}),
+                }
+                await db.flush()
+                return True
         return False
+
+    run_key = f"examdistill:{user_id}:{material_id}:{source_hash_val[:16]}:{EXTRACTOR_VERSION}"
+    job_payload = {
+        "material_id": int(material_id),
+        "source_hash": source_hash_val,
+        **({"force": True} if force else {}),
+        **({"preserve_human_confirmed": True} if preserve_human_confirmed else {}),
+    }
+    same_key_job = await db.scalar(
+        select(AgentJob).where(
+            AgentJob.user_id == int(user_id),
+            AgentJob.run_key == run_key,
+        ).limit(1)
+    )
+    if same_key_job is not None:
+        if same_key_job.status == "completed" and not force_retry and not force:
+            return False
+        if same_key_job.status != "failed" and not force_retry and not force:
+            return False
+        same_key_job.status = "pending"
+        same_key_job.created_at = current
+        same_key_job.scheduled_for = current
+        same_key_job.started_at = None
+        same_key_job.finished_at = None
+        same_key_job.lease_owner = None
+        same_key_job.lease_expires_at = None
+        same_key_job.result = None
+        same_key_job.attempt_count = int(same_key_job.attempt_count or 0) + 1
+        same_key_job.payload = job_payload
+        await db.flush()
+        return True
+
     db.add(AgentJob(
         id=uuid4().hex,
         user_id=int(user_id),
@@ -461,7 +672,7 @@ async def queue_exam_distillation(
         scenario=EXAM_DISTILL_SCENARIO,
         status="pending",
         run_key=run_key,
-        payload={"material_id": int(material_id), "source_hash": source_hash_val},
+        payload=job_payload,
         scheduled_for=current,
         created_at=current,
     ))
@@ -517,10 +728,10 @@ async def _sync_reliable_exam_questions(
             user_id=int(user_id),
             chapter_id=int(chapter_id),
             question_type=q_type,
-            content=stem[:2000],
+            content=stem,
             options=list(item.options) if item.options else None,
-            answer=item.official_answer[:500],
-            explanation=" | ".join(explanation_parts)[:1000],
+            answer=item.official_answer,
+            explanation=" | ".join(explanation_parts),
             difficulty=3,
         ))
         existing_stems.add(stem)
@@ -528,6 +739,229 @@ async def _sync_reliable_exam_questions(
     if created:
         await db.flush()
     return created
+
+
+def _plan_exam_playbook_batches(
+    items: list[ExamSplitItem],
+    provider: Any,
+    *,
+    exam_title: str,
+    reasoning_budget: int,
+) -> list[list[ExamSplitItem]]:
+    """Pack complete ExamSplitItem batches dynamically using real model context & output windows.
+
+    Never truncates to 30 items and never slices JSON strings. If the entire paper fits in
+    one pass within the model's real window, returns `[items]`; otherwise splits cleanly
+    along complete-item boundaries.
+    """
+    if not items:
+        return []
+    profile = _resolve_provider_profile(provider)
+    model_tier = determine_model_tier(provider)
+    budget = compute_budget(profile, input_tokens=0, tool_tokens=0)
+    effective_context = max(1024, int(budget.effective_context))
+    safety_margin = max(64, int(budget.safety_margin))
+
+    desired_out = max(2000, _EXAM_OUTPUT_OVERHEAD + len(items) * _EXAM_OUTPUT_PER_ITEM)
+    silent_out, _ = silent_output_budget(
+        provider,
+        desired_out,
+        reasoning_max_tokens=reasoning_budget,
+    )
+    model_out = int(budget.output_limit) if int(budget.output_limit) > 0 else int(silent_out)
+    effective_output_cap = max(512, min(int(silent_out), model_out))
+    usable_output = min(effective_output_cap, max(512, effective_context // 2))
+    system_tokens = estimate_tokens(EXAM_SYSTEM_PROMPT) + estimate_tokens(exam_title) + 260
+
+    max_by_output = max(1, (usable_output - _EXAM_OUTPUT_OVERHEAD) // _EXAM_OUTPUT_PER_ITEM)
+    if model_tier == "local_compact":
+        max_items_per_batch = max(1, min(10 if effective_context >= 16_000 else 8, max_by_output))
+    else:
+        max_items_per_batch = max(1, max_by_output)
+
+    batches: list[list[ExamSplitItem]] = []
+    current_batch: list[ExamSplitItem] = []
+    current_input_tokens = 0
+
+    for item in items:
+        item_tokens = estimate_tokens(json.dumps(item.to_dict(), ensure_ascii=False)) + 16
+        if not current_batch:
+            current_batch = [item]
+            current_input_tokens = item_tokens
+            continue
+        next_count = len(current_batch) + 1
+        next_out = _EXAM_OUTPUT_OVERHEAD + next_count * _EXAM_OUTPUT_PER_ITEM
+        next_total = system_tokens + current_input_tokens + item_tokens + next_out + safety_margin
+        if (
+            next_count <= max_items_per_batch
+            and next_out <= effective_output_cap
+            and next_total <= effective_context
+        ):
+            current_batch.append(item)
+            current_input_tokens += item_tokens
+        else:
+            batches.append(current_batch)
+            current_batch = [item]
+            current_input_tokens = item_tokens
+
+    if current_batch:
+        batches.append(current_batch)
+    return batches
+
+
+def _split_unstructured_exam_text(
+    text: str,
+    provider: Any,
+    *,
+    exam_title: str,
+    reasoning_budget: int,
+) -> list[str]:
+    """Keep unstructured exam text whole when it fits; otherwise split cleanly by lines."""
+    cleaned = str(text or "").strip()
+    if not cleaned:
+        return []
+    profile = _resolve_provider_profile(provider)
+    budget = compute_budget(profile, input_tokens=0, tool_tokens=0)
+    effective_context = max(1024, int(budget.effective_context))
+    safety_margin = max(64, int(budget.safety_margin))
+    silent_out, _ = silent_output_budget(provider, 2000, reasoning_max_tokens=reasoning_budget)
+    reserved_out = min(int(silent_out), max(1024, effective_context // 3))
+    overhead = estimate_tokens(EXAM_SYSTEM_PROMPT) + estimate_tokens(exam_title) + 260
+    input_limit = max(600, effective_context - safety_margin - reserved_out - overhead)
+    if estimate_tokens(cleaned) <= input_limit:
+        return [cleaned]
+
+    chunks: list[str] = []
+    buf: list[str] = []
+    buf_tokens = 0
+    for line in cleaned.splitlines(keepends=True):
+        lt = estimate_tokens(line)
+        if buf and buf_tokens + lt > input_limit:
+            chunks.append("".join(buf).strip())
+            buf = [line]
+            buf_tokens = lt
+        else:
+            buf.append(line)
+            buf_tokens += lt
+    if buf:
+        tail = "".join(buf).strip()
+        if tail:
+            chunks.append(tail)
+    return chunks or [cleaned]
+
+
+def _merge_exam_playbooks(playbooks: list[dict[str, Any]]) -> dict[str, Any]:
+    """Losslessly merge ExamPlaybookOutput dicts across multiple batches."""
+    if not playbooks:
+        return ExamPlaybookOutput().model_dump()
+    if len(playbooks) == 1:
+        return playbooks[0]
+
+    summaries: list[str] = []
+    topic_order: list[str] = []
+    topic_items: dict[str, list[str]] = {}
+    heuristics: list[dict[str, str]] = []
+    seen_heuristics: set[tuple[str, str]] = set()
+    traps: list[str] = []
+    seen_traps: set[str] = set()
+    variants: list[str] = []
+    seen_variants: set[str] = set()
+    analyses: list[dict[str, Any]] = []
+    seen_item_nos: set[str] = set()
+
+    for pb in playbooks:
+        s = str(pb.get("summary_index") or "").strip()
+        if s and s not in summaries:
+            summaries.append(s)
+        for t in pb.get("high_freq_topics") or []:
+            if not isinstance(t, dict):
+                continue
+            name = str(t.get("topic") or "").strip()
+            if not name:
+                continue
+            if name not in topic_items:
+                topic_order.append(name)
+                topic_items[name] = []
+            for no in t.get("item_nos") or []:
+                no_s = str(no or "").strip()
+                if no_s and no_s not in topic_items[name]:
+                    topic_items[name].append(no_s)
+        for h in pb.get("if_then_heuristics") or []:
+            if not isinstance(h, dict):
+                continue
+            key = (str(h.get("trigger") or "").strip(), str(h.get("strategy") or "").strip())
+            if key[0] and key[1] and key not in seen_heuristics:
+                seen_heuristics.add(key)
+                heuristics.append({
+                    "trigger": key[0],
+                    "strategy": key[1],
+                    "boundary": str(h.get("boundary") or "").strip(),
+                })
+        for tr in pb.get("examiner_traps") or []:
+            tr_s = str(tr or "").strip()
+            if tr_s and tr_s not in seen_traps:
+                seen_traps.add(tr_s)
+                traps.append(tr_s)
+        for cv in pb.get("counterfactual_variants") or []:
+            cv_s = str(cv or "").strip()
+            if cv_s and cv_s not in seen_variants:
+                seen_variants.add(cv_s)
+                variants.append(cv_s)
+        for a in pb.get("item_analyses") or []:
+            if not isinstance(a, dict):
+                continue
+            no_s = str(a.get("item_no") or "").strip()
+            if no_s and no_s not in seen_item_nos:
+                seen_item_nos.add(no_s)
+                analyses.append(a)
+
+    return {
+        "summary_index": "；".join(summaries)[:800],
+        "high_freq_topics": [
+            {"topic": name, "item_nos": topic_items[name]}
+            for name in topic_order
+        ],
+        "if_then_heuristics": heuristics,
+        "examiner_traps": traps,
+        "counterfactual_variants": variants,
+        "item_analyses": analyses,
+    }
+
+
+async def _try_sync_tier0_exam_sources(
+    sessions,
+    user_id: int,
+    material_id: int,
+) -> int:
+    """Best-effort Tier 0 QuestionSource sync before external LLM calls (zero circular imports)."""
+    try:
+        from app.services.question_source_service import sync_material_question_sources
+    except ImportError:
+        return 0
+    try:
+        async with sessions.begin() as db:
+            mat = await db.scalar(
+                select(Material).where(
+                    Material.id == int(material_id),
+                    Material.user_id == int(user_id),
+                )
+            )
+            if mat is None:
+                return 0
+            synced = await sync_material_question_sources(
+                db,
+                int(user_id),
+                mat,
+                source_kind="exam",
+            )
+            return len(synced or [])
+    except Exception as exc:
+        logger.debug(
+            "Tier 0 QuestionSource sync skipped for material_id=%s: %s",
+            material_id,
+            type(exc).__name__,
+        )
+        return 0
 
 
 async def run_exam_distillation(
@@ -538,8 +972,9 @@ async def run_exam_distillation(
     now: datetime | None = None,
     provider_override=None,
     force: bool = False,
+    preserve_human_confirmed: bool = False,
 ) -> dict[str, Any]:
-    """Run one zero-lock silent exam splitting + playbook distillation pass."""
+    """Run one zero-lock silent exam splitting + dynamic-batch playbook distillation pass."""
     current = now or utc_now_db()
     provider = provider_override
     owns_provider = False
@@ -555,10 +990,11 @@ async def run_exam_distillation(
             config_updated_at=cfg_updated,
         ):
             return {"status": "skipped", "reason": "backoff"}
+        call_limit, token_limit = await get_effective_silent_daily_limits(db, user_id)
         budget = await get_agent_kernel_daily_budget(
             db, user_id, now=current,
-            model_call_limit=settings.AGENT_KERNEL_DAILY_MODEL_CALLS_PER_USER,
-            estimated_token_limit=settings.AGENT_KERNEL_DAILY_ESTIMATED_TOKENS_PER_USER,
+            model_call_limit=call_limit,
+            estimated_token_limit=token_limit,
         )
         if not force and (budget["remaining_model_calls"] <= 0 or budget["remaining_estimated_tokens"] < 3000):
             return {"status": "skipped", "reason": "budget_exhausted"}
@@ -572,6 +1008,21 @@ async def run_exam_distillation(
         if len(text) < 40:
             return {"status": "skipped", "reason": "too_short"}
         s_hash = content_hash(text)
+        if not force or preserve_human_confirmed:
+            human_locked_exam = await db.scalar(
+                select(MaterialDistillation.id).where(
+                    MaterialDistillation.user_id == int(user_id),
+                    MaterialDistillation.material_id == int(material_id),
+                    MaterialDistillation.scope_key == "exam",
+                    MaterialDistillation.status == "human_confirmed",
+                )
+            )
+            if human_locked_exam is not None:
+                return {
+                    "status": "skipped",
+                    "reason": "human_confirmed_protected",
+                    "distillation_id": int(human_locked_exam),
+                }
         already = await db.scalar(
             select(MaterialDistillation.id).where(
                 MaterialDistillation.user_id == int(user_id),
@@ -593,33 +1044,87 @@ async def run_exam_distillation(
             except Exception:
                 return {"status": "skipped", "reason": "no_provider"}
 
-    # Release DB session completely before external model call.
-    prompt_payload = json.dumps(
-        {
-            "exam_title": mat_title,
-            "item_count": len(items),
-            "items": [it.to_dict() for it in items[:30]] if items else [],
-            "raw_excerpt": text[:4000] if not items else "",
-        },
-        ensure_ascii=False,
-    )[:MAX_EXAM_INPUT_CHARS]
-    est_tokens = max(1400, len(prompt_payload) // 3 + 1400)
     model_name = str(getattr(provider, "model", type(provider).__name__))[:120]
+    timeout = resolve_silent_timeout(
+        provider,
+        default_timeout=settings.SILENT_DISTILLATION_TIMEOUT_SECONDS,
+        local_timeout=settings.SILENT_LOCAL_DISTILLATION_TIMEOUT_SECONDS,
+    )
+    reasoning_budget = max(4800, int(settings.SILENT_DISTILLATION_REASONING_MAX_TOKENS))
 
-    try:
-        raw_reply = await call_silent_chat(
+    # Build lossless complete-item batches dynamically (zero items[:30] or JSON string slicing).
+    prompt_batches: list[tuple[str, int]] = []
+    if items:
+        item_batches = _plan_exam_playbook_batches(
+            items,
             provider,
-            [{"role": "user", "content": prompt_payload}],
-            system_prompt=EXAM_SYSTEM_PROMPT,
-            temperature=0.15,
-            base_max_tokens=2000,
-            reasoning_max_tokens=4800,
-            timeout=120.0,
+            exam_title=mat_title,
+            reasoning_budget=reasoning_budget,
         )
-        parsed = ExamPlaybookOutput.model_validate(_sanitize_exam_raw(parse_structured_json(raw_reply)))
-        playbook = parsed.model_dump()
+        total_batches = len(item_batches)
+        for batch_idx, batch_items in enumerate(item_batches, 1):
+            payload_dict: dict[str, Any] = {
+                "exam_title": mat_title,
+                "item_count": len(items),
+                "batch_item_count": len(batch_items),
+                "items": [it.to_dict() for it in batch_items],
+                "raw_excerpt": "",
+            }
+            if total_batches > 1:
+                payload_dict["batch_index"] = batch_idx
+                payload_dict["batch_total"] = total_batches
+            prompt_str = json.dumps(payload_dict, ensure_ascii=False)
+            base_out = max(2000, _EXAM_OUTPUT_OVERHEAD + len(batch_items) * _EXAM_OUTPUT_PER_ITEM)
+            prompt_batches.append((prompt_str, base_out))
+    else:
+        raw_chunks = _split_unstructured_exam_text(
+            text,
+            provider,
+            exam_title=mat_title,
+            reasoning_budget=reasoning_budget,
+        )
+        total_chunks = len(raw_chunks)
+        for chunk_idx, chunk in enumerate(raw_chunks, 1):
+            payload_dict = {
+                "exam_title": mat_title,
+                "item_count": 0,
+                "items": [],
+                "raw_excerpt": chunk,
+            }
+            if total_chunks > 1:
+                payload_dict["batch_index"] = chunk_idx
+                payload_dict["batch_total"] = total_chunks
+            prompt_batches.append((json.dumps(payload_dict, ensure_ascii=False), 2000))
+
+    total_calls = 0
+    total_est_tokens = 0
+    batch_playbooks: list[dict[str, Any]] = []
+    try:
+        for prompt_payload, base_out in prompt_batches:
+            total_est_tokens += max(1400, estimate_tokens(prompt_payload) + base_out)
+            raw_reply = await call_silent_chat(
+                provider,
+                [{"role": "user", "content": prompt_payload}],
+                system_prompt=EXAM_SYSTEM_PROMPT,
+                temperature=0.15,
+                base_max_tokens=base_out,
+                reasoning_max_tokens=reasoning_budget,
+                timeout=timeout,
+            )
+            total_calls += 1
+            parsed = ExamPlaybookOutput.model_validate(_sanitize_exam_raw(parse_structured_json(raw_reply)))
+            batch_playbooks.append(parsed.model_dump())
+        playbook = _merge_exam_playbooks(batch_playbooks)
     except Exception as exc:
         err_code, err_detail = classify_silent_ai_failure(exc)
+        logger.warning(
+            "Silent distillation failed agent=%s task=%s material_id=%s err=%s model=%s",
+            EXAM_DISTILL_AGENT,
+            "distill_exam",
+            int(material_id),
+            err_code,
+            model_name,
+        )
         async with sessions.begin() as db:
             db.add(AgentJob(
                 id=uuid4().hex,
@@ -635,10 +1140,13 @@ async def run_exam_distillation(
                     "detail": err_detail[:200],
                     "material_id": int(material_id),
                     "provider_fingerprint": cfg_fp,
-                    "usage": {"run_model_calls": 1, "run_estimated_total_tokens": est_tokens},
+                    "usage": {
+                        "run_model_calls": max(1, total_calls),
+                        "run_estimated_total_tokens": max(1400, total_est_tokens),
+                    },
                 },
             ))
-        return {"status": "failed", "error": err_code}
+        return {"status": "failed", "error": err_code, "provider_fingerprint": cfg_fp}
     finally:
         if owns_provider and provider is not None:
             await close_provider_safely(provider)
@@ -653,6 +1161,7 @@ async def run_exam_distillation(
         "split_items": [it.to_dict() for it in items],
         "reliable_key_count": sum(1 for it in items if it.answer_origin == "official_key" and not it.needs_review),
         "needs_review_count": sum(1 for it in items if it.needs_review),
+        "batches": len(prompt_batches),
     }
 
     async with sessions.begin() as db:
@@ -662,6 +1171,21 @@ async def run_exam_distillation(
         )
         if live_mat is None or content_hash(live_mat.content or "") != s_hash:
             return {"status": "skipped", "reason": "source_changed"}
+        if not force or preserve_human_confirmed:
+            human_locked_write = await db.scalar(
+                select(MaterialDistillation.id).where(
+                    MaterialDistillation.user_id == int(user_id),
+                    MaterialDistillation.material_id == int(material_id),
+                    MaterialDistillation.scope_key == "exam",
+                    MaterialDistillation.status == "human_confirmed",
+                )
+            )
+            if human_locked_write is not None:
+                return {
+                    "status": "skipped",
+                    "reason": "human_confirmed_protected",
+                    "distillation_id": int(human_locked_write),
+                }
 
         existing_row = await db.scalar(
             select(MaterialDistillation).where(
@@ -672,6 +1196,29 @@ async def run_exam_distillation(
                 MaterialDistillation.extractor_version == EXTRACTOR_VERSION,
             )
         )
+        if existing_row is None:
+            existing_row = await db.scalar(
+                select(MaterialDistillation)
+                .where(
+                    MaterialDistillation.user_id == int(user_id),
+                    MaterialDistillation.material_id == int(material_id),
+                    MaterialDistillation.scope_key == "exam",
+                    MaterialDistillation.extractor_version != EXTRACTOR_VERSION,
+                    MaterialDistillation.status != "reverted",
+                )
+                .order_by(
+                    case((MaterialDistillation.source_hash == s_hash, 0), else_=1).asc(),
+                    MaterialDistillation.updated_at.desc(),
+                    MaterialDistillation.id.desc(),
+                )
+                .limit(1)
+            )
+        if existing_row is not None and existing_row.status == "human_confirmed" and (not force or preserve_human_confirmed):
+            return {
+                "status": "skipped",
+                "reason": "human_confirmed_protected",
+                "distillation_id": int(existing_row.id),
+            }
         if existing_row is None:
             row = MaterialDistillation(
                 user_id=int(user_id),
@@ -691,6 +1238,8 @@ async def run_exam_distillation(
             db.add(row)
         else:
             existing_row.previous_payload_json = existing_row.payload_json
+            existing_row.source_hash = s_hash
+            existing_row.extractor_version = EXTRACTOR_VERSION
             existing_row.status = "auto_verified"
             existing_row.summary_index = playbook.get("summary_index") or ""
             existing_row.payload_json = full_payload
@@ -702,6 +1251,72 @@ async def run_exam_distillation(
         banked_count = await _sync_reliable_exam_questions(
             db, user_id, live_mat, items, analyses_by_no, s_hash,
         )
+        # Project exam distillation directly into the unified Tier-0/Tier-1 question index (0 extra LLM tokens),
+        # and only queue silent Tier-1 LLM fallback for any uncovered residual sources.
+        tier1_projected = 0
+        try:
+            async with db.begin_nested():
+                from app.services.question_distillation_service import (
+                    ANALYZER_VERSION as _Q_ANALYZER_VER,
+                    QUESTION_TIER1_AGENT,
+                    QUESTION_TIER1_TASK,
+                    _list_pending_tier1_sources,
+                    enqueue_tier1_question_scan,
+                    project_exam_playbook_to_tier1,
+                )
+                from app.services.question_source_service import sync_material_question_sources
+
+                synced_sources = await sync_material_question_sources(
+                    db,
+                    int(user_id),
+                    live_mat,
+                    source_kind="exam",
+                )
+                proj_res = await project_exam_playbook_to_tier1(
+                    db,
+                    int(user_id),
+                    int(material_id),
+                    distillation_row=row,
+                    sources=synced_sources,
+                    force=force,
+                    now=current,
+                )
+                tier1_projected = int(proj_res.get("projected") or 0)
+                residual_pending = await _list_pending_tier1_sources(
+                    db, int(user_id), material_id=int(material_id),
+                )
+                if not residual_pending:
+                    stale_qt1 = await db.scalar(
+                        select(AgentJob).where(
+                            AgentJob.user_id == int(user_id),
+                            AgentJob.agent == QUESTION_TIER1_AGENT,
+                            AgentJob.task == QUESTION_TIER1_TASK,
+                            AgentJob.status == "pending",
+                            AgentJob.run_key == f"qtier1:{int(user_id)}:{int(material_id)}:all:{_Q_ANALYZER_VER}",
+                        ).limit(1)
+                    )
+                    if stale_qt1 is not None:
+                        stale_qt1.status = "completed"
+                        stale_qt1.started_at = current
+                        stale_qt1.finished_at = current
+                        stale_qt1.lease_owner = None
+                        stale_qt1.lease_expires_at = None
+                        stale_qt1.result = {
+                            "status": "completed",
+                            "scanned": 0,
+                            "projected": tier1_projected,
+                            "reason": "projected_from_exam_distillation",
+                        }
+                elif synced_sources:
+                    await enqueue_tier1_question_scan(
+                        db, int(user_id), int(material_id), delay_seconds=10, now=current,
+                    )
+        except Exception:
+            logger.debug(
+                "Zero-token exam->Tier1 projection skipped for material_id=%s",
+                material_id,
+                exc_info=True,
+            )
         db.add(AgentJob(
             id=uuid4().hex,
             user_id=user_id,
@@ -716,8 +1331,13 @@ async def run_exam_distillation(
                 "material_id": int(material_id),
                 "split_items": len(items),
                 "banked_questions": banked_count,
+                "tier1_projected": tier1_projected,
+                "batches": len(prompt_batches),
                 "provider_fingerprint": cfg_fp,
-                "usage": {"run_model_calls": 1, "run_estimated_total_tokens": est_tokens},
+                "usage": {
+                    "run_model_calls": max(1, total_calls),
+                    "run_estimated_total_tokens": max(1400, total_est_tokens),
+                },
             },
         ))
         return {
@@ -725,12 +1345,18 @@ async def run_exam_distillation(
             "distillation_id": int(row.id),
             "split_items": len(items),
             "banked_questions": banked_count,
+            "tier1_projected": tier1_projected,
+            "batches": len(prompt_batches),
         }
 
 
 async def run_due_exam_distillations(sessions, *, limit: int = 2) -> int:
     """Process due exam distillation jobs in the idle background worker."""
+    target_limit = max(1, int(limit))
+    scan_limit = max(target_limit * 20, 40)
     now = utc_now_db()
+    async with sessions.begin() as db:
+        await recover_stale_distillation_jobs(db, now=now)
     async with sessions() as db:
         due_jobs = list((await db.scalars(
             select(AgentJob)
@@ -741,24 +1367,61 @@ async def run_due_exam_distillations(sessions, *, limit: int = 2) -> int:
                 AgentJob.scheduled_for <= now,
             )
             .order_by(AgentJob.scheduled_for.asc(), AgentJob.created_at.asc())
-            .limit(max(1, int(limit)))
+            .limit(scan_limit)
         )).all())
-    processed = 0
+    effective_processed = 0
+    deferred_users: set[int] = set()
     for job in due_jobs:
+        if effective_processed >= target_limit:
+            break
         uid = int(job.user_id)
+        if uid in deferred_users:
+            continue
         payload = job.payload or {}
         async with sessions.begin() as db:
             locked = await db.get(AgentJob, job.id, with_for_update=True)
             if locked is None or locked.status != "pending":
                 continue
+            claim_now = utc_now_db()
             locked.status = "running"
-            locked.started_at = utc_now_db()
-        outcome = await run_exam_distillation(sessions, uid, int(payload["material_id"]), now=now)
+            locked.started_at = claim_now
+            locked.lease_expires_at = claim_now + timedelta(seconds=distillation_lease_seconds())
+            locked.attempt_count = int(locked.attempt_count or 0) + 1
+        exam_kw: dict[str, Any] = {}
+        if payload.get("force"):
+            exam_kw["force"] = True
+        if payload.get("preserve_human_confirmed"):
+            exam_kw["preserve_human_confirmed"] = True
+        outcome = await run_exam_distillation(
+            sessions,
+            uid,
+            int(payload.get("material_id") or 0),
+            now=now,
+            **exam_kw,
+        )
+        status = outcome.get("status")
+        reason = str(outcome.get("reason") or "")
+        is_transient_skip = status == "skipped" and reason in TRANSIENT_SKIP_REASONS
         async with sessions.begin() as db:
             locked = await db.get(AgentJob, job.id, with_for_update=True)
             if locked is not None:
-                locked.status = "completed" if outcome.get("status") in ("completed", "skipped") else "failed"
-                locked.finished_at = utc_now_db()
-                locked.result = outcome
-        processed += 1
-    return processed
+                locked.lease_owner = None
+                locked.lease_expires_at = None
+                if is_transient_skip:
+                    defer_minutes = 60 if reason == "budget_exhausted" else 15
+                    locked.status = "pending"
+                    locked.started_at = None
+                    locked.finished_at = None
+                    locked.scheduled_for = utc_now_db() + timedelta(minutes=defer_minutes)
+                    locked.result = outcome
+                else:
+                    locked.status = "completed" if status in ("completed", "skipped") else "failed"
+                    locked.finished_at = utc_now_db()
+                    locked.result = outcome
+        if is_transient_skip:
+            deferred_users.add(uid)
+            continue
+        if status == "skipped" and reason == "not_found":
+            continue
+        effective_processed += 1
+    return effective_processed

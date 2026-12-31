@@ -39,9 +39,8 @@ def test_default_preflight_is_offline_and_verifies_real_chapter_replay(tmp_path)
     assert report["requests"] == [] and report["request_cap"] == 0
     assert report["teaching_quality"] == "not_assessed"
     chapter = report["cases"].pop("chapter_source")
-    assert chapter["status"] == "passed" and chapter["provider_creations"] == 0
-    assert chapter["first"]["notified_blocks"] == chapter["replay"]["stored_blocks"] == 1
-    assert chapter["same_saved_turn"] and chapter["progress_unchanged"]
+    assert chapter["status"] == "fixture_only" and chapter["provider_creations"] == 0
+    assert chapter["question_bank_fixture"] == "one_owned_question" and chapter["chapter_text_fixture"]
     assert len(report["cases"]) == 3 and all(r["status"] == "fixture_only" for r in report["cases"].values())
     assert path.stat().st_mode & 0o077 == 0
 
@@ -75,6 +74,44 @@ def wire_events(protocol, text):
                  "usageMetadata": {"promptTokenCount": 10, "candidatesTokenCount": 5}}]
     return [{"choices": [{"index": 0, "delta": {"content": text}, "finish_reason": "stop"}],
              "usage": {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15}}]
+
+
+def wire_tool_call_events(protocol, name, args):
+    call_id = "call_eval_card_1"
+    args_json = json.dumps(args, ensure_ascii=False)
+    if protocol == "messages":
+        return [
+            {"type": "message_start", "message": {"usage": {"input_tokens": 10, "output_tokens": 1}}},
+            {"type": "content_block_start", "index": 0, "content_block": {"type": "tool_use", "id": call_id, "name": name, "input": {}}},
+            {"type": "content_block_delta", "index": 0, "delta": {"type": "input_json_delta", "partial_json": args_json}},
+            {"type": "content_block_stop", "index": 0},
+            {"type": "message_delta", "delta": {"stop_reason": "tool_use"}, "usage": {"output_tokens": 5}},
+        ]
+    if protocol == "responses":
+        return [
+            {"type": "response.output_item.added", "output_index": 0,
+             "item": {"type": "function_call", "id": "fc_1", "call_id": call_id, "name": name, "arguments": ""}},
+            {"type": "response.function_call_arguments.delta", "output_index": 0, "delta": args_json},
+            {"type": "response.output_item.done", "output_index": 0,
+             "item": {"type": "function_call", "id": "fc_1", "call_id": call_id, "name": name, "arguments": args_json}},
+            {"type": "response.completed", "sequence_number": 1, "response": {
+                "id": "resp-tool", "created_at": 1, "model": "synthetic-model", "object": "response",
+                "output": [{"type": "function_call", "id": "fc_1", "call_id": call_id, "name": name, "arguments": args_json}],
+                "parallel_tool_calls": False, "tool_choice": "auto", "tools": [], "usage": {
+                    "input_tokens": 10, "input_tokens_details": {"cache_write_tokens": 0, "cached_tokens": 0},
+                    "output_tokens": 5, "output_tokens_details": {"reasoning_tokens": 0}, "total_tokens": 15,
+                }, "status": "completed"}},
+        ]
+    if protocol == "gemini_generate_content":
+        return [{"candidates": [{"content": {"role": "model", "parts": [{"functionCall": {"name": name, "args": args}}]}, "finishReason": "STOP"}],
+                 "usageMetadata": {"promptTokenCount": 10, "candidatesTokenCount": 5}}]
+    return [
+        {"choices": [{"index": 0, "delta": {"tool_calls": [{"index": 0, "id": call_id, "type": "function",
+                                                            "function": {"name": name, "arguments": args_json}}]},
+                      "finish_reason": None}]},
+        {"choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls"}],
+         "usage": {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15}},
+    ]
 
 
 def offline_sdk_check(protocol, cap, *flags):
@@ -115,14 +152,25 @@ def offline_sdk_check(protocol, cap, *flags):
             elif tools == {"present_question_set"}:
                 text = json.dumps({"questions": [{"text": "哪个是质数？", "format": "single_choice", "options": ["4", "5"]}]})
             else:
-                assert "present_question_set" not in tools
                 payload = json.dumps(data, ensure_ascii=False)
-                if '只讲概念' in payload:
+                is_card_request = (
+                    "请给我一道本章单选题" in payload
+                    or "请出一道关于质数的单选题" in payload
+                )
+                already_called_card = "coach_tool:present_question_set" in payload or "call_eval_card_1" in payload
+                if is_card_request and not already_called_card and "present_question_set" in tools:
+                    card_args = {"title": "随堂练习", "questions": [{"text": "哪个是质数？", "format": "single_choice", "options": ["4", "5"]}]}
+                    events = wire_tool_call_events(protocol, "present_question_set", card_args)
+                    wire = "".join(f"data: {json.dumps(event)}\n\n" for event in events)
+                    return http.Response(200, headers={"content-type": "text/event-stream"}, text=wire)
+                if is_card_request and already_called_card:
+                    text = "已生成互动题卡，请直接作答。"
+                elif '只讲概念' in payload:
                     assert '先给定义' in payload
                     assert not tools.intersection({'update_anchor_case', 'prepare_roadmap_changes',
                                                    'propose_study_plan', 'record_practice_result'})
                     text = '质数是只有两个正因数的正整数。'
-                if '青桥线' in payload:
+                elif '青桥线' in payload:
                     assert '17 分钟和 26 分钟' in payload
                     text = '43' if '只给数字' in payload else '两段共 17 + 26 = 43 分钟。'
             events = wire_events(protocol, text)
@@ -148,17 +196,21 @@ def offline_sdk_check(protocol, cap, *flags):
 
 @pytest.mark.parametrize("protocol", evaluation.PROTOCOLS)
 def test_sdk_streams_through_real_router_with_no_network(tmp_path, protocol):
-    text = isolated(tmp_path, Path(__file__).resolve(), protocol, "5", "--lesson-cases")
+    text = isolated(tmp_path, Path(__file__).resolve(), protocol, "8", "--lesson-cases")
     assert not any(s in text for s in ("private reply", "synthetic-key", "model.invalid", "哪个是质数"))
     report = json.loads(text)
     assert report["summary"]["failed"] == 0, json.dumps({
         name: case for name, case in report["cases"].items() if case["status"] == "failed"
     })
-    assert [c["case"] for c in report["requests"]] == ["generated_prime", "explicit_negation", "question_discussion",
-                                                    'guided_direct', 'guided_demo']
+    assert [c["case"] for c in report["requests"]] == [
+        "chapter_source", "chapter_source",
+        "generated_prime", "generated_prime",
+        "explicit_negation", "question_discussion",
+        'guided_direct', 'guided_demo',
+    ]
     assert report["window"] == 32000 and all(c["protocol"] == protocol for c in report["requests"])
-    assert report["summary"]["reported_tokens"] == {"input_tokens": 50, "output_tokens": 25, "total_tokens": 75}
-    assert report["summary"]["estimated_cost_usd"] == 0.0001
+    assert report["summary"]["reported_tokens"] == {"input_tokens": 80, "output_tokens": 40, "total_tokens": 120}
+    assert report["summary"]["estimated_cost_usd"] == 0.00016
     assert report["summary"]["delivery_rate"] == 1 and report["summary"]["false_triggers"] == 0
     assert all(c["same_saved_turn"] and c["progress_unchanged"] for c in report["cases"].values())
 

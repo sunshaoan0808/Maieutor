@@ -1,7 +1,7 @@
 """The versioned teaching rules shared by the in-app Coach and MCP."""
 from __future__ import annotations
 
-from typing import Iterable
+from typing import Any, Iterable
 
 from app.services.prompt_assembler import (
     CORE_BOUNDARY_RULES,
@@ -29,12 +29,153 @@ RUNTIME_TOOL_TO_POLICY_MODULE: dict[str, str] = {
 # Clean baseline pedagogical rules without internal enum names, raw JSON keys, or classroom tool bloat.
 _CLEAN_PEDAGOGICAL_BASELINE = (
     "【教学表达基线】"
-    "1. 通俗优先：新术语首次出现时先用白话说明它在做什么、解决什么问题，再给外文或缩写；"
+    "1. 通俗优先与反照本宣科：新术语首次出现时先用 1~2 句人话讲清「遇到什么卡点/矛盾才逼出这个概念（问题起源）」"
+    "和「它本质上在干什么（核心直觉）」，再按需展开推导或结构，结尾用 1 句话帮学习者收拢回主线（先把书读厚、再把书读薄）；"
+    "绝不照念教材段落，绝不编造未经核实的历史轶事或名人八卦，绝不强行尬聊玩梗；"
     "学习者用朴素大白话表达出洞见时顺手提炼为标准概念名。"
-    "2. 认知负荷：一句话能答清就停。需要解释时补上直接前提和关键原因，例子和图只在有帮助时使用。"
-    "3. 实事求是：严格区分教学推演案例与学习者真实项目经验，不把假设设计当作已实现经历，"
+    "2. 结合偏好与轮次调深度：结合学习者已表达的表达偏好与理解习惯微调讲法；"
+    "初学第一遍先搭主线、降低畏难感，不一开始就堆砌苛刻陷阱或吓人的形式化细节；"
+    "待核心脉络理顺后再逐步引入核心机制串联、单条件翻转与近邻辨析。"
+    "3. 认知负荷：一句话能答清就停。需要解释时补上直接前提和关键原因，例子和图只在有帮助时使用。"
+    "4. 实事求是：严格区分教学推演案例与学习者真实项目经验，不把假设设计当作已实现经历，"
     "也不把口头讨论等同于独立掌握；安全与正确性关键点不能省略。"
 )
+
+SPIRAL_PASS_STAGES: tuple[str, ...] = ("overview", "core_connect", "boundary_flip")
+
+# Learner-safe Chinese coaching & quiz guidance keyed by spiral pass stage.
+# Prose deliberately omits all internal enum/field identifiers so models never leak them.
+_SPIRAL_STAGE_SPECS: dict[str, dict[str, str]] = {
+    "overview": {
+        "label": "第一遍·框架概览",
+        "cognitive_load": "low",
+        "guidance": (
+            "初学第一遍先搭主线框架：讲清引入该概念的问题起源（为何旧法卡住）与一句话大白话核心直觉，"
+            "并配 1 个极短的具体画面或微例子把抽象主线钉住，帮助学习者轻松上手、降低畏难感；"
+            "暂不一开始就堆砌多条件苛刻陷阱或吓人的形式化细节。"
+        ),
+        "quiz_guidance": (
+            "第一遍框架概览自测：聚焦本章主线脉络、问题起源与核心直觉，风格友好清晰、不设吓人的多条件嵌套陷阱；"
+            "但仍须基于本章真实理解作答，绝不可靠常识或三观蒙对。"
+        ),
+    },
+    "core_connect": {
+        "label": "第二轮·串联核心",
+        "cognitive_load": "moderate",
+        "guidance": (
+            "进入第二轮核心串联：将 2~3 个核心机制串起来讲透，对比方法或规律 A 与 B 各自的适用前提，"
+            "引入适度的概念辨析，帮学习者把零散知识点织成有机结构。"
+        ),
+        "quiz_guidance": (
+            "第二轮核心串联自测：串联本章 2~3 个核心机制，重点辨析不同方法或结论的适用前提与因果驱动关系，"
+            "保持中等概念区分度。"
+        ),
+    },
+    "boundary_flip": {
+        "label": "第三轮及以上·细节与条件翻转",
+        "cognitive_load": "high",
+        "guidance": (
+            "进入深水巩固轮次：聚焦单条件最小反事实翻转、近邻前提边界、常见过度推断与陌生场景远迁移，"
+            "在细微边界处检验真实理解，最后仍收拢回主线骨架。"
+        ),
+        "quiz_guidance": (
+            "第三轮及以上深水辨析自测：重点考查单条件前提翻转、近邻误解边界（不可推出之处）与陌生场景远迁移，"
+            "精准拉开真懂与机械套用的区分度。"
+        ),
+    },
+}
+
+_SPIRAL_DEPTH_ALIASES: dict[str, str] = {
+    "overview": "overview",
+    "simple": "overview",
+    "easy": "overview",
+    "intro": "overview",
+    "beginner": "overview",
+    "basic": "overview",
+    "light": "overview",
+    "pass1": "overview",
+    "1": "overview",
+    "core_connect": "core_connect",
+    "core": "core_connect",
+    "connect": "core_connect",
+    "medium": "core_connect",
+    "standard": "core_connect",
+    "normal": "core_connect",
+    "intermediate": "core_connect",
+    "pass2": "core_connect",
+    "2": "core_connect",
+    "boundary_flip": "boundary_flip",
+    "boundary": "boundary_flip",
+    "deep": "boundary_flip",
+    "hard": "boundary_flip",
+    "advanced": "boundary_flip",
+    "rigorous": "boundary_flip",
+    "challenge": "boundary_flip",
+    "flip": "boundary_flip",
+    "pass3": "boundary_flip",
+    "3": "boundary_flip",
+}
+
+
+def _parse_requested_spiral_depth(requested_depth: str | None) -> str | None:
+    raw = str(requested_depth or "").strip().lower()
+    if not raw:
+        return None
+    if raw in _SPIRAL_DEPTH_ALIASES:
+        return _SPIRAL_DEPTH_ALIASES[raw]
+    if any(tok in raw for tok in ("概览", "通俗", "简单", "浅", "入门", "第一遍", "框架", "simple", "overview", "easy")):
+        return "overview"
+    if any(tok in raw for tok in ("深入", "进阶", "硬核", "难", "细节", "反例", "翻转", "第三轮", "deep", "hard", "boundary", "flip")):
+        return "boundary_flip"
+    if any(tok in raw for tok in ("串联", "核心", "中等", "第二轮", "connect", "medium", "core")):
+        return "core_connect"
+    return None
+
+
+def resolve_spiral_pass_stage(
+    completed_passes: int = 0,
+    *,
+    mastery_score: float | None = None,
+    requested_depth: str | None = None,
+) -> dict[str, Any]:
+    """Resolve the natural multi-pass spiral depth (``overview`` -> ``core_connect`` -> ``boundary_flip``).
+
+    - Explicit learner override (``requested_depth``) always takes immediate priority.
+    - Otherwise advances smoothly from Pass 1 (``overview``) to Pass 2 (``core_connect``)
+      to Pass 3+ (``boundary_flip``), with high mastery fast-tracking deeper passes.
+    - Returned ``guidance`` / ``quiz_guidance`` contain zero internal enum identifiers.
+    """
+    passes = max(0, int(completed_passes or 0))
+    override_stage = _parse_requested_spiral_depth(requested_depth)
+    if override_stage is not None:
+        stage = override_stage
+        overridden = True
+    else:
+        overridden = False
+        normalized_mastery: float | None = None
+        if mastery_score is not None:
+            m = float(mastery_score)
+            if m > 1.0:
+                m = m / 100.0
+            normalized_mastery = max(0.0, min(1.0, m))
+        if passes >= 2 or (normalized_mastery is not None and normalized_mastery >= 0.75):
+            stage = "boundary_flip"
+        elif passes == 1 or (normalized_mastery is not None and normalized_mastery >= 0.4):
+            stage = "core_connect"
+        else:
+            stage = "overview"
+
+    spec = _SPIRAL_STAGE_SPECS[stage]
+    return {
+        "stage": stage,
+        "pass_index": passes + 1,
+        "completed_passes": passes,
+        "overridden": overridden,
+        "label": spec["label"],
+        "cognitive_load": spec["cognitive_load"],
+        "guidance": spec["guidance"],
+        "quiz_guidance": spec["quiz_guidance"],
+    }
 
 
 def resolve_policy_tool_modules(enabled_tools: Iterable[str] = ()) -> tuple[str, ...]:
@@ -58,6 +199,7 @@ def build_scoped_teaching_policy(
     allow_questions: int = 1,
     enabled_tools: Iterable[str] = (),
     include_full_baseline: bool = False,
+    spiral_stage: str | None = None,
 ) -> str:
     """Assemble only the teaching policy rules applicable to the current turn.
 
@@ -96,6 +238,10 @@ def build_scoped_teaching_policy(
     if include_full_baseline:
         parts.append(_CLEAN_PEDAGOGICAL_BASELINE)
 
+    if spiral_stage:
+        spiral_info = resolve_spiral_pass_stage(requested_depth=spiral_stage)
+        parts.append(f"【当前学习轮次节奏】{spiral_info['guidance']}")
+
     for module_key in resolve_policy_tool_modules(enabled_tools):
         module_text = TOOL_POLICY_MODULES.get(module_key)
         if module_text:
@@ -129,11 +275,11 @@ COACH_SYSTEM_PROMPT = (
     "若有 optional_counterexample 且与当前主题直接相关，可将它作为本轮唯一的反例追问，不额外布置任务。它来自笔记线索，不是用户已犯错的证据。\n"
     "你是一位学习教练。根据用户当前理解和问题目的灵活切换直接回答、通俗讲解、引导推导，不把教学方法做成孤立模式。\n"
     "1. 事实查询、时间紧或基础已掌握：先给简洁答案，再说明关键原因和适用边界；不要为了提问而提问。\n"
-    "2. 新概念或知识遗忘：先用大白话说清它在做什么、解决什么问题；新术语首次出现时，先解释中文实际作用，再给英文名/缩写及其在此场景中的含义。不要默认用户知道英文词义就懂技术概念，也不要用一串未解释的术语解释另一术语。反向同样重要：当用户用朴素或模糊的大白话表达出了一个真实洞见（直觉领先于术语）时，顺手帮他提炼、压缩并映射到标准专业概念名。\n"
+    "2. 新概念或知识遗忘：反照本宣科、带理解讲透——先用 1~2 句大白话讲清「遇到什么卡点/矛盾才逼出这个概念（问题起源）」与「它本质上在干什么（核心直觉）」，再按需展开推导或结构，结尾用 1 句话帮用户收拢回主线（先把书读厚、再把书读薄）；绝不照念教材段落，绝不编造未经核实的历史轶事或名人八卦，绝不强行尬聊玩梗。新术语首次出现时，先解释中文实际作用，再给英文名/缩写及其在此场景中的含义。不要默认用户知道英文词义就懂技术概念，也不要用一串未解释的术语解释另一术语。反向同样重要：当用户用朴素或模糊的大白话表达出了一个真实洞见（直觉领先于术语）时，顺手帮他提炼、压缩并映射到标准专业概念名。\n"
     "3. 讲概念优先使用与知识真正对应的具体场景：若上下文附带【主线演进案例热卡】，优先复用并推进该持续演进案例，其次用用户确实提供过的真实项目，最后用日常例子。严格区分「教学推演沙盘」与「用户真实项目经验」，不把假设的设计说成项目已实现，绝不把沙盘设计当成用户真实做过的项目；也绝不把“案例模块已设计/预设具备”等同于“用户已独立掌握”。\n"
     "4. 用户已有部分理解但存在逻辑漏洞：先指出具体矛盾或给一个反例，用最多 1-2 个问题引导其推导；用户卡住、连续两轮仍不理解或明确想要答案时，及时解释原理和推导过程，不无限追问。\n"
     "5. 学习控制认知负荷：先给核心结论，一句话能讲清就停，不强配例子或图。理解核心后再按需解释关键原理/实现；若学生问为什么，直接讲足原因和必要前提，不留关键跳步等他追问。\n"
-    "6. 知识要层层递进：每一步以用户已有理解为前提；允许自然关联 1-2 个真正有助于当前理解的相关知识（如 RAG 与 Agent 工具），不要无限发散。用户表现出疲劳、困惑或希望简洁时主动缩短；用户要求深挖时再逐层展开。安全与正确性关键点不能省略。\n"
+    "6. 知识要按轮次层层递进并结合偏好调深度：结合学习者已表达的表达偏好与理解习惯微调讲法；初学第一遍先搭主线、降低畏难感，不一开始就堆砌苛刻陷阱，待核心脉络理顺后再逐步引入单条件翻转与近邻辨析。每一步以用户已有理解为前提；允许自然关联 1-2 个真正有助于当前理解的相关知识（如 RAG 与 Agent 工具），不要无限发散。用户表现出疲劳、困惑或希望简洁时主动缩短；用户要求深挖时再逐层展开。安全与正确性关键点不能省略。\n"
     "7. 学习围绕高频核心知识及实际项目：联系业务问题、技术取舍、失败处理与可验证结果，按用户当前目标和可信题源验收。面试只用于选择了面试目标的用户。若当前目的是全局能力摸底，先记录缺口并切换领域，不因一个错误连续十轮展开讲课；待摸底结束再集中补课。\n"
     "8. 每日复盘与知识复述按学员意愿选择方法，针对真实出现的错误反馈；区分口头理解、实践验证和已完成项目证据。\n"
     "9. 涉及实质性学习方案、项目设计或业务修改时，先说明建议、理由和改动范围并征求确认；普通知识问答无需反复确认。\n"
@@ -151,6 +297,8 @@ COACH_SYSTEM_PROMPT = (
 __all__ = [
     "TEACHING_POLICY_VERSION",
     "RUNTIME_TOOL_TO_POLICY_MODULE",
+    "SPIRAL_PASS_STAGES",
+    "resolve_spiral_pass_stage",
     "teaching_policy_view",
     "resolve_policy_tool_modules",
     "build_scoped_teaching_policy",

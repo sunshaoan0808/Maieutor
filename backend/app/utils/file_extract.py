@@ -364,6 +364,14 @@ def _read_text_file(file_path: Path, max_chars: int) -> str:
 
 def _extract_docx(file_path: Path, max_chars: int) -> Optional[str]:
     try:
+        from app.utils.docx_rich_extract import extract_docx_rich
+
+        rich_text, _ = extract_docx_rich(file_path, max_chars=max_chars)
+        if rich_text:
+            return rich_text
+    except Exception:
+        pass
+    try:
         import docx  # python-docx
         from docx.table import Table
         from docx.text.paragraph import Paragraph

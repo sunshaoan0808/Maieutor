@@ -52,7 +52,7 @@ def new_node(title: str, original: dict | None = None,
         return node
     return {
         "key": key("node"), "title": title, "evidence_title": title, "required": required,
-        "status": "needs_diagnosis", "status_label": "待诊断",
+        "status": "needs_diagnosis", "status_label": "未测",
         "why": why or "用户新增的学习节点，尚无相关学习证据。",
         "assessment_criteria": criteria or "独立解释原理并通过实践验证。",
         "status_reason": "无独立验收证据",

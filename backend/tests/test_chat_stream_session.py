@@ -686,7 +686,11 @@ class ChatStreamSessionTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(any("ok" in chunk for chunk in chunks))
         self.assertIn("enabled_tools", captured)
         self.assertIn("web_search", captured["enabled_tools"])
-        self.assertIn("fetch_url", captured["enabled_tools"])
+        load_tools_spec = captured["enabled_tools"].get("load_tools")
+        self.assertTrue(
+            "fetch_url" in captured["enabled_tools"]
+            or (load_tools_spec is not None and "fetch_url" in load_tools_spec.description)
+        )
 
 
 if __name__ == "__main__":

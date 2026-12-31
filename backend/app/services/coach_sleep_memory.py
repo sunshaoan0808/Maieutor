@@ -161,15 +161,17 @@ def candidate_grade(candidate: dict, evidence: list[dict]) -> str:
 
 async def apply_sleep_candidates(db: AsyncSession, *, user_id: int, local_date: date,
                                  verified: dict, evidence: list[dict], now: datetime | None = None) -> dict:
-    """Transactional A/B writes. Caller acquires the existing user mutation lock."""
-    from app.services.memory_decision_policy import get_daily_decision_budget, is_trivial_wording_diff
+    """Transactional three-tier writes (green/yellow/red). Caller acquires the existing user mutation lock."""
+    from app.services.memory_decision_policy import (
+        is_trivial_wording_diff,
+        record_or_promote_tentative_memory,
+    )
 
     now = now or utc_now_db()
     existing = (await db.scalars(select(UserMemory).where(UserMemory.user_id == user_id)
                 .order_by(UserMemory.id.desc()))).all()
-    created, staged, suppressed = [], [], []
-    _, _, remaining_decisions = await get_daily_decision_budget(db, user_id, now=now)
-    limits = {"A": 4, "B": min(2, remaining_decisions)}
+    created, staged, tentative, suppressed = [], [], [], []
+    auto_limit = 6
     for item in sorted(verified["candidates"], key=lambda c: (-len(c["evidence_refs"]), -len(c["reason"]))):
         fp = item["fingerprint"]
         if any(mem.source_type == "sleep_consolidation" and mem.source_id and
@@ -178,7 +180,7 @@ async def apply_sleep_candidates(db: AsyncSession, *, user_id: int, local_date: 
             suppressed.append(fp)
             continue
         # Trivial punctuation/particle-only wording differences refresh the
-        # existing fact instead of triggering a Grade B conflict card.
+        # existing fact instead of triggering a conflict card.
         trivial = next((mem for mem in existing if mem.memory_key == item["key"] and
                         mem.review_status == "confirmed" and is_trivial_wording_diff(mem.memory_value, item["value"])), None)
         if trivial is not None:
@@ -202,29 +204,82 @@ async def apply_sleep_candidates(db: AsyncSession, *, user_id: int, local_date: 
                 same.last_seen_at = now
             continue
         grade = candidate_grade(item, evidence)
-        if conflict:
-            grade = "B"
-        if limits[grade] <= 0:
-            continue
-        limits[grade] -= 1
-        mem = UserMemory(user_id=user_id, memory_key=item["key"], memory_value=item["value"],
-                         category=item["category"], confidence=0.75, status="active" if grade == "A" else "staged",
-                         review_status="confirmed" if grade == "A" else "staged",
-                         confirmed_by="auto" if grade == "A" else None, memory_kind="inferred",
-                         memory_type="episodic" if grade == "A" else "semantic",
-                         source_type="sleep_consolidation", source_id=f"sleep:{local_date}:{fp[:20]}",
-                         evidence=json.dumps(item["evidence_refs"], ensure_ascii=False),
-                         is_locked=0, last_seen_at=now)
-        db.add(mem)
-        await db.flush()
-        await record_automatic_memory_declaration(db, memory=mem, user_id=user_id, created_by="model", observed_at=now)
-        if mem.review_status == "superseded":
+
+        # Red tier: genuine conflict with an existing confirmed/locked memory -> always staged (no rigid daily cap)
+        if conflict is not None:
+            mem = UserMemory(user_id=user_id, memory_key=item["key"], memory_value=item["value"],
+                             category=item["category"], confidence=0.75, status="staged",
+                             review_status="staged", confirmed_by=None, memory_kind="inferred",
+                             memory_type="semantic",
+                             source_type="sleep_consolidation", source_id=f"sleep:{local_date}:{fp[:20]}",
+                             evidence=json.dumps(item["evidence_refs"], ensure_ascii=False),
+                             is_locked=0, last_seen_at=now)
+            db.add(mem)
+            await db.flush()
+            await record_automatic_memory_declaration(db, memory=mem, user_id=user_id, created_by="model", observed_at=now)
+            if mem.review_status == "superseded":
+                existing.append(mem)
+                continue
+            staged.append(mem.id)
             existing.append(mem)
             continue
+
+        # Green tier: objective Grade A fact -> silently active
         if grade == "A":
+            if auto_limit <= 0:
+                continue
+            auto_limit -= 1
+            mem = UserMemory(user_id=user_id, memory_key=item["key"], memory_value=item["value"],
+                             category=item["category"], confidence=0.75, status="active",
+                             review_status="confirmed", confirmed_by="auto", memory_kind="inferred",
+                             memory_type="episodic",
+                             source_type="sleep_consolidation", source_id=f"sleep:{local_date}:{fp[:20]}",
+                             evidence=json.dumps(item["evidence_refs"], ensure_ascii=False),
+                             is_locked=0, last_seen_at=now)
+            db.add(mem)
+            await db.flush()
+            await record_automatic_memory_declaration(db, memory=mem, user_id=user_id, created_by="model", observed_at=now)
+            if mem.review_status == "superseded":
+                existing.append(mem)
+                continue
             created.append(mem.id)
+            existing.append(mem)
+            continue
+
+        # Yellow tier: first-time non-conflict soft inference -> silent observation pool
+        # (auto-promotes to green on 2nd corroborating sighting, auto-expires in 14d if unconfirmed)
+        obs_row, outcome = await record_or_promote_tentative_memory(
+            db,
+            user_id=user_id,
+            memory_key=item["key"],
+            memory_value=item["value"],
+            category=item["category"],
+            confidence=0.72,
+            memory_kind="inferred",
+            memory_type="semantic",
+            source_type="sleep_consolidation",
+            source_id=f"sleep:{local_date}:{fp[:20]}",
+            evidence_list=list(item["evidence_refs"] or []),
+            now=now,
+        )
+        if outcome == "promoted_green":
+            created.append(obs_row.id)
         else:
-            staged.append(mem.id)
-        existing.append(mem)
-    return {"created_memory_ids": created, "staged_memory_ids": staged,
-            "suppressed_fingerprints": suppressed}
+            tentative.append(obs_row.id)
+        if obs_row not in existing:
+            existing.append(obs_row)
+
+    if created:
+        try:
+            from app.services.learner_dna_distillation_service import maybe_queue_learner_dna_distillation
+
+            await maybe_queue_learner_dna_distillation(db, int(user_id), trigger="sleep_consolidation")
+        except Exception:
+            pass
+
+    return {
+        "created_memory_ids": created,
+        "staged_memory_ids": staged,
+        "tentative_memory_ids": tentative,
+        "suppressed_fingerprints": suppressed,
+    }

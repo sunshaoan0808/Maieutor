@@ -56,6 +56,24 @@ FALLBACK_TOC_CHUNK_PAGES = 12
 _SUBPROCESS_TIMEOUT_SECONDS = 30.0
 _MAX_OCR_IMAGE_PIXELS = 80_000_000
 
+MIN_VALID_PAGE_CHARS = 20
+
+# Common benign list bullet glyphs emitted by Word/Symbol/Wingdings in otherwise clean PDFs.
+
+_BENIGN_BULLET_PUA = frozenset({
+    "\uf0b7",  # Symbol bullet •
+    "\uf0a7",  # Wingdings square bullet ▪
+    "\uf0d8",  # Wingdings arrow bullet
+    "\uf0fc",  # Wingdings checkmark
+    "\uf076",  # Wingdings diamond
+    "\uf0a8",  # Wingdings hollow square
+    "\uf06e",  # Wingdings solid square
+})
+
+_CID_TOKEN_RE = re.compile(r"\(cid:\d+\)", re.IGNORECASE)
+
+_CONTROL_GARBAGE_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
+
 _MISSING_PROVIDER_DETAIL = "请先在「设置 → AI 模型」中配置支持视觉识别的模型"
 
 OCR_SYSTEM_PROMPT = (
@@ -467,6 +485,8 @@ async def recognize_pdf_page_with_vlm(
     """Send a rendered PDF page JPEG to a vision-capable AIProvider and return Markdown+LaTeX."""
     if not jpeg_bytes:
         raise ValueError("待识别的图片内容为空")
+    if not provider_supports_vision(provider):
+        raise RuntimeError(_MISSING_PROVIDER_DETAIL)
     b64 = base64.b64encode(jpeg_bytes).decode("ascii")
     data_url = f"data:image/jpeg;base64,{b64}"
     messages = [
@@ -496,6 +516,7 @@ async def recognize_pdf_page_with_vlm(
 
 
 # 视觉模型（免费档）偶发返回空内容并伴随 tool_calls，属于上游不稳定，必须重试+备用模型兜底。
+
 OCR_PAGE_ATTEMPTS_ENV = "MATERIAL_OCR_PAGE_ATTEMPTS"
 OCR_FALLBACK_MODELS_ENV = "MATERIAL_OCR_FALLBACK_MODELS"
 _DEFAULT_OCR_FALLBACK_MODELS = (
@@ -846,6 +867,286 @@ def usable_ocr_text(raw: object) -> str:
     return text
 
 
+def _is_pua_codepoint(cp: int) -> bool:
+    return (
+        0xE000 <= cp <= 0xF8FF
+        or 0xF0000 <= cp <= 0xFFFFD
+        or 0x100000 <= cp <= 0x10FFFD
+    )
+
+def detect_pua_or_formula_corruption(text: str | None) -> dict[str, Any]:
+    """Detect MathType / broken font PUA (\\ue000-\\uf8ff), \\ufffd, or (cid:N) corruption.
+
+    Benign Word/Symbol list bullets (e.g. \\uf0b7) are counted separately so ordinary
+    bulleted PDFs do not trigger false positives.
+    """
+    raw = str(text or "")
+    non_ws = len(re.sub(r"\s+", "", raw))
+    if not raw or non_ws == 0:
+        return {
+            "corrupted": False,
+            "reason": None,
+            "pua_char_count": 0,
+            "unique_pua_count": 0,
+            "bullet_pua_count": 0,
+            "replacement_char_count": 0,
+            "cid_token_count": 0,
+            "corrupted_char_count": 0,
+            "non_whitespace_chars": 0,
+            "corruption_ratio": 0.0,
+            "sample_codepoints": [],
+        }
+
+    pua_chars: list[str] = []
+    unique_pua: list[str] = []
+    seen_pua: set[str] = set()
+    bullet_pua_count = 0
+    replacement_count = 0
+
+    for ch in raw:
+        cp = ord(ch)
+        if _is_pua_codepoint(cp):
+            if ch in _BENIGN_BULLET_PUA:
+                bullet_pua_count += 1
+            else:
+                pua_chars.append(ch)
+                if ch not in seen_pua:
+                    seen_pua.add(ch)
+                    unique_pua.append(f"U+{cp:04X}")
+        elif cp == 0xFFFD:
+            replacement_count += 1
+
+    control_count = len(_CONTROL_GARBAGE_RE.findall(raw))
+    replacement_total = replacement_count + control_count
+    cid_count = len(_CID_TOKEN_RE.findall(raw))
+    pua_count = len(pua_chars)
+    corrupted_total = pua_count + replacement_total + cid_count
+    ratio = round(corrupted_total / max(1, non_ws), 6)
+
+    corrupted = False
+    reason: str | None = None
+    if pua_count >= 3 or (len(unique_pua) >= 2 and (pua_count / max(1, non_ws)) >= 0.005):
+        corrupted = True
+        reason = "pua_formula_corruption"
+    elif replacement_total >= 5 or (replacement_total >= 2 and (replacement_total / max(1, non_ws)) >= 0.01):
+        corrupted = True
+        reason = "replacement_char_corruption"
+    elif cid_count >= 3 or (cid_count >= 2 and (cid_count / max(1, non_ws)) >= 0.01):
+        corrupted = True
+        reason = "cid_font_corruption"
+    elif corrupted_total >= 5 or (corrupted_total >= 3 and ratio >= 0.005):
+        corrupted = True
+        if pua_count >= replacement_total and pua_count >= cid_count:
+            reason = "pua_formula_corruption"
+        elif cid_count >= replacement_total:
+            reason = "cid_font_corruption"
+        else:
+            reason = "replacement_char_corruption"
+
+    return {
+        "corrupted": corrupted,
+        "reason": reason,
+        "pua_char_count": pua_count,
+        "unique_pua_count": len(unique_pua),
+        "bullet_pua_count": bullet_pua_count,
+        "replacement_char_count": replacement_total,
+        "cid_token_count": cid_count,
+        "corrupted_char_count": corrupted_total,
+        "non_whitespace_chars": non_ws,
+        "corruption_ratio": ratio,
+        "sample_codepoints": unique_pua[:8],
+    }
+
+_detect_pua_or_formula_corruption = detect_pua_or_formula_corruption
+
+def classify_pdf_page_extraction(
+    text: str | None,
+    *,
+    min_text_chars: int = MIN_VALID_PAGE_CHARS,
+) -> dict[str, Any]:
+    """Classify a single extracted PDF page as clean, scanned (0/near-0 text), or corrupted."""
+    corruption = detect_pua_or_formula_corruption(text)
+    non_ws = int(corruption["non_whitespace_chars"])
+    if corruption["corrupted"]:
+        return {
+            "status": "corrupted",
+            "needs_visual_ocr": True,
+            "reason": corruption["reason"],
+            "non_whitespace_chars": non_ws,
+            "corruption": corruption,
+        }
+    if non_ws < max(1, int(min_text_chars)):
+        return {
+            "status": "scanned",
+            "needs_visual_ocr": True,
+            "reason": "scanned",
+            "non_whitespace_chars": non_ws,
+            "corruption": corruption,
+        }
+    return {
+        "status": "clean",
+        "needs_visual_ocr": False,
+        "reason": None,
+        "non_whitespace_chars": non_ws,
+        "corruption": corruption,
+    }
+
+def probe_pdf_text_quality(
+    pdf_path: Path | str,
+    *,
+    max_sample_pages: int = 8,
+    min_page_chars: int = MIN_VALID_PAGE_CHARS,
+) -> dict[str, Any]:
+    """Sample early, middle, and late pages of a PDF to detect 0-char scans & PUA corruption."""
+    reader = PdfReader(str(pdf_path))
+    page_count = len(reader.pages)
+    if page_count <= 0:
+        return {
+            "page_count": 0,
+            "sampled_pages": [],
+            "is_scanned": False,
+            "has_formula_corruption": False,
+            "needs_visual_ocr": False,
+            "ocr_reason": None,
+            "zero_text_pages": [],
+            "corrupted_pages": [],
+            "pua_char_count": 0,
+            "corrupted_char_count": 0,
+            "sample_codepoints": [],
+        }
+
+    candidates = [
+        0,
+        1,
+        2,
+        4,
+        9,
+        page_count // 4,
+        page_count // 2,
+        (3 * page_count) // 4,
+    ]
+    sample_indices: list[int] = []
+    for idx in candidates:
+        if 0 <= idx < page_count and idx not in sample_indices:
+            sample_indices.append(idx)
+        if len(sample_indices) >= max(1, int(max_sample_pages)):
+            break
+
+    sampled_texts: list[str] = []
+    zero_text_pages: list[int] = []
+    corrupted_pages: list[int] = []
+    first_corruption_reason: str | None = None
+    total_non_ws = 0
+    body_sample_indices = [idx for idx in sample_indices if idx >= 4]
+    body_non_empty = 0
+
+    for idx in sample_indices:
+        try:
+            raw = (reader.pages[idx].extract_text() or "").strip()
+        except Exception:
+            raw = ""
+        sampled_texts.append(raw)
+        page_cls = classify_pdf_page_extraction(raw, min_text_chars=min_page_chars)
+        non_ws = int(page_cls["non_whitespace_chars"])
+        total_non_ws += non_ws
+        if idx >= 4 and non_ws >= min_page_chars:
+            body_non_empty += 1
+        if page_cls["status"] == "scanned":
+            zero_text_pages.append(idx + 1)
+        elif page_cls["status"] == "corrupted":
+            corrupted_pages.append(idx + 1)
+            if first_corruption_reason is None:
+                first_corruption_reason = str(page_cls["reason"] or "pua_formula_corruption")
+
+    agg_corruption = detect_pua_or_formula_corruption("\n".join(sampled_texts))
+    has_formula_corruption = bool(corrupted_pages or agg_corruption["corrupted"])
+    is_scanned = bool(
+        total_non_ws < 30
+        or (
+            page_count >= 10
+            and body_sample_indices
+            and body_non_empty == 0
+            and len(zero_text_pages) >= max(2, len(sample_indices) - 1)
+        )
+    )
+    needs_visual_ocr = is_scanned or has_formula_corruption
+    if has_formula_corruption:
+        ocr_reason = first_corruption_reason or agg_corruption["reason"] or "pua_formula_corruption"
+    elif is_scanned:
+        ocr_reason = "scanned"
+    else:
+        ocr_reason = None
+
+    return {
+        "page_count": page_count,
+        "sampled_pages": [idx + 1 for idx in sample_indices],
+        "is_scanned": is_scanned,
+        "has_formula_corruption": has_formula_corruption,
+        "needs_visual_ocr": needs_visual_ocr,
+        "ocr_reason": ocr_reason,
+        "zero_text_pages": zero_text_pages,
+        "corrupted_pages": corrupted_pages,
+        "pua_char_count": int(agg_corruption["pua_char_count"]),
+        "corrupted_char_count": int(agg_corruption["corrupted_char_count"]),
+        "sample_codepoints": list(agg_corruption["sample_codepoints"]),
+    }
+
+def build_ocr_fallback_warning(
+    reason: str | None,
+    *,
+    vision_available: bool = False,
+    corrupted_char_count: int = 0,
+) -> str:
+    """Return an explicit, plain-language warning for OCR fallback or missing vision model."""
+    is_formula = reason in {
+        "pua_formula_corruption",
+        "replacement_char_corruption",
+        "cid_font_corruption",
+        "mixed_scanned_and_pua_corruption",
+    }
+    if is_formula:
+        count_hint = f"（检测到 {int(corrupted_char_count)} 处异常字符）" if corrupted_char_count > 0 else ""
+        prefix = f"检测到 PDF 包含 MathType/公式字体乱码{count_hint}，直接提取文本会破坏公式结构。"
+    else:
+        prefix = "检测到 PDF 页面缺少可用文字层（扫描版）。"
+    if vision_available:
+        return f"{prefix}已自动转入视觉 OCR 识别并保留标准 LaTeX 公式。"
+    return f"{prefix}{_MISSING_PROVIDER_DETAIL}以启用视觉 OCR 兜底。"
+
+def provider_supports_vision(provider: Any) -> bool:
+    """Return False when a provider is missing or explicitly known to be text-only."""
+    if provider is None:
+        return False
+    if getattr(provider, "supports_images", None) is False:
+        return False
+    profile = getattr(provider, "model_profile", None)
+    if (
+        profile is not None
+        and getattr(profile, "supports_images", None) is False
+        and (getattr(profile, "sources", {}) or {}).get("supports_images") != "default"
+    ):
+        return False
+    return True
+
+async def resolve_pdf_ocr_provider(
+    db: AsyncSession,
+    user_id: int,
+) -> tuple[Any | None, str | None]:
+    """Resolve user's vision-capable PDF OCR provider without raising on non-vision setups."""
+    try:
+        provider = await AIProviderFactory.create_provider(
+            db=db,
+            user_id=int(user_id),
+            scenario="pdf_ocr",
+        )
+    except Exception as exc:
+        logger.debug("解析 PDF OCR 视觉模型未就绪 user=%s: %s", user_id, safe_exception_summary(exc))
+        return None, _MISSING_PROVIDER_DETAIL
+    if not provider_supports_vision(provider):
+        await close_provider_safely(provider)
+        return None, _MISSING_PROVIDER_DETAIL
+    return provider, None
+
 def _validated_pages(rows, page_count: int) -> dict[int, str]:
     return {int(p): clean for p, text in rows
             if 1 <= p and (not page_count or p <= page_count) and (clean := usable_ocr_text(text))}
@@ -893,11 +1194,29 @@ async def filter_legacy_ocr(db: AsyncSession, material: Material, body: str) -> 
     return (await filtered_ocr_bodies(db, material, {material.id: body})).get(material.id, body)
 
 
+def _can_replace_with_ocr_projection(
+    body: str | None,
+    previous: dict[int, str],
+    *,
+    has_replacement: bool = False,
+) -> bool:
+    """Allow replacing empty/OCR-projected text or PUA-corrupted native text when OCR succeeded.
+
+    Clean native text and user-edited text remain strictly protected.
+    """
+    if _is_ocr_projection(body, previous):
+        return True
+    if has_replacement and body and detect_pua_or_formula_corruption(body)["corrupted"]:
+        return True
+    return False
+
 def _sync_ocr_chapter(chapter: Chapter, pages: dict[int, str], previous: dict[int, str]) -> None:
     start, end = chapter.page_start, chapter.page_end or chapter.page_start
-    if not start or end < start or not _is_ocr_projection(chapter.content, previous):
+    if not start or end < start:
         return
     numbers = [page for page in pages if start <= page <= end]
+    if not _can_replace_with_ocr_projection(chapter.content, previous, has_replacement=bool(numbers)):
+        return
     if not numbers and not chapter.content:
         return
     text = format_ocr_pages_markdown(pages, numbers)
@@ -906,7 +1225,6 @@ def _sync_ocr_chapter(chapter: Chapter, pages: dict[int, str], previous: dict[in
         chapter.prepared_content_hash = None
     chapter.content_status = ("extracted" if len(numbers) == end - start + 1
                               else "partial" if numbers else "scanned")
-
 
 def _terminal_status(completed: int, total: int, failed: int) -> str:
     if not completed:
@@ -1022,20 +1340,72 @@ async def get_ocr_status(db: AsyncSession, user_id: int, material_id: int) -> di
         )
         is not None
     )
+
+    # Detect MathType / Font PUA corruption on already-stored PDF text as well.
+    formula_corruption_detected = False
+    corrupted_char_count = 0
+    corruption_reason: str | None = None
+    if is_pdf:
+        mat_corr = detect_pua_or_formula_corruption(material.content or "")
+        if mat_corr["corrupted"]:
+            formula_corruption_detected = True
+            corrupted_char_count = int(mat_corr["corrupted_char_count"])
+            corruption_reason = mat_corr["reason"]
+        else:
+            chapter_texts = (
+                await db.scalars(
+                    select(Chapter.content).where(
+                        Chapter.material_id == int(material.id),
+                        Chapter.content.is_not(None),
+                    )
+                )
+            ).all()
+            for ch_body in chapter_texts:
+                ch_corr = detect_pua_or_formula_corruption(ch_body)
+                if ch_corr["corrupted"]:
+                    formula_corruption_detected = True
+                    corrupted_char_count += int(ch_corr["corrupted_char_count"])
+                    if corruption_reason is None:
+                        corruption_reason = ch_corr["reason"]
+
     is_scanned = bool(
         is_pdf
         and (
             material.outline_status == "scanned"
+            or material.pdf_text_layer is False
             or has_scanned_chapter
+            or material.pdf_text_layer is False
+            or has_scanned_chapter
+            or formula_corruption_detected
+            or bool(page_rows)
             or bool(recognized_page_numbers)
+            or latest_job is not None
             or latest_job is not None
             or (material.content_status == "pending" and not (material.content or "").strip())
         )
+    )
+    ocr_reason: str | None = None
+    if is_scanned:
+        ocr_reason = corruption_reason or "scanned"
+    all_recognized = page_count > 0 and len(recognized_page_numbers) >= page_count
+    ocr_warning = (
+        build_ocr_fallback_warning(
+            ocr_reason,
+            vision_available=False,
+            corrupted_char_count=corrupted_char_count,
+        )
+        if (is_scanned and not all_recognized and formula_corruption_detected)
+        else None
     )
 
     return {
         "material_id": int(material.id),
         "is_scanned": is_scanned,
+        "needs_visual_ocr": is_scanned,
+        "ocr_reason": ocr_reason,
+        "formula_corruption_detected": formula_corruption_detected,
+        "corrupted_char_count": corrupted_char_count,
+        "ocr_warning": ocr_warning,
         "page_count": page_count,
         "recognized_pages": len(recognized_page_numbers),
         "recognized_page_numbers": recognized_page_numbers,
@@ -1043,7 +1413,6 @@ async def get_ocr_status(db: AsyncSession, user_id: int, material_id: int) -> di
         "active_job": job_to_dict(active_job),
         "latest_job": job_to_dict(latest_job),
     }
-
 
 async def _safe_enqueue_material_reindex(
     db: AsyncSession,
@@ -1244,6 +1613,14 @@ async def run_ocr_job(
                             job.updated_at = utc_now_db()
                         await s.commit()
 
+        async with factory() as s:
+            previous = dict((await s.execute(select(
+                MaterialOcrPage.page_number, MaterialOcrPage.content,
+            ).where(
+                MaterialOcrPage.material_id == int(material_id),
+                MaterialOcrPage.user_id == int(user_id),
+            ))).all())
+
         await asyncio.gather(*(_process_page(p) for p in range(int(start_page), int(end_page) + 1)))
 
         # Post-loop: check cancellation before syncing & finalizing.
@@ -1305,22 +1682,31 @@ async def run_ocr_job(
             ).all()
             page_map = {int(p): (txt or "").strip() for p, txt in all_rows if (txt or "").strip()}
 
-            # Sync chapter content for scope == "chapter".
-            if scope == "chapter" and chapter_id is not None:
-                chapter = await s.scalar(
-                    select(Chapter).where(
-                        Chapter.id == int(chapter_id),
-                        Chapter.material_id == int(material_id),
-                    )
+            available = sum(start_page <= p <= end_page for p in page_map)
+            job.completed_pages = min(available, job.completed_pages)
+            job.failed_pages = max(job.failed_pages, job.total_pages - job.completed_pages)
+            job.status = _terminal_status(job.completed_pages, job.total_pages, job.failed_pages)
+            # Page retries also heal the corresponding chapter. Never treat an
+            # incomplete chapter as extracted, even when this one-page job succeeded.
+            chapters = (await s.scalars(select(Chapter).where(
+                Chapter.material_id == int(material_id), Chapter.page_start.is_not(None),
+            ).with_for_update())).all()
+            if scope == "chapter" and not any(ch.id == chapter_id for ch in chapters):
+                job.status = "failed"
+                job.error_message = "章节已删除或页码已变化，请重新发起识别"
+            for chapter in chapters:
+                if chapter.id == chapter_id and (chapter.page_start, chapter.page_end or chapter.page_start) != (start_page, end_page):
+                    job.status = "failed"
+                    job.error_message = "章节页码已变化，请重新发起识别"
+                    continue
+                overlaps = chapter.page_start <= end_page and (chapter.page_end or chapter.page_start) >= start_page
+                chapter_corrupted = bool(
+                    chapter.content and detect_pua_or_formula_corruption(chapter.content)["corrupted"]
                 )
-                if chapter is not None:
-                    chapter_slice = format_ocr_pages_markdown(
-                        page_map,
-                        list(range(int(start_page), int(end_page) + 1)),
-                    )
-                    if chapter_slice:
-                        chapter.content = chapter_slice
-                        chapter.content_status = "extracted"
+                if ((scope != "toc" and overlaps and (scope != "chapter" or chapter.id == chapter_id)
+                     and (not material.pdf_text_layer or chapter.content_status == "scanned" or chapter_corrupted))
+                        or (chapter.content or "").startswith("[P.")):
+                    _sync_ocr_chapter(chapter, page_map, previous)
 
             # Sync TOC outline chapters for scope == "toc".
             if scope == "toc" and int(job.completed_pages or 0) > 0:
@@ -1381,7 +1767,13 @@ async def run_ocr_job(
 
             # Rebuild Material.content from all permanently cached OCR pages.
             full_content = format_ocr_pages_markdown(page_map)
-            if full_content:
+            changed = False
+            if (full_content or material.content) and _can_replace_with_ocr_projection(
+                material.content,
+                previous,
+                has_replacement=bool(full_content),
+            ):
+                changed = material.content != full_content
                 material.content = full_content
                 material.content_hash = material_content_digest(full_content)
                 all_recognized = int(page_count) > 0 and len(page_map) >= int(page_count)
@@ -1427,7 +1819,6 @@ async def run_ocr_job(
         _JOB_CANCEL_EVENTS.pop(job_id, None)
         if (owns_provider or created_here) and active_provider is not None:
             await close_provider_safely(active_provider)
-
 
 async def start_material_ocr(
     db: AsyncSession,
@@ -1663,3 +2054,294 @@ async def cancel_ocr_job(
         "ok": True,
         "job": job_to_dict(job),
     }
+def _extract_pdf_page_texts_sync(
+    pdf_path: Path,
+    start_page: int,
+    end_page: int | None,
+) -> tuple[int, int, int, dict[int, str]]:
+    reader = PdfReader(str(pdf_path))
+    total_pages = len(reader.pages)
+    if total_pages <= 0:
+        return 0, 0, 0, {}
+    s_page = max(1, min(total_pages, int(start_page)))
+    e_page = total_pages if end_page is None else max(s_page, min(total_pages, int(end_page)))
+    extracted: dict[int, str] = {}
+    for page_no in range(s_page, e_page + 1):
+        try:
+            raw = (reader.pages[page_no - 1].extract_text() or "").strip()
+        except Exception:
+            raw = ""
+        extracted[page_no] = raw
+    return total_pages, s_page, e_page, extracted
+
+async def extract_pdf_pages_with_ocr_fallback(
+    pdf_path: Path | str,
+    *,
+    start_page: int = 1,
+    end_page: int | None = None,
+    provider: Any = None,
+    db: AsyncSession | None = None,
+    user_id: int | None = None,
+    material_id: int | None = None,
+    min_page_chars: int = MIN_VALID_PAGE_CHARS,
+    allow_degraded_text: bool = False,
+) -> dict[str, Any]:
+    """Extract PDF pages natively and route ONLY 0-char scanned or PUA-corrupted pages to visual OCR.
+
+    - Clean text-layer pages are preserved natively with zero VLM cost.
+    - Affected pages (0-char scans or MathType/Font PUA ``\\ue000-\\uf8ff`` / ``\\ufffd`` /
+      ``(cid:N)`` corruption) hit the permanent ``MaterialOcrPage`` cache first, then
+      the user's configured vision-capable provider (``scenario="pdf_ocr"``).
+    - In non-vision environments (no vision provider or explicitly text-only model),
+      degrades gracefully without crashing or silently saving garbled text as clean,
+      returning explicit metadata and a clear Chinese warning.
+    """
+    resolved_pdf = resolve_safe_pdf_path(pdf_path)
+    page_count, s_page, e_page, raw_pages = await asyncio.to_thread(
+        _extract_pdf_page_texts_sync,
+        resolved_pdf,
+        int(start_page),
+        end_page,
+    )
+    if page_count <= 0:
+        return {
+            "text": "",
+            "page_count": 0,
+            "start_page": 0,
+            "end_page": 0,
+            "pages": {},
+            "used_visual_ocr": False,
+            "needs_visual_ocr": False,
+            "vision_provider_available": None,
+            "ocr_reason": None,
+            "ocr_pages": [],
+            "cached_ocr_pages": [],
+            "failed_ocr_pages": [],
+            "pending_ocr_pages": [],
+            "scanned_pages": [],
+            "corrupted_pages": [],
+            "corrupted_char_count": 0,
+            "warning": None,
+        }
+
+    page_meta: dict[int, dict[str, Any]] = {}
+    scanned_pages: list[int] = []
+    corrupted_pages: list[int] = []
+    corrupted_reasons: list[str] = []
+    total_corrupted_chars = 0
+
+    for page_no in range(s_page, e_page + 1):
+        raw = raw_pages.get(page_no, "")
+        cls = classify_pdf_page_extraction(raw, min_text_chars=min_page_chars)
+        page_meta[page_no] = {
+            "source": "native" if cls["status"] == "clean" else cls["status"],
+            "status": cls["status"],
+            "reason": cls["reason"],
+            "text": raw if cls["status"] == "clean" else "",
+            "raw_text": raw,
+            "corruption": cls["corruption"],
+        }
+        if cls["status"] == "scanned":
+            scanned_pages.append(page_no)
+        elif cls["status"] == "corrupted":
+            corrupted_pages.append(page_no)
+            total_corrupted_chars += int(cls["corruption"]["corrupted_char_count"])
+            if cls["reason"]:
+                corrupted_reasons.append(str(cls["reason"]))
+
+    fallback_pages = sorted(set(scanned_pages) | set(corrupted_pages))
+    if not fallback_pages:
+        blocks = [
+            f"[第 {p} 页]\n{page_meta[p]['text']}"
+            for p in range(s_page, e_page + 1)
+            if page_meta[p]["text"]
+        ]
+        return {
+            "text": "\n\n".join(blocks),
+            "page_count": page_count,
+            "start_page": s_page,
+            "end_page": e_page,
+            "pages": {
+                p: {
+                    "source": "native",
+                    "status": "clean",
+                    "reason": None,
+                    "text": page_meta[p]["text"],
+                }
+                for p in range(s_page, e_page + 1)
+            },
+            "used_visual_ocr": False,
+            "needs_visual_ocr": False,
+            "vision_provider_available": None,
+            "ocr_reason": None,
+            "ocr_pages": [],
+            "cached_ocr_pages": [],
+            "failed_ocr_pages": [],
+            "pending_ocr_pages": [],
+            "scanned_pages": [],
+            "corrupted_pages": [],
+            "corrupted_char_count": 0,
+            "warning": None,
+        }
+
+    if corrupted_pages and scanned_pages:
+        ocr_reason = "mixed_scanned_and_pua_corruption"
+    elif corrupted_pages:
+        ocr_reason = corrupted_reasons[0] if corrupted_reasons else "pua_formula_corruption"
+    else:
+        ocr_reason = "scanned"
+
+    cached_ocr_pages: list[int] = []
+    if db is not None and user_id is not None and material_id is not None:
+        try:
+            cached_rows = (
+                await db.execute(
+                    select(MaterialOcrPage.page_number, MaterialOcrPage.content).where(
+                        MaterialOcrPage.user_id == int(user_id),
+                        MaterialOcrPage.material_id == int(material_id),
+                        MaterialOcrPage.page_number.in_(fallback_pages),
+                    )
+                )
+            ).all()
+            valid_cache = _validated_pages(cached_rows, page_count)
+            for page_no, clean_ocr in valid_cache.items():
+                page_meta[page_no]["source"] = "ocr_cache"
+                page_meta[page_no]["status"] = "ocr_cached"
+                page_meta[page_no]["text"] = clean_ocr
+                cached_ocr_pages.append(page_no)
+            cached_ocr_pages.sort()
+        except Exception as exc:
+            logger.debug("读取 PDF OCR 缓存降级 material=%s: %s", material_id, safe_exception_summary(exc))
+
+    uncached_pages = [p for p in fallback_pages if p not in set(cached_ocr_pages)]
+    ocr_pages: list[int] = []
+    failed_ocr_pages: list[int] = []
+    pending_ocr_pages: list[int] = []
+    vision_available: bool | None = None
+    warning: str | None = None
+
+    active_provider = provider
+    owns_provider = False
+    try:
+        if uncached_pages:
+            if active_provider is not None:
+                vision_available = provider_supports_vision(active_provider)
+            elif db is not None and user_id is not None:
+                active_provider, _ = await resolve_pdf_ocr_provider(db, int(user_id))
+                owns_provider = active_provider is not None
+                vision_available = active_provider is not None
+            else:
+                vision_available = False
+
+            if not vision_available or active_provider is None:
+                pending_ocr_pages = list(uncached_pages)
+                warning = build_ocr_fallback_warning(
+                    ocr_reason,
+                    vision_available=False,
+                    corrupted_char_count=total_corrupted_chars,
+                )
+                if allow_degraded_text:
+                    for page_no in uncached_pages:
+                        if page_meta[page_no]["raw_text"]:
+                            page_meta[page_no]["source"] = "degraded_native"
+                            page_meta[page_no]["text"] = page_meta[page_no]["raw_text"]
+            else:
+                sem = asyncio.Semaphore(OCR_CONCURRENCY)
+                errors: list[str] = []
+                newly_recognized: dict[int, str] = {}
+
+                async def _ocr_one(page_no: int) -> None:
+                    async with sem:
+                        try:
+                            jpeg = await asyncio.to_thread(render_pdf_page_to_jpeg, resolved_pdf, page_no)
+                            recognized = await recognize_pdf_page_with_vlm(active_provider, jpeg, page_no)
+                            if not recognized:
+                                raise RuntimeError("视觉模型未返回可用页面正文")
+                            newly_recognized[page_no] = recognized
+                        except Exception as exc:
+                            failed_ocr_pages.append(page_no)
+                            errors.append(f"P.{page_no}: {safe_exception_summary(exc)}")
+
+                await asyncio.gather(*(_ocr_one(p) for p in uncached_pages))
+                failed_ocr_pages.sort()
+                ocr_pages = sorted(newly_recognized.keys())
+                for page_no, text_val in newly_recognized.items():
+                    page_meta[page_no]["source"] = "ocr_vlm"
+                    page_meta[page_no]["status"] = "ocr_recognized"
+                    page_meta[page_no]["text"] = text_val
+
+                if newly_recognized and db is not None and user_id is not None and material_id is not None:
+                    model_name = str(getattr(active_provider, "model", "") or "")[:120] or None
+                    try:
+                        existing_nums = set(
+                            (
+                                await db.scalars(
+                                    select(MaterialOcrPage.page_number).where(
+                                        MaterialOcrPage.user_id == int(user_id),
+                                        MaterialOcrPage.material_id == int(material_id),
+                                        MaterialOcrPage.page_number.in_(list(newly_recognized.keys())),
+                                    )
+                                )
+                            ).all()
+                        )
+                        for page_no, text_val in newly_recognized.items():
+                            if page_no not in existing_nums:
+                                db.add(
+                                    MaterialOcrPage(
+                                        user_id=int(user_id),
+                                        material_id=int(material_id),
+                                        page_number=int(page_no),
+                                        content=text_val,
+                                        engine="vlm",
+                                        model_name=model_name,
+                                    )
+                                )
+                        await db.flush()
+                    except Exception as exc:
+                        logger.debug("写入 PDF OCR 缓存降级 material=%s: %s", material_id, safe_exception_summary(exc))
+
+                if failed_ocr_pages:
+                    if allow_degraded_text:
+                        for page_no in failed_ocr_pages:
+                            if page_meta[page_no]["raw_text"]:
+                                page_meta[page_no]["source"] = "degraded_native"
+                                page_meta[page_no]["text"] = page_meta[page_no]["raw_text"]
+                    warning = f"部分页面视觉 OCR 失败（{'; '.join(errors[:3])}）"
+    finally:
+        if owns_provider and active_provider is not None:
+            await close_provider_safely(active_provider)
+
+    blocks: list[str] = []
+    public_pages: dict[int, dict[str, Any]] = {}
+    for page_no in range(s_page, e_page + 1):
+        meta = page_meta[page_no]
+        public_pages[page_no] = {
+            "source": meta["source"],
+            "status": meta["status"],
+            "reason": meta["reason"],
+            "text": meta["text"],
+        }
+        if meta["text"]:
+            prefix = f"[P.{page_no}]" if meta["source"] in ("ocr_vlm", "ocr_cache") else f"[第 {page_no} 页]"
+            blocks.append(f"{prefix}\n{meta['text'].strip()}")
+
+    return {
+        "text": "\n\n".join(blocks),
+        "page_count": page_count,
+        "start_page": s_page,
+        "end_page": e_page,
+        "pages": public_pages,
+        "used_visual_ocr": bool(ocr_pages or cached_ocr_pages),
+        "needs_visual_ocr": bool(pending_ocr_pages or failed_ocr_pages),
+        "vision_provider_available": vision_available,
+        "ocr_reason": ocr_reason,
+        "ocr_pages": ocr_pages,
+        "cached_ocr_pages": cached_ocr_pages,
+        "failed_ocr_pages": failed_ocr_pages,
+        "pending_ocr_pages": pending_ocr_pages,
+        "scanned_pages": scanned_pages,
+        "corrupted_pages": corrupted_pages,
+        "corrupted_char_count": total_corrupted_chars,
+        "warning": warning,
+    }
+

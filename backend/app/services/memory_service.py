@@ -416,17 +416,59 @@ async def upsert_user_memories_from_turn(
             select(UserMemory).where(
                 UserMemory.memory_key == key,
                 UserMemory.user_id == user_id,
-                UserMemory.status.notin_(("ignored", "merged")),
+                UserMemory.status.notin_(("ignored", "merged", "tentative", "expired")),
                 UserMemory.review_status != CONFIRMED_REVIEW_STATUS,
             )
         )
         row = existing_result.scalar_one_or_none()
+        active_conflict = await db.scalar(
+            select(UserMemory)
+            .where(
+                UserMemory.memory_key == key,
+                UserMemory.user_id == user_id,
+                UserMemory.status == "active",
+                UserMemory.review_status == CONFIRMED_REVIEW_STATUS,
+            )
+            .order_by(UserMemory.id.desc())
+            .limit(1)
+        )
+        from app.services.memory_decision_policy import (
+            is_trivial_wording_diff,
+            record_or_promote_tentative_memory,
+        )
+        has_conflict = bool(
+            active_conflict is not None
+            and not is_trivial_wording_diff(active_conflict.memory_value, fact["memory_value"])
+        )
+        if not row and not has_conflict:
+            tentative_row, _ = await record_or_promote_tentative_memory(
+                db,
+                user_id=user_id,
+                memory_key=key,
+                memory_value=fact["memory_value"],
+                category=fact["category"],
+                confidence=fact["confidence"],
+                source_type="chat_turn",
+                source_id=f"conversation:{conversation_id}:{key}"[:100],
+                source_conversation_id=conversation_id,
+                evidence_entry={
+                    "kind": "chat_turn",
+                    "conversation_id": conversation_id,
+                    "user_excerpt": (user_message or "")[:180],
+                },
+                now=now,
+            )
+            await db.flush()
+            await record_automatic_memory_declaration(
+                db,
+                memory=tentative_row,
+                user_id=user_id,
+                created_by="model",
+                model_version="chat-memory-extract-v1",
+                observed_at=now,
+            )
+            continue
         if not row:
-            from app.services.memory_decision_policy import get_daily_decision_budget
-
-            _, _, remaining_decisions = await get_daily_decision_budget(db, user_id, now=now)
-            if remaining_decisions <= 0:
-                continue
             row = UserMemory(
                 user_id=user_id,
                 memory_key=key,
@@ -473,13 +515,24 @@ async def upsert_user_memories_from_turn(
         )
 
 
-async def list_memories(db: AsyncSession, user_id: int) -> List[dict]:
+async def list_memories(
+    db: AsyncSession,
+    user_id: int,
+    *,
+    include_tentative: bool = False,
+) -> List[dict]:
     await expire_memory_facts(db, user_id=user_id)
+    excluded_statuses = ("merged", "expired") if include_tentative else ("merged", "expired", "tentative")
+    stmt = select(UserMemory).where(
+        UserMemory.user_id == user_id,
+        UserMemory.status.notin_(excluded_statuses),
+    )
+    if not include_tentative:
+        stmt = stmt.where(
+            or_(UserMemory.review_status.is_(None), UserMemory.review_status != "tentative")
+        )
     result = await db.execute(
-        select(UserMemory)
-        .where(UserMemory.user_id == user_id, UserMemory.status != "merged")
-        .order_by(UserMemory.last_seen_at.desc(), UserMemory.id.desc())
-        .limit(200)
+        stmt.order_by(UserMemory.last_seen_at.desc(), UserMemory.id.desc()).limit(200)
     )
     rows = result.scalars().all()
     out = []
@@ -826,7 +879,7 @@ async def _upsert_reflection_memories(
             select(UserMemory).where(
                 UserMemory.memory_key == key,
                 UserMemory.user_id == user_id,
-                UserMemory.status.notin_(("ignored", "merged")),
+                UserMemory.status.notin_(("ignored", "merged", "tentative", "expired")),
                 UserMemory.review_status != CONFIRMED_REVIEW_STATUS,
             )
         )
@@ -861,13 +914,51 @@ async def _upsert_reflection_memories(
             if mem_type:
                 row.memory_type = mem_type
         else:
-            if should_enforce_daily_cap:
-                from app.services.memory_decision_policy import get_daily_decision_budget
-
-                _, _, remaining_decisions = await get_daily_decision_budget(db, user_id, now=now)
-                if remaining_decisions <= 0:
-                    skipped.append({"memory_key": key, "reason": "daily_decision_cap_reached"})
-                    continue
+            active_conflict = await db.scalar(
+                select(UserMemory)
+                .where(
+                    UserMemory.memory_key == key,
+                    UserMemory.user_id == user_id,
+                    UserMemory.status == "active",
+                    UserMemory.review_status == CONFIRMED_REVIEW_STATUS,
+                )
+                .order_by(UserMemory.id.desc())
+                .limit(1)
+            )
+            from app.services.memory_decision_policy import (
+                is_trivial_wording_diff,
+                record_or_promote_tentative_memory,
+            )
+            has_conflict = bool(
+                active_conflict is not None
+                and not is_trivial_wording_diff(active_conflict.memory_value, val)
+            )
+            if not has_conflict and should_enforce_daily_cap:
+                tentative_row, _ = await record_or_promote_tentative_memory(
+                    db,
+                    user_id=user_id,
+                    memory_key=key,
+                    memory_value=val,
+                    category=cat,
+                    confidence=conf,
+                    memory_type=mem_type or "semantic",
+                    source_type=source.source_type,
+                    source_id=f"conversation:{conversation_id}:{key}"[:100],
+                    source_conversation_id=conversation_id,
+                    material_id=first_material_id,
+                    evidence_entry=evidence_entry,
+                    now=now,
+                )
+                await db.flush()
+                await record_automatic_memory_declaration(
+                    db,
+                    memory=tentative_row,
+                    user_id=user_id,
+                    created_by="model",
+                    model_version=source.model_version,
+                    observed_at=now,
+                )
+                continue
             row = UserMemory(
                 user_id=user_id,
                 memory_key=key,

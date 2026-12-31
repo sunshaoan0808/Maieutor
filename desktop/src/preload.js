@@ -2,7 +2,13 @@ const { contextBridge, ipcRenderer } = require('electron')
 
 ipcRenderer.on('desktop-handoff:resume', () => window.dispatchEvent(new Event('mnemox:resume')))
 
+const integratedTitleBar = typeof process !== 'undefined' && process.platform === 'win32'
+
 contextBridge.exposeInMainWorld('mnemoxDesktop', {
+  windowChrome: {
+    integratedTitleBar,
+  },
+  setTitleBarTheme: (theme) => ipcRenderer.invoke('desktop-window:set-titlebar-theme', theme),
   checkForUpdates: () => ipcRenderer.invoke('desktop-updater:check'),
   getUpdateState: () => ipcRenderer.invoke('desktop-updater:get-state'),
   getUpdateSettings: () => ipcRenderer.invoke('desktop-updater:get-settings'),

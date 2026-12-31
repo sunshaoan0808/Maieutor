@@ -179,6 +179,8 @@ async def test_workspace_never_reports_empty_steps_as_ai_or_loses_previous_route
         provider.chat.assert_not_awaited()
         fallback = await workspace.auto_prepare_material_workspace(db, 1, 1)
         assert fallback["dynamic_roadmap"]["generated_by"] == "rules"
+        assert fallback["goal_id"] is None
+        assert await db.scalar(select(Goal)) is None
         assert provider.chat.await_count == 2
 
         async def complete(**kwargs):

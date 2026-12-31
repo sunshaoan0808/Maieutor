@@ -1,19 +1,30 @@
 # 文档导航
 
-> 更新日期：2026-12-20
+> 更新日期：2026-12-27
 
 > 2026-10-11 起项目更名为**启问 Maieutor**；此前历史文档中的 Mnemox 指同一项目。
 
 本目录只保留当前实现基线、仍有效的架构决策、可复用的验证证据和周期更新。需要判断“现在是什么”和“下一步做什么”时，优先阅读现行基线，不要把历史方案当成待办清单。
+
+## 2026-12-27 三层渐进式题目蒸馏与学习行为教练
+
+- [当前路线图](roadmap.md)确定排期顺序。[设计与验收单](updates/2026/2026-12-27-question-distillation-and-learning-coach.md)记录三层渐进式蒸馏策略、代码入口、任务依赖和回退底线。**第零阶段（Step 0）已完成本地实现与验收**，P0–P2 待按精简方案推进。
+- 按阶段直达 [核心原则与三层策略](updates/2026/2026-12-27-question-distillation-and-learning-coach.md#核心原则与三层策略)、[第零阶段已完成项（Step 0）](updates/2026/2026-12-27-question-distillation-and-learning-coach.md#第零阶段已完成项step-0)、[P0 精简专项训练](updates/2026/2026-12-27-question-distillation-and-learning-coach.md#p0)、[P1 考法地图与行为教练](updates/2026/2026-12-27-question-distillation-and-learning-coach.md#p1)、[P2 自主性与按需增强](updates/2026/2026-12-27-question-distillation-and-learning-coach.md#p2)。
+- 研发离线对照见[研发前置验证与验收](updates/2026/2026-12-27-question-distillation-and-learning-coach.md#研发前置验证与验收)，仅供选型验证，不提供用户入口。
+
+## 竞品研究与产品验证
+
+- **启问与 DeepTutor 竞品研究**（2026-12-23，内部评测记录）分析源码、公开使用反馈和隔离实验，提供首课设计、七日独立迁移的对照方案与复验清单。正式排期见[路线图](roadmap.md)。
+- **从笔记疑点到独立判断的教练优化方案**（2026-12-24，内部评测记录）保留笔记反例、续学与独立验证的早期提案和复现实验。后续排期以路线图为准。
 
 ## 现行基线
 
 | 文档 | 用途 |
 | --- | --- |
 | [第二轮推广核心功能与体验升级汇总](updates/2026/2026-12-20-promotion-14day-summary.md) | 2026-12-06 至 12-20 全量升级事实源：全链路静默蒸馏（学习 DNA、整书/单篇/文件夹骨架、`SKILL.md` 导出、A/B 6.4→9.3）、Intelligent UI 卡片、渐进式披露、官网与 README 同步清单 |
-| [个性化教学决策：开发与验收规格](superpowers/specs/2026-12-18-personalized-coaching-decisions.md) | 12 月 18 日设计基线及[本地实现与验收记录](evaluation/2026-12-18-personalized-coaching.md)。覆盖课堂意图、教学编排、个性化案例与路线、教法反馈和纠偏 |
+| 个性化教学决策：开发与验收规格 | 12 月 18 日设计基线及本地实现与验收记录。覆盖课堂意图、教学编排、个性化案例与路线、教法反馈和纠偏 |
 | [第二轮推广前复核与修复方案](evaluation/2026-12-17-second-promotion-audit.md) | 12 月 17 日官网与工作区对照、数据丢失复现、注册和模型重试、安装渠道、推广前验收 |
-| [第二阶段收尾开发与验收单](superpowers/plans/2026-12-16-phase-2-closeout.md) | 现有问题、复现步骤、逐项验收、上线与第二轮推广；动态黑板留到第三阶段 |
+| 第二阶段收尾开发与验收单 | 现有问题、复现步骤、逐项验收、上线与第二轮推广；动态黑板留到第三阶段 |
 | [启问的核心竞争力与设计理由](product-advantages.md) | 从自学者的四个角色理解产品优势、学习方法和用户痛点；含后台备课、诊断式出题、能力边界与验证案例，供产品、宣传与 AI 阅读 |
 | [需求基线](requirements.md) | 产品定位、北极星指标、范围、非目标和验收边界 |
 | [路线图](roadmap.md) | 阶段顺序、完成标准、当前检查点和冻结清单的唯一权威来源 |

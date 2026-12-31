@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState, type CSSProperties } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { JournalList } from './JournalList'
 import { LearnerDnaCard } from './LearnerDnaCard'
-import { tr, trf } from '../../i18n'
+import { tr, trf, useLocaleStore } from '../../i18n'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   ArrowRight,
@@ -13,7 +13,6 @@ import {
   ChevronsDownUp,
   ChevronsUpDown,
   CircleDot,
-  Download,
   History,
   Layers,
   Lock,
@@ -25,13 +24,11 @@ import {
   Sparkles,
   Trash2,
   Undo2,
-  X,
 } from 'lucide-react'
 import { Button, Checkbox, Confirm, Empty, IconButton, Menu, Notice, Skeleton, Tabs, toast, type MenuEntry } from '../../ui'
 import {
   batchDeleteMemories,
   deleteMemory,
-  exportLearnerDnaSkill,
   getMemoryCompactionOverview,
   listMemories,
   listMemoryConflicts,
@@ -52,6 +49,7 @@ import {
   confidenceLabel,
   groupMemories,
   isUserFacing,
+  isUserFacingCompactionProposal,
   isUserFacingConflict,
   readableMemoryValue,
   sourceLabel,
@@ -71,6 +69,7 @@ function tabToView(tab: string | null): MemoryView {
 }
 
 export function MemoryPage() {
+  const en = useLocaleStore(st => st.locale) === 'en-US'
   const qc = useQueryClient()
   const list = useQuery({ queryKey: qk.memories, queryFn: listMemories, staleTime: 30_000 })
   const conflicts = useQuery({ queryKey: qk.memoryConflicts, queryFn: listMemoryConflicts, staleTime: 30_000 })
@@ -92,7 +91,6 @@ export function MemoryPage() {
   const [editing, setEditing] = useState<MemoryItem | null>(null)
   const [removing, setRemoving] = useState<{ id: number; label?: string } | null>(null)
   const [learning, setLearning] = useState(false)
-  const [exportingSkill, setExportingSkill] = useState(false)
   const [scanningCompaction, setScanningCompaction] = useState(false)
   const [scanSummary, setScanSummary] = useState<MemoryCompactionScanResponse | null>(null)
   const [compactionExpanded, setCompactionExpanded] = useState<boolean | null>(null)
@@ -118,7 +116,9 @@ export function MemoryPage() {
   const active = useMemo(() => items.filter(m => viewOf(m) === 'active'), [items])
   const archive = useMemo(() => items.filter(m => viewOf(m) === 'archive'), [items])
   const pendingCount = staged.length + conflictList.length
-  const pendingCompactionCount = (compaction.data?.proposals ?? []).filter(p => p.status === 'pending').length
+  const pendingCompactionCount = (compaction.data?.proposals ?? []).filter(
+    p => p.status === 'pending' && isUserFacingCompactionProposal(p),
+  ).length
   const isCompactionExpanded = compactionExpanded ?? pendingCompactionCount > 0
 
   const currentTabIds = useMemo(() => {
@@ -343,42 +343,18 @@ export function MemoryPage() {
       <header className={s.head}>
         <div>
           <h1 className={s.title}>长期记忆</h1>
-          <p className={s.lead}>
-            教练会在日常学习中自动记住你的习惯与偏好；只有影响方向的关键变动或说法冲突，才会请你决定。
-            {!loading && !list.isError && (
-              <>
-                {' '}当前已记住 <strong>{active.length}</strong> 条
-                {pendingCount > 0 && (
-                  <>
-                    ，<strong>{pendingCount}</strong> 项关键变动等你拍板
-                  </>
-                )}
-                。
-              </>
-            )}
-          </p>
+          {!loading && !list.isError && (
+            <p className={s.lead}>
+              已记住 <strong>{active.length}</strong> 条
+              {pendingCount > 0 && (
+                <>
+                  {' '}· <strong>{pendingCount}</strong> 项待确认
+                </>
+              )}
+            </p>
+          )}
         </div>
         <div className={s.headActions}>
-          <Button
-            size="sm"
-            variant="secondary"
-            icon={<Download />}
-            loading={exportingSkill}
-            onClick={async () => {
-              if (exportingSkill) return
-              setExportingSkill(true)
-              try {
-                const file = await exportLearnerDnaSkill()
-                toast.success(tr('已导出个人学习 DNA (SKILL.md)'), { description: file })
-              } catch (err) {
-                toast.error(getApiErrorMessage(err, tr('导出学习 DNA 失败，请稍后重试')))
-              } finally {
-                setExportingSkill(false)
-              }
-            }}
-          >
-            {tr('导出学习 DNA')}
-          </Button>
           <Menu
             items={[
               {
@@ -397,7 +373,7 @@ export function MemoryPage() {
               },
             ]}
             trigger={
-              <IconButton label={tr('更多操作')}>
+              <IconButton label={tr('更多操作')} noTooltip>
                 <MoreHorizontal />
               </IconButton>
             }
@@ -458,8 +434,12 @@ export function MemoryPage() {
           {pendingCount === 0 && pendingCompactionCount === 0 ? (
             <Empty
               icon={<Brain />}
-              title="暂时没有需要你拍板的变动"
-              body="常规学习偏好与习惯会自动沉淀生效；只有涉及长期方向变化或新旧说法冲突时，才会出现在这里。"
+              title={en ? 'No conflicting memories need your call' : '当前没有需要你拍板的矛盾记忆'}
+              body={
+                en
+                  ? 'Routine habits and similar memories are silently organized in the background; only genuine contradictions surface here.'
+                  : '常规习惯与相似记忆已在后台静默整理，只有真正出现新旧矛盾时，才会在这里请你拍板。'
+              }
             />
           ) : pendingCount === 0 ? null : (
             <>
@@ -555,7 +535,6 @@ export function MemoryPage() {
                   : { key: 'lock', label: '锁定，不许自动改写', icon: <Lock />, onSelect: () => void setFlag(m, { is_locked: 1 }, '已锁定') },
                 { key: 'source', label: '查看来源', icon: <History />, onSelect: () => setProvenance(m) },
                 { key: 'sep', type: 'separator' },
-                { key: 'ignore', label: '先不用这条', icon: <X />, onSelect: () => void setFlag(m, { status: 'ignored' }, '教练不会再参考这条') },
                 { key: 'delete', label: '删除', icon: <Trash2 />, tone: 'danger', onSelect: () => setRemoving({ id: m.id }) },
               ]}
             />
@@ -598,7 +577,7 @@ export function MemoryPage() {
         onOpenChange={v => !v && setRemoving(null)}
         tone="danger"
         title="删除这条记忆？"
-        description="删除后教练不再知道这件事，它的变化记录也会一起删除。只是暂时不想用的话，可以选择“先不用这条”。"
+        description="删除后教练不再参考这条记忆，它的变化记录也会一起清除。"
         confirmLabel="删除"
         onConfirm={async () => {
           if (!removing) return
@@ -812,7 +791,7 @@ function GroupedLedger({
                   <Menu
                     items={menuFor(m)}
                     trigger={
-                      <IconButton label="操作" size="sm" disabled={busy[m.id]}>
+                      <IconButton label="操作" size="sm" disabled={busy[m.id]} noTooltip>
                         <MoreHorizontal />
                       </IconButton>
                     }
@@ -849,6 +828,11 @@ function Ledger({
       {items.map(m => {
         const st = stateOf(m)
         const selected = selectedIds.has(m.id)
+        const isCrossChapterAutoHabit =
+          st === 'active' &&
+          m.confirmed_by === 'auto' &&
+          (m.category === 'style' || m.category === 'habit' || m.category === 'preference') &&
+          m.memory_type !== 'episodic'
         return (
           <li
             key={m.id}
@@ -875,6 +859,14 @@ function Ledger({
               <p className={s.value}>{readableMemoryValue(m)}</p>
               <div className={s.meta}>
                 {st !== 'active' && <span style={{ fontWeight: 560 }}>{STATE_META[st].label}</span>}
+                {isCrossChapterAutoHabit && (
+                  <span
+                    className={s.autoHabitBadge}
+                    title={tr('该习惯已跨章节自动生效，不需要时可在右侧菜单选择「删除」')}
+                  >
+                    {tr('跨章自动沿用')}
+                  </span>
+                )}
                 <span>{confidenceLabel(m.confidence)}</span>
                 <span>{m.source_type === 'sleep_consolidation' ? `睡眠整理 · ${String(m.source_id ?? '').split(':')[1] ?? ''}` : sourceLabel(m.source_type)}</span>
                 {m.last_seen_at && <span>{shortDate(m.last_seen_at)}</span>}

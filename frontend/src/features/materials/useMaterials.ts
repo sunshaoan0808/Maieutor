@@ -4,25 +4,42 @@ import {
   createMaterial,
   deleteMaterial,
   getMaterial,
+  getMaterialSortPreferences,
   importMaterialFromUrl,
   listMaterialChapters,
   listMaterials,
+  remapMaterialSortPreferences,
   searchMaterials,
   updateMaterial,
+  updateMaterialSortPreference,
   uploadMaterial,
   uploadMaterialArchive,
   uploadMaterialAsset,
   type MaterialItem,
+  type MaterialSortMode,
+  type MaterialSortPreferences,
 } from '../../services/materialApi'
 import { batchUpdateProjectMaterials, listProjects } from '../../services/conversationApi'
 import { retryRetrievalProjection } from '../../services/aiSettingsApi'
 import { startLearningPipeline } from '../../services/learningApi'
 import { getRagHealth } from '../../services/ragApi'
 import { getApiErrorMessage } from '../../services/apiClient'
+import { useAuthStore } from '../../stores/authStore'
 import { toast } from '../../ui/toast'
 import { qk } from '../../app/queryClient'
 import { checkArchiveUpload, checkUpload, displayTitle, isArchiveFile, isImageFile, MAX_IMAGE_UPLOAD_MB, MAX_UPLOAD_MB } from './materialModel'
-import { buildMaterialTitle, FOLDER_SEP, formatUploadTitle, isIgnoredPath, MAX_DROPPED_FILES, normalizeFolderPath, parseMaterialPath, type CollectedUploadFile } from './folderDrop'
+import {
+  buildMaterialTitle,
+  DEFAULT_MATERIAL_SORT_MODE,
+  FOLDER_SEP,
+  formatUploadTitle,
+  isIgnoredPath,
+  isMaterialSortMode,
+  MAX_DROPPED_FILES,
+  normalizeFolderPath,
+  parseMaterialPath,
+  type CollectedUploadFile,
+} from './folderDrop'
 import {
   useMaterialUploadStore,
   type FailedUploadItem,
@@ -105,6 +122,101 @@ function hasIndexingMaterial(items: MaterialItem[] | undefined): boolean {
 
 const detailKey = (id: number) => ['materials', 'detail', id] as const
 const chaptersKey = (id: number) => ['materials', id, 'chapters'] as const
+
+const DEFAULT_SORT_PREFERENCES: MaterialSortPreferences = {
+  default_sort: DEFAULT_MATERIAL_SORT_MODE,
+  folder_sorts: {},
+}
+
+function normalizeSortPreferences(raw: unknown): MaterialSortPreferences {
+  if (!raw || typeof raw !== 'object') {
+    return { default_sort: DEFAULT_MATERIAL_SORT_MODE, folder_sorts: {} }
+  }
+  const obj = raw as Record<string, unknown>
+  const defaultSort = isMaterialSortMode(obj.default_sort)
+    ? obj.default_sort
+    : DEFAULT_MATERIAL_SORT_MODE
+  const folderSorts: Record<string, MaterialSortMode> = {}
+  if (obj.folder_sorts && typeof obj.folder_sorts === 'object') {
+    for (const [key, val] of Object.entries(obj.folder_sorts as Record<string, unknown>)) {
+      const cleanKey = normalizeFolderPath(key)
+      if (cleanKey && isMaterialSortMode(val)) {
+        folderSorts[cleanKey] = val
+      }
+    }
+  }
+  return { default_sort: defaultSort, folder_sorts: folderSorts }
+}
+
+function readCachedSortPreferences(storageKey: string): MaterialSortPreferences {
+  try {
+    const raw = window.localStorage.getItem(storageKey)
+    if (!raw) return { default_sort: DEFAULT_MATERIAL_SORT_MODE, folder_sorts: {} }
+    return normalizeSortPreferences(JSON.parse(raw))
+  } catch {
+    return { default_sort: DEFAULT_MATERIAL_SORT_MODE, folder_sorts: {} }
+  }
+}
+
+function writeCachedSortPreferences(storageKey: string, prefs: MaterialSortPreferences): void {
+  try {
+    window.localStorage.setItem(storageKey, JSON.stringify(prefs))
+  } catch {
+    /* ignore storage errors */
+  }
+}
+
+function applySortPreferenceUpdate(
+  prev: MaterialSortPreferences,
+  folderPath: string,
+  sortMode: MaterialSortMode | 'inherit' | null,
+): MaterialSortPreferences {
+  const cleanFolder = normalizeFolderPath(folderPath)
+  const nextFolderSorts = { ...prev.folder_sorts }
+  if (!cleanFolder) {
+    const nextDefault =
+      sortMode === 'inherit' || sortMode === null || !isMaterialSortMode(sortMode)
+        ? DEFAULT_MATERIAL_SORT_MODE
+        : sortMode
+    return { default_sort: nextDefault, folder_sorts: nextFolderSorts }
+  }
+  if (sortMode === 'inherit' || sortMode === null) {
+    delete nextFolderSorts[cleanFolder]
+  } else if (isMaterialSortMode(sortMode)) {
+    nextFolderSorts[cleanFolder] = sortMode
+  }
+  return { default_sort: prev.default_sort, folder_sorts: nextFolderSorts }
+}
+
+function applySortPreferencesRemap(
+  prev: MaterialSortPreferences,
+  oldPath: string,
+  newPath: string | null,
+): MaterialSortPreferences {
+  const cleanOld = normalizeFolderPath(oldPath)
+  if (!cleanOld) return prev
+  const cleanNew = newPath ? normalizeFolderPath(newPath) : ''
+  const prefix = `${cleanOld}${FOLDER_SEP}`
+  const nextFolderSorts: Record<string, MaterialSortMode> = {}
+  const remapped: Array<[string, MaterialSortMode]> = []
+
+  for (const [key, mode] of Object.entries(prev.folder_sorts)) {
+    if (key === cleanOld) {
+      if (cleanNew) remapped.push([cleanNew, mode])
+    } else if (key.startsWith(prefix)) {
+      if (cleanNew) {
+        const suffix = key.slice(prefix.length)
+        remapped.push([`${cleanNew}${FOLDER_SEP}${suffix}`, mode])
+      }
+    } else {
+      nextFolderSorts[key] = mode
+    }
+  }
+  for (const [mappedKey, mode] of remapped) {
+    nextFolderSorts[mappedKey] = mode
+  }
+  return { default_sort: prev.default_sort, folder_sorts: nextFolderSorts }
+}
 
 export function useMaterialDetail(id: number | null) {
   const detail = useQuery({
@@ -258,6 +370,8 @@ function isLikelyCompanionAssetDir(imgDir: string, docDir: string): boolean {
 export function useMaterialsLibrary(options: { subscribeUploadBatch?: boolean } = {}) {
   const subscribeUploadBatch = options.subscribeUploadBatch !== false
   const qc = useQueryClient()
+  const userId = useAuthStore(st => st.user?.id)
+  const sortStorageKey = `mx.materials.sort.${userId ?? 'anon'}`
   const pollStateRef = useRef<IndexingPollState>(createIndexingPollState())
   const list = useQuery({
     queryKey: qk.materials,
@@ -266,6 +380,19 @@ export function useMaterialsLibrary(options: { subscribeUploadBatch?: boolean } 
     refetchInterval: query =>
       nextIndexingPollDelay(hasIndexingMaterial(query.state.data), query.state.dataUpdatedAt, pollStateRef.current),
   })
+  const sortPreferencesQuery = useQuery({
+    queryKey: qk.materialSortPreferences,
+    queryFn: async () => {
+      const serverPrefs = normalizeSortPreferences(await getMaterialSortPreferences())
+      writeCachedSortPreferences(sortStorageKey, serverPrefs)
+      return serverPrefs
+    },
+    initialData: () => readCachedSortPreferences(sortStorageKey),
+    initialDataUpdatedAt: 0,
+    staleTime: 60_000,
+    retry: false,
+  })
+  const sortPreferences = sortPreferencesQuery.data ?? DEFAULT_SORT_PREFERENCES
   const projects = useQuery({ queryKey: qk.projects, queryFn: listProjects, staleTime: 60_000 })
   const rag = useQuery({ queryKey: ['rag', 'health'], queryFn: getRagHealth, staleTime: 60_000, retry: false })
   const uploads = useMaterialUploadStore(state => state.uploads)
@@ -823,7 +950,8 @@ export function useMaterialsLibrary(options: { subscribeUploadBatch?: boolean } 
       await deleteMaterial(m.id)
       qc.setQueryData<MaterialItem[]>(qk.materials, prev => (prev ?? []).filter(x => x.id !== m.id))
       qc.removeQueries({ queryKey: detailKey(m.id) })
-      // Deleting a material also removes its goals, chapters and tasks.
+      // Deleting a material preserves goals and tasks, but clears any linked
+      // material_id/material_title on those goals; refresh goals cache so UI updates.
       void qc.invalidateQueries({ queryKey: ['goals'] })
       void qc.invalidateQueries({ queryKey: qk.dashboard })
       void qc.invalidateQueries({ queryKey: ['rag', 'health'] })
@@ -1025,6 +1153,7 @@ export function useMaterialsLibrary(options: { subscribeUploadBatch?: boolean } 
       }
       if (deleted.size > 0) {
         qc.setQueryData<MaterialItem[]>(qk.materials, prev => (prev ?? []).filter(x => !deleted.has(x.id)))
+        void qc.invalidateQueries({ queryKey: ['goals'] })
         void qc.invalidateQueries({ queryKey: qk.projects })
         void qc.invalidateQueries({ queryKey: qk.dashboard })
         void qc.invalidateQueries({ queryKey: ['rag', 'health'] })
@@ -1038,10 +1167,68 @@ export function useMaterialsLibrary(options: { subscribeUploadBatch?: boolean } 
     [qc],
   )
 
+  const setSortPreference = useCallback(
+    async (folderPath: string, sortMode: MaterialSortMode | 'inherit' | null): Promise<MaterialSortPreferences> => {
+      const cleanFolder = normalizeFolderPath(folderPath)
+      const previous = normalizeSortPreferences(
+        qc.getQueryData<MaterialSortPreferences>(qk.materialSortPreferences) ??
+          readCachedSortPreferences(sortStorageKey),
+      )
+      const optimistic = applySortPreferenceUpdate(previous, cleanFolder, sortMode)
+      await qc.cancelQueries({ queryKey: qk.materialSortPreferences })
+      qc.setQueryData<MaterialSortPreferences>(qk.materialSortPreferences, optimistic)
+      writeCachedSortPreferences(sortStorageKey, optimistic)
+      try {
+        const updated = normalizeSortPreferences(
+          await updateMaterialSortPreference(cleanFolder, sortMode),
+        )
+        qc.setQueryData<MaterialSortPreferences>(qk.materialSortPreferences, updated)
+        writeCachedSortPreferences(sortStorageKey, updated)
+        return updated
+      } catch (error) {
+        qc.setQueryData<MaterialSortPreferences>(qk.materialSortPreferences, previous)
+        writeCachedSortPreferences(sortStorageKey, previous)
+        toast.error(getApiErrorMessage(error, '保存排序方式失败'))
+        return previous
+      }
+    },
+    [qc, sortStorageKey],
+  )
+
+  const remapSortPreferences = useCallback(
+    async (oldPath: string, newPath: string | null): Promise<void> => {
+      const cleanOld = normalizeFolderPath(oldPath)
+      if (!cleanOld) return
+      const cleanNew = newPath ? normalizeFolderPath(newPath) : null
+      const previous = normalizeSortPreferences(
+        qc.getQueryData<MaterialSortPreferences>(qk.materialSortPreferences) ??
+          readCachedSortPreferences(sortStorageKey),
+      )
+      const optimistic = applySortPreferencesRemap(previous, cleanOld, cleanNew)
+      await qc.cancelQueries({ queryKey: qk.materialSortPreferences })
+      qc.setQueryData<MaterialSortPreferences>(qk.materialSortPreferences, optimistic)
+      writeCachedSortPreferences(sortStorageKey, optimistic)
+      try {
+        const updated = normalizeSortPreferences(
+          await remapMaterialSortPreferences(cleanOld, cleanNew),
+        )
+        qc.setQueryData<MaterialSortPreferences>(qk.materialSortPreferences, updated)
+        writeCachedSortPreferences(sortStorageKey, updated)
+      } catch {
+        // Keep optimistic remapped cache if offline so renamed/deleted folders stay coherent.
+      }
+    },
+    [qc, sortStorageKey],
+  )
+
   return {
     list,
     projects,
     rag,
+    sortPreferences,
+    sortPreferencesQuery,
+    setSortPreference,
+    remapSortPreferences,
     uploads,
     uploadBatch,
     dismissUploadBatch,

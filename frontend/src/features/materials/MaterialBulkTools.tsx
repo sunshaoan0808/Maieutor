@@ -164,7 +164,7 @@ export function MaterialBulkTools({
         onOpenChange={setConfirmDelete}
         tone="danger"
         title={`删除选中的 ${selectedIds.length} 份资料？`}
-        description="删除后将同步清理对应的检索索引，且无法恢复。"
+        description="删除后将同步清理对应的检索索引和章节，无法恢复。你的笔记、学习目标和任务都会保留。"
         confirmLabel="确认删除"
         onConfirm={runBatchDelete}
       />

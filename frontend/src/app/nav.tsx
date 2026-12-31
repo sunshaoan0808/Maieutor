@@ -5,7 +5,7 @@ import {
   Brain,
   ChartNoAxesColumn,
   CircleX,
-  Compass,
+  Dna,
   FileText,
   GraduationCap,
   Grid3x3,
@@ -16,7 +16,6 @@ import {
   MessagesSquare,
   Sparkles,
   Store,
-  NotebookPen,
   Sunrise,
   Timer,
   Waypoints,
@@ -28,6 +27,7 @@ import {
  *   更多: 教练 / 世界 / 番茄钟 / 洞察
  * 路线 / 计划 / 目标 收拢在课程详情页的 tabs 里（/roadmap、/plans、/goals
  * 保留为兼容重定向）；/review、/pomodoro 等后端深链路径继续可用。
+ * 洞察 tabs: 学习报告 / 知识星图 / 学习 DNA / 长期记忆。
  */
 
 export type BadgeKey = 'reviewDue' | 'memoryPending'
@@ -98,6 +98,7 @@ export const MORE_NAV: NavEntry[] = [
     tabs: [
       { path: '/eda', get label() { return tr('学习报告') }, icon: <ChartNoAxesColumn />, match: ['/profile'], keywords: 'report 报告 画像' },
       { path: '/graph', get label() { return tr('知识星图') }, icon: <Waypoints />, match: ['/mastery', '/knowledge-lab'], keywords: 'graph mastery 图谱 掌握 关系 概念' },
+      { path: '/dna', get label() { return tr('学习 DNA') }, icon: <Dna />, keywords: 'dna 画像 认知 风格 盲区 思维' },
       { path: '/memory', get label() { return tr('长期记忆') }, icon: <Brain />, keywords: 'memory 记忆 确认' },
     ],
   },
@@ -115,10 +116,8 @@ export const PAGE_DESTINATIONS: Array<{ path: string; label: string; icon: React
 /** Secondary destinations reachable from pages and the command palette. */
 export const EXTRA_DESTINATIONS: Array<{ path: string; label: string; icon: ReactNode; keywords?: string }> = [
   { path: '/roadmap?tab=materials', get label() { return tr('资料掌握谱') }, icon: <Grid3x3 />, keywords: 'mastery 掌握 章节 热图' },
-  { path: '/agent', get label() { return tr('教练工作台') }, icon: <Compass />, keywords: 'agent 自主 建议 kernel' },
   { path: '/eda#profile', get label() { return tr('学习画像') }, icon: <ChartNoAxesColumn />, keywords: 'profile 画像 能力 薄弱' },
   { path: '/eda?tab=intervention', get label() { return tr('今天的状态检查') }, icon: <ChartNoAxesColumn />, keywords: 'intervention 干预 提醒 风险' },
-  { path: '/knowledge-lab', label: 'Knowledge Lab', icon: <NotebookPen />, keywords: 'claim 知识 图谱 lab' },
 ]
 
 function matches(pathname: string, prefix: string): boolean {

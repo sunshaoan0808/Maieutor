@@ -39,6 +39,7 @@ import { parseServerTime, shortDate } from '../../lib/dates'
 import { Page, PageHeader } from '../../ui'
 import { AnswerReveal, RecallGrades, gradeForKey, recallStyles, useRecallAnswer, useRecallCardSwipe } from './Recall'
 import { ConceptLineageBar, honestMetaOf } from './ConceptLineageBar'
+import { RetestIntervalBadge } from '../learning/RetestIntervalBadge'
 import { STATUS_META, type MasteryStatus } from '../wrong/wrongModel'
 import s from './review.module.css'
 import { nextReviewLabel, reviewSummary } from './reviewFeedback'
@@ -202,7 +203,6 @@ export function ReviewPage() {
       <PageHeader
         kicker={<><BookOpenCheck aria-hidden />错题主动回忆</>}
         title="错题复习"
-        lead="先别看答案。用自己的话把记得的说出来，再对照答案给自己打分，间隔会据此调整。"
         actions={
           list.length > 0 && (
             <Button variant="primary" icon={<BookOpen />} onClick={() => setSession(list)}>
@@ -313,6 +313,7 @@ export function ReviewPage() {
                     <span>{t.item_type === 'chapter' ? '章节复习' : '错题复习'}</span>
                     {t.chapter_title && t.chapter_title !== t.content && <span>{t.chapter_title}</span>}
                     <Badge tone={honest.tone}>{honest.label}</Badge>
+                    {t.retest_status && <RetestIntervalBadge status={t.retest_status} compact />}
                     {t.wrong_count > 0 && <span>错过 {t.wrong_count} 次</span>}
                     <span data-overdue={overdue || undefined}>{relative(next)}</span>
                   </span>

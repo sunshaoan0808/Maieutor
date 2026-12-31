@@ -25,6 +25,7 @@ const desktopPreferencesMock = vi.hoisted(() => ({
 
 vi.mock('../services/desktopPreferences', () => desktopPreferencesMock)
 
+import { queryClient, qk } from '../app/queryClient'
 import { setApiSessionUser } from '../services/sessionScope'
 import {
   POMODORO_BACKGROUND_PREFERENCE_KEY,
@@ -547,5 +548,64 @@ describe('pomodoro desktop reminder sync', () => {
       expect(legacyNeon.has(item.color.toUpperCase())).toBe(false)
       expect(item.color).toMatch(/^#[0-9A-Fa-f]{6}$/)
     }
+  })
+
+  it('syncs a Coach-started focus timer immediately and stays idempotent on duplicate same-ID calls', () => {
+    const invalidateSpy = vi.spyOn(queryClient, 'invalidateQueries')
+    const startedAtIso = new Date().toISOString()
+
+    usePomodoroStore.getState().syncStartedFromCoach({
+      id: 901,
+      task_name: '深入复习操作系统虚拟内存',
+      duration: 45,
+      task_id: 18,
+      started_at: startedAtIso,
+    })
+
+    const state = usePomodoroStore.getState()
+    expect(state).toMatchObject({
+      isRunning: true,
+      isPaused: false,
+      timerMode: 'focus',
+      currentBackendId: 901,
+      currentTask: '深入复习操作系统虚拟内存',
+      currentTaskId: 18,
+      duration: 45,
+      focusDuration: 45,
+      remainingTime: 45 * 60,
+      pausedAt: null,
+      pausedTotalMs: 0,
+      needsOvertimeConfirm: false,
+      backendOnline: true,
+      lastSyncError: null,
+    })
+    expect(state.startedAt).toBe(Date.now())
+    expect(reminderMock.setPomodoroReminder).toHaveBeenCalledTimes(1)
+    expect(reminderMock.setPomodoroReminder).toHaveBeenCalledWith(expect.objectContaining({
+      taskName: '深入复习操作系统虚拟内存',
+      mode: 'focus',
+    }))
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: qk.pomodoroDaily(7) })
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: qk.dayProgress })
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['today'] })
+
+    // Advance 30 seconds, tick, and replay the exact same Coach pomodoro event
+    const originalStartedAt = state.startedAt
+    vi.advanceTimersByTime(30_000)
+    usePomodoroStore.getState().tick()
+    expect(usePomodoroStore.getState().remainingTime).toBe(45 * 60 - 30)
+
+    usePomodoroStore.getState().syncStartedFromCoach({
+      id: 901,
+      task_name: '深入复习操作系统虚拟内存',
+      duration: 45,
+      task_id: 18,
+      started_at: startedAtIso,
+    })
+
+    expect(usePomodoroStore.getState().remainingTime).toBe(45 * 60 - 30)
+    expect(usePomodoroStore.getState().startedAt).toBe(originalStartedAt)
+    expect(reminderMock.setPomodoroReminder).toHaveBeenCalledTimes(1)
+    invalidateSpy.mockRestore()
   })
 })

@@ -135,8 +135,8 @@ async def test_real_dispatch_preserves_owner_evidence_review_and_draft_boundarie
 
     turn = await add_turn(factory, cid, 'Remember: I prefer short lessons')
     name, args = explicit_coach_action('Remember: I prefer short lessons')
-    with pytest.raises(ValueError, match='explicit_remember_request_required'):
-        await dispatcher(turn)(name, {**args, 'value': 'short lessons'})
+    with pytest.raises(ValueError, match='memory_value_must_appear_in_user_statement'):
+        await dispatcher(turn)(name, {**args, 'value': 'I own ten million dollars'})
     with pytest.raises(ValueError, match='conversation_not_owned'):
         await dispatcher(turn, other)(name, args)
     with pytest.raises(ValueError, match='web_search_disabled'):

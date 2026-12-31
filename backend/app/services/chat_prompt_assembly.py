@@ -157,6 +157,7 @@ class _ChatPromptParts:
     persona_prompt: str = ""
     learner_dna_block: str = ""
     distilled_index_hint: str = ""
+    behavior_focus_block: str = ""
     conversation_digest: str = ""
     constraints: TurnIntent | None = None
     session_state_revision: int | None = None
@@ -185,8 +186,8 @@ _EXPLANATION_ONLY = re.compile(
     r'\b(?:just explain|only explain|just the answer|show me an example)\b', re.I,
 )
 _OTHER_OPERATION = re.compile(
-    r'笔记|记住|保存|记录|复习|计划|安排|日程|目标|导图|脑图|思维图|图谱|错题|卡片|进度|评分|修改|创建|任务|待办|'
-    r'\b(?:save|remember|note|plan|schedule|review|map|mindmap|grade|record|progress|task|todo)\b', re.I,
+    r'笔记|记住|记忆|保存|记录|复习|计划|安排|日程|目标|导图|脑图|思维图|图谱|错题|卡片|进度|评分|修改|创建|任务|待办|'
+    r'\b(?:save|remember|memory|note|plan|schedule|review|map|mindmap|grade|record|progress|task|todo)\b', re.I,
 )
 
 
@@ -210,12 +211,14 @@ def _lesson_turn_policy(message: str, parts: _ChatPromptParts | None, *, block_q
     turn = (parts and parts.g7_turn) or turn_metadata(None, intent.cleaned_text)
     if turn.override == 'keep_current' and _DEMO_FIRST.search(intent.cleaned_text):
         turn.override = 'worked_example_first'
-    if intent.intent == 'stop':
+    has_operation = bool(_OTHER_OPERATION.search(intent.cleaned_text))
+    has_operation_raw = bool(_OTHER_OPERATION.search(message or ''))
+    if intent.intent == 'stop' and not has_operation_raw:
         move = 'pause'
     elif move != 'pause' and ((session or {}).get('recommended_next_step') or {}).get('kind') == 'take_retest':
         move = 'independent_check'
     elif move not in RESTRICTED_TOOL_MOVES:
-        if intent.direct_style:
+        if intent.direct_style and not has_operation:
             move = 'answer_directly'
         elif turn.override == 'worked_example_first':
             move = 'worked_example'
@@ -291,9 +294,7 @@ def _lesson_turn_policy(message: str, parts: _ChatPromptParts | None, *, block_q
 
 
 def _controlled_lesson_reply(body, parts, policy, locale):
-    """No free-form response can precede a pause or expose a bound assessment."""
-    if policy['teaching_move'] == 'pause':
-        return 'Let’s stop here for today.' if locale == 'en-US' else '好，今天先停在这里。'
+    """Only a server-bound formal independent retest can intercept before the model."""
     if policy['teaching_move'] != 'independent_check':
         return None
     if not (body.conversation_id or body.study_session_id or body.image_data or body.material_ids or body.material_id
@@ -385,9 +386,11 @@ def _infer_turn_teaching_move(
 
     if not move:
         turn = intent or parse_turn_constraints(message or "")
-        if turn.direct_style and turn.intent != 'stop':
+        has_operation = bool(_OTHER_OPERATION.search(turn.cleaned_text))
+        has_operation_raw = bool(_OTHER_OPERATION.search(message or ""))
+        if turn.direct_style and turn.intent != 'stop' and not has_operation:
             move, allow_questions = "answer_directly", 0
-        elif turn.intent == "stop" or turn.available_minutes == 0:
+        elif (turn.intent == "stop" and not has_operation_raw) or turn.available_minutes == 0:
             move, allow_questions = "pause", 0
         elif turn.requests_practice:
             move, allow_questions = 'active_recall', 1
@@ -829,7 +832,7 @@ def assemble_chat_prompt_with_budget(
             else COACH_PRACTICE_INSTRUCTIONS_NO_TOOLS
         )
     if effective_practice_text:
-        if restricted_move or inferred['demonstration'] or inferred['self_directed'] or inferred['explanation_only']:
+        if restricted_move or inferred['demonstration']:
             record_policy_drop(
                 "practice_feedback_instructions",
                 2,
@@ -852,7 +855,7 @@ def assemble_chat_prompt_with_budget(
             )
 
     if parts.tool_guidance_block and parts.tool_guidance_block.strip():
-        if supports_tools and not restricted_move and effective_allow_q and not inferred['explanation_only']:
+        if supports_tools and not restricted_move and effective_allow_q:
             fragments.append(
                 PromptFragment(
                     name="tool_guidance",
@@ -1116,6 +1119,23 @@ def assemble_chat_prompt_with_budget(
             )
         )
 
+    if (
+        parts.behavior_focus_block
+        and parts.behavior_focus_block.strip()
+        and effective_move not in ("pause", "independent_check", "independent_evidence_check")
+    ):
+        fragments.append(
+            PromptFragment(
+                name="coach_behavior_and_focus",
+                tier=2,
+                source="coach:behavior_focus_bridge",
+                content=parts.behavior_focus_block.strip(),
+                truncatable=True,
+                required=False,
+                min_tokens=20,
+            )
+        )
+
     if (effective_move == 'exploratory_discussion' and not inferred['explanation_scope'] and parts.chat_mode in ('coach', 'normal')
             and parts.project_id is None and not parts.skill_appendix and not parts.is_custom_mode_prompt):
         fragments.append(PromptFragment(
@@ -1138,19 +1158,16 @@ def assemble_chat_prompt_with_budget(
     elif (
         not restricted_move
         and 'load_skill' in enabled_tool_names
-        and not inferred['self_directed']
         and not parts.skill_appendix
     ):
-        from app.services.explanation_scope import suppresses_visual
-        if not suppresses_visual(parts.message):
-            fragments.append(PromptFragment(
-                name='interactive_card_guidance', tier=protected_ux_tier, source='presentation:interactive_card',
-                content=(
-                    '当本轮概念涉及多变量公式、比例拆解、参数敏感度或动态对比，且动手试算能显著加深理解时，'
-                    '可自主调用 load_skill("interactive_card") 在完整讲解后附一张轻交互卡片；纯文字已够清晰时不必硬加。'
-                ),
-                truncatable=True, required=False,
-            ))
+        fragments.append(PromptFragment(
+            name='interactive_card_guidance', tier=protected_ux_tier, source='presentation:interactive_card',
+            content=(
+                '当本轮概念涉及多变量公式、比例拆解、参数敏感度或动态对比，且动手试算能显著加深理解时，'
+                '可自主调用 load_skill("interactive_card") 在完整讲解后附一张轻交互卡片；纯文字已够清晰时不必硬加。'
+            ),
+            truncatable=True, required=False,
+        ))
 
     assembler = PromptAssembler(
         default_token_budget=system_budget,

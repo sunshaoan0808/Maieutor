@@ -70,6 +70,12 @@
   color: var(--mx-danger);
 }
 
+.counterfactualRow {
+  display: flex;
+  align-items: center;
+  padding-top: 0.125rem;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .card {
     animation: none !important;

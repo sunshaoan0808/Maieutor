@@ -3,7 +3,7 @@ import { Check, Code2, Copy, Download, Eye, Loader2, Maximize2, Minimize2, Noteb
 import DOMPurify from 'dompurify'
 import { tr } from '../i18n'
 import { requestInsertBlockToNotes, useBlockHeaderDrag, type ChatDraggableBlock } from '../lib/chatBlockDrag'
-import { MermaidCanvas, MindmapLayoutSwitch } from './DiagramControls'
+import { MermaidCanvas, MindmapLayoutSwitch, type MermaidCanvasHandle } from './DiagramControls'
 import { toast } from './toast'
 import {
   MindmapCanvas,
@@ -12,6 +12,7 @@ import {
   looksLikeAsciiTree,
   normalizeAsciiTreeToMindmap,
   parseMermaidMindmapWithMeta,
+  type MindmapCanvasHandle,
   type MindmapLayoutMode,
   type MindmapNode,
   type MindmapRelation,
@@ -430,7 +431,7 @@ export function RichVisualBlock({
   const [copied, setCopied] = useState(false)
   const [expanded, setExpanded] = useState(false)
   const [toolsOpen, setToolsOpen] = useState(false)
-  const canvasRef = useRef<{ fitView: () => void }>(null)
+  const canvasRef = useRef<MindmapCanvasHandle | MermaidCanvasHandle | null>(null)
   const iframeRef = useRef<HTMLIFrameElement>(null)
   const [svg, setSvg] = useState<string>('')
   const [collapsedIds, setCollapsedIds] = useState<Set<string>>(() => new Set())
@@ -885,7 +886,7 @@ export function RichVisualBlock({
                 sandbox="allow-scripts"
                 referrerPolicy="no-referrer"
                 className={s.iframe}
-                style={{ height: expanded ? 'calc(100vh - 76px)' : `${frameHeight}px` }}
+                style={{ height: expanded ? 'calc(100dvh - 76px)' : `${frameHeight}px` }}
               />
             ) : (
               <div className={s.loading}>{tr('当前环境不支持沙箱预览，请切换到源码查看')}</div>

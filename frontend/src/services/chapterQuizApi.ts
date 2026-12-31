@@ -1,5 +1,22 @@
 import { apiFetch, ApiRequestError } from './apiClient'
 import type { ChapterProgressSnapshot, FeedbackComparison } from './learningApi'
+import type { P1ScaffoldHint } from './questionDistillationApi'
+
+export interface ChapterQuizQuestion {
+  index: number
+  question: string
+  question_source_id?: number | null
+  parent_source_id?: number | null
+  is_variant?: boolean
+  goal?: string | null
+  changed_conditions?: string[]
+  kept_conditions?: string[]
+  expected_shift?: string | null
+  grading_mode?: string | null
+  dispute_state?: string | null
+  dispute_note?: string | null
+  scaffold_hint?: P1ScaffoldHint | null
+}
 
 export interface ChapterQuizItem {
   index: number
@@ -10,6 +27,16 @@ export interface ChapterQuizItem {
   verdict: 'correct' | 'partial' | 'wrong'
   score: number
   concept_id: number | null
+  question_source_id?: number | null
+  parent_source_id?: number | null
+  is_variant?: boolean
+  goal?: string | null
+  changed_conditions?: string[]
+  kept_conditions?: string[]
+  expected_shift?: string | null
+  grading_mode?: string | null
+  dispute_state?: string | null
+  dispute_note?: string | null
 }
 export interface ChapterQuiz {
   id: number
@@ -18,7 +45,7 @@ export interface ChapterQuiz {
   study_session_id: number | null
   chapter_title: string
   status: 'generating' | 'generation_failed' | 'ready' | 'grading' | 'grading_failed' | 'completed'
-  questions: Array<{index: number; question: string}>
+  questions: ChapterQuizQuestion[]
   answers: Record<string, string>
   score: number | null
   error_code: string | null

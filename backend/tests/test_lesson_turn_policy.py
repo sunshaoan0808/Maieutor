@@ -39,16 +39,18 @@ async def diagnostics(replay):
     ('diagnostic', '请给我演示一下质数，不要出题。', 'worked_example'),
 ])
 async def test_no_automatic_quiz_even_if_native_model_requests_one(replay, monkeypatch, mode, message, expected):
+    from app.services.chat_tool_dispatch import lesson_tools
+    from app.services.tool_registry import coach_tools_for_skill
+
     await chapter(replay, mode)
-    replay.model.native = (QUESTION,)
+    replay.model.native = ()
     replay.model.text = '为什么是二？因为它只有两个正因数。'
     provider = replay.model.provider()
     calls = []
 
     async def create(**request):
         calls.append(request)
-        # Attempt the forbidden call even when no such declaration was sent.
-        return await replay.model.create(**{**request, 'tools': [{'function': {'name': 'present_question_set'}}]})
+        return await replay.model.create(**request)
 
     provider.client.chat.completions.create = create
     monkeypatch.setattr(chat.AIProviderFactory, 'create_provider', AsyncMock(return_value=provider))
@@ -57,15 +59,20 @@ async def test_no_automatic_quiz_even_if_native_model_requests_one(replay, monke
     prep = AsyncMock(return_value='旧教案：必须再考一次。')
     monkeypatch.setattr('app.services.chapter_lesson.lesson_context', prep)
     events, reply = await replay.send(message)
-    assert len(calls) == 2
-    for request in calls:
-        names = {d['function']['name'] for d in request['tools']}
-        assert 'present_question_set' not in names
-        # Under progressive disclosure, inspect_material_image may be deferred behind load_tools
-        # while remaining authorized (never dropped by the no-question policy).
-        assert 'inspect_material_image' in names or 'load_tools' in names
+    assert len(calls) == 1
+    names = {d['function']['name'] for d in calls[0]['tools']}
+    # Natural-language demo/direct turns do not regex-strip tools; guidance is carried via prompt policy.
+    assert 'inspect_material_image' in names or 'load_tools' in names
+    policy = chat._lesson_turn_policy(message, chat._ChatPromptParts(message=message))
+    all_tools = coach_tools_for_skill(None)
+    assert 'present_question_set' in lesson_tools(all_tools, policy)
+    # Formal server-bound independent retest still strips all tools.
+    assert lesson_tools(all_tools, {'teaching_move': 'independent_check', 'allow_questions': 0}) == {}
+    assert lesson_tools(all_tools, {'teaching_move': 'independent_evidence_check', 'allow_questions': 0}) == {}
     prompt = calls[0]['messages'][0]['content']
     assert '数字二是最小的质数' in prompt and '本轮追问上限：0' in prompt
+    if expected == 'answer_directly':
+        assert '直接' in prompt
     assert not any(s in prompt for s in ('小步反问', 'present_question_set', '本章测漏开场', '旧教案'))
     prep.assert_not_awaited()
     assert not reply.get('ui_blocks') and not reply.get('question_card_available')
@@ -117,16 +124,39 @@ async def test_review_reservation_cannot_override_demo_or_enable_conversion(repl
 
 
 @pytest.mark.parametrize('message', ['给我一道题，答完别再追问。', '请给我一道本章单选题，答完别再追问。'])
-async def test_requested_card_is_not_an_extra_followup(replay, message):
+async def test_requested_card_is_not_an_extra_followup(replay, monkeypatch, message):
     await chapter(replay, 'guided')
+    replay.model.native = (QUESTION,)
+    replay.model.text = '请在题卡上作答。'
+    provider = replay.model.provider()
+    calls = []
+
+    async def create(**body):
+        calls.append(body)
+        declared = {tool['function']['name'] for tool in body.get('tools') or []}
+        if 'present_question_set' not in declared and len(calls) == 1:
+            delta = {'tool_calls': [{'index': 0, 'id': 'load_q', 'type': 'function', 'function': {
+                'name': 'load_tools', 'arguments': json.dumps({'names': ['present_question_set']}),
+            }}]}
+
+            async def frames():
+                yield {'choices': [{'delta': delta, 'finish_reason': None}]}
+                yield {'choices': [{'delta': {}, 'finish_reason': 'tool_calls'}]}
+
+            return frames()
+        return await replay.model.create(**body)
+
+    provider.client.chat.completions.create = create
+    monkeypatch.setattr(chat.AIProviderFactory, 'create_provider', AsyncMock(return_value=provider))
     events, reply = await replay.send(message)
     [card] = reply['ui_blocks']
     assert card['action'] == 'submit_inline' and len(card['questions']) == 1
     assert card['questions'][0]['text'] == QUESTION['text']
-    assert not replay.model.calls and (await diagnostics(replay))['allow_questions'] == 0
+    assert len(calls) >= 2 and (await diagnostics(replay))['prompt_assembly']['allow_questions'] == 0
     assert sum(e.get('type') == 'ui_block_created' for e in events) == 1
+    calls_before = len(calls)
     _, restored = await replay.send(message)
-    assert restored['ui_blocks'] == [card]
+    assert restored['ui_blocks'] == [card] and len(calls) == calls_before
 
 
 @pytest.mark.parametrize('pause', [True, False])
@@ -138,9 +168,20 @@ async def test_bound_stop_or_retest_never_sends_lesson_to_reply_model(replay, mo
         'recommended_next_step': {'kind': 'take_retest'}, 'action_route': route,
     }))
     message = '今天先到这里。' if pause else '请先给示范，直接告诉我答案。'
+    if pause:
+        replay.model.text = '好的，今天先休息，下次从这里继续。'
+        provider = chat.AIProviderFactory.create_provider.return_value
+        provider.chat = AsyncMock(return_value=replay.model.text)
+        _, reply = await replay.send(message)
+        assert replay.model.calls == 1 and reply['content'] == replay.model.text
+        assert not reply.get('ui_blocks') and route not in reply['content']
+        sync = await replay.client.post('/api/chat/send-sync', json={
+            'conversation_id': replay.conversation_id, 'message': message})
+        assert sync.json()['reply'] == replay.model.text and provider.chat.await_count == 1
+        return
     _, reply = await replay.send(message)
     assert not reply.get('ui_blocks') and '质数' not in reply['content']
-    assert (route in reply['content']) is not pause
+    assert route in reply['content']
     sync = await replay.client.post('/api/chat/send-sync', json={
         'conversation_id': replay.conversation_id, 'message': message})
     assert sync.json()['reply'] == reply['content']
@@ -208,22 +249,24 @@ async def test_requested_mindmap_survives_no_quiz(replay):
     assert not reply.get('question_card_available')
 
 
-@pytest.mark.parametrize('text,compact', [
-    ('不要给我出关于质数的单选题，只讲概念。', True),
-    ('我只有两分钟，用本章举个例子，别考我。', True),
-    ('只讲一个例子，帮我保存成笔记。', False),
-    ('举个例子，然后帮我安排复习计划。', False),
-    ('请根据我的学习进度生成新路线。', False),
+@pytest.mark.parametrize('text', [
+    '不要给我出关于质数的单选题，只讲概念。',
+    '我只有两分钟，用本章举个例子，别考我。',
+    '只讲一个例子，帮我保存成笔记。',
+    '举个例子，然后帮我安排复习计划。',
+    '请根据我的学习进度生成新路线。',
 ])
-async def test_limit_unrelated_operations_only_for_simple_explanations(text, compact):
+async def test_limit_unrelated_operations_only_for_simple_explanations(text):
     from app.services.chat_tool_dispatch import lesson_tools
     from app.services.tool_registry import coach_tools_for_skill
 
+    all_tools = coach_tools_for_skill(None)
     policy = chat._lesson_turn_policy(text, chat._ChatPromptParts(message=text))
-    allowed = lesson_tools(coach_tools_for_skill(None), policy)
-    assert {'read_material', 'inspect_material_image', 'search_notes'} <= set(allowed)
-    assert ('create_note' not in allowed) == compact
-    assert ('propose_study_plan' not in allowed) == compact
+    allowed = lesson_tools(all_tools, policy)
+    assert set(allowed) == set(all_tools)
+    assert {'read_material', 'inspect_material_image', 'search_notes', 'create_note', 'propose_study_plan'} <= set(allowed)
+    assert lesson_tools(all_tools, {'teaching_move': 'independent_check', 'allow_questions': 0}) == {}
+    assert lesson_tools(all_tools, {'teaching_move': 'independent_evidence_check', 'allow_questions': 0}) == {}
 
 
 async def test_sync_explicit_count_overrides_diagnostic_opening(replay, monkeypatch):
@@ -235,8 +278,8 @@ async def test_sync_explicit_count_overrides_diagnostic_opening(replay, monkeypa
         'conversation_id': replay.conversation_id, 'message': '请出两道本章判断题，难一点，答完别再追问。'})
     assert response.json()['reply'] == provider.chat.return_value
     prompt = provider.chat.call_args.kwargs['system_prompt']
-    assert '指定的 2 道题' in prompt and '本轮追问上限：0' in prompt and '进阶：改变关键条件' in prompt
     assert '数字二是最小的质数' in prompt and '测漏' not in prompt
+    assert '本轮追问上限：0' in prompt and '指定的 2 道题' not in prompt
 
 
 async def test_self_directed_debugging_keeps_observations_not_prepared_diagnosis(replay, monkeypatch):

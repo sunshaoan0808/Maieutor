@@ -940,6 +940,27 @@ async def execute_agent_action(
     await db.flush()
     return result
 
+_EXPLICIT_DRAFT_VETO = re.compile(
+    r'(?:^|[，,。；;\s])(?:算了|取消)(?:吧|好了)?(?:[，,。；;!！]|$)|'
+    r'(?:不(?:用|要|必|需要|想|许)?|(?<![识区辨鉴判甄分特个级类性告辞道离永久阔派国界组班科门差之])别(?!人|的|处|样)|无需|勿)(?:再|帮我|给我|做任何)*'
+    r'(?:记(?:笔记|录|下)|写入|保存|存到|(?:创建|新建|添加)(?:一条|一篇|一个|个)?(?:笔记|任务|目标|计划|日程|待办|todo)|(?:加入|加到|添加到|写到|放到)(?:今天|今日|明天|明日)?的?(?:计划|日程|待办|任务|笔记|todo))|'
+    r'\b(?:cancel|never mind|(?:do not|don\'t|never)\s+(?:save|record|create|add|write))\b',
+    re.I,
+)
+
+
+
+def has_explicit_write_veto(message: str) -> bool:
+    """Return True only when the user explicitly refuses writing/saving in this turn."""
+    from app.services.learning_directives import strip_quoted_spans
+
+    text = strip_quoted_spans((message or '').strip()).strip()
+    if not text:
+        return False
+    return bool(_EXPLICIT_DRAFT_VETO.search(text))
+
+
+
 def may_propose_write(message: str, intent: str) -> bool:
     """A model may fulfil a distinct request after teaching, subject to later vetoes."""
     from app.services.learning_directives import strip_quoted_spans
@@ -975,7 +996,7 @@ def _heuristic_write_intent(message: str, today: date) -> dict[str, Any]:
                 "title": title,
                 "content": content,
                 "note_type": note_type,
-                "tags": tags[:6],
+                "tags": tags[:12],
             },
         }
 
@@ -1130,7 +1151,7 @@ async def execute_agent_write_draft(db: AsyncSession, user_id: int, intent: str,
         from app.routers.anki import AnkiCardCreate, create_card
         from types import SimpleNamespace
         cards = []
-        for raw in (draft.get('cards') or [])[:12]:
+        for raw in (draft.get('cards') or [])[:20]:
             body = AnkiCardCreate(
                 front=str(raw.get('front', '')).strip(),
                 back=str(raw.get('back', '')).strip(),
@@ -1155,6 +1176,33 @@ async def execute_agent_write_draft(db: AsyncSession, user_id: int, intent: str,
                 'created': {'wrong_question': {'id': response['id']}},
                 'route': '/wrong-questions', 'message': '已新增错题'}
 
+    if intent == 'import_material':
+        from app.services.coach_extended_tools import execute_import_material
+
+        return await execute_import_material(db, user_id, draft)
+
+    if intent == 'add_concept_links':
+        from app.services.coach_extended_tools import execute_add_concept_links
+
+        return await execute_add_concept_links(db, user_id, draft)
+
+    if intent == 'complete_task':
+        from app.services.coach_extended_tools import execute_complete_task
+
+        return await execute_complete_task(db, user_id, draft)
+
+    if intent == 'create_learning_roadmap':
+        from app.services.coach_extended_tools import execute_create_learning_roadmap
+
+        return await execute_create_learning_roadmap(db, user_id, draft)
+
+    from app.services.coach_omniscient_tools import (
+        OMNISCIENT_WRITE_DRAFT_INTENTS,
+        execute_omniscient_write_draft,
+    )
+    if intent in OMNISCIENT_WRITE_DRAFT_INTENTS:
+        return await execute_omniscient_write_draft(db, user_id, intent, draft)
+
     if intent == "create_note":
         await lock_user_mutation(db, user_id)
         duplicate_note_id = draft.get("duplicate_note_id")
@@ -1164,7 +1212,7 @@ async def execute_agent_write_draft(db: AsyncSession, user_id: int, intent: str,
             if note:
                 return {"status": "skipped_duplicate", "intent": intent, "created": None, "route": "/notes", "message": f"已存在笔记：{note.title}"}
         title = _compact_text(draft.get('title') or '对话笔记', 120)
-        content = str(draft.get('content') or '').strip()[:8000]
+        content = str(draft.get('content') or '').strip()[:20000]
         # Recheck after locking: an earlier confirmation may have succeeded
         # even if its response never reached the legacy draft editor.
         if await db.scalar(select(Note.id).where(Note.user_id == user_id, Note.title == title,
@@ -1177,7 +1225,7 @@ async def execute_agent_write_draft(db: AsyncSession, user_id: int, intent: str,
             title=title,
             content=content,
             note_type=str(draft.get("note_type") or "general")[:20],
-            tags=json.dumps([_compact_text(t, 20) for t in tags if _compact_text(t, 20)][:6], ensure_ascii=False),
+            tags=json.dumps([_compact_text(t, 20) for t in tags if _compact_text(t, 20)][:12], ensure_ascii=False),
         )
         db.add(note)
         await db.flush()
@@ -1203,7 +1251,7 @@ async def execute_agent_write_draft(db: AsyncSession, user_id: int, intent: str,
         await lock_user_mutation(db, user_id)
         today = await user_today(db, user_id)
         locale = await user_locale(db, user_id)
-        raw_items = (draft.get("items") if isinstance(draft.get("items"), list) else [])[:12]
+        raw_items = (draft.get("items") if isinstance(draft.get("items"), list) else [])[:24]
         request_items = []
         for raw in raw_items:
             if not isinstance(raw, dict) or not isinstance(raw.get("title"), str):
@@ -1253,7 +1301,10 @@ async def execute_agent_write_draft(db: AsyncSession, user_id: int, intent: str,
             Goal.user_id == user_id, Goal.status == "active"
         ).order_by(Goal.updated_at.desc(), Goal.id.desc()))).all()
         owned_goals = {int(g.id): g for g in goals}
-        chosen_goal = goals[0] if goals else None
+        # Never implicitly attach daily-plan tasks to a material-bound goal:
+        # deleting that unrelated material cascades to its material-bound goals.
+        standalone_goals = [g for g in goals if g.material_id is None]
+        chosen_goal = standalone_goals[0] if standalone_goals else None
         day_to_lines: dict[date, list[str]] = {}
         created_items: list[dict[str, Any]] = []
         skipped_items: list[dict[str, Any]] = []
@@ -1394,7 +1445,7 @@ async def execute_agent_write_draft(db: AsyncSession, user_id: int, intent: str,
     created_tasks: list[dict[str, Any]] = []
     skipped_tasks: list[dict[str, Any]] = []
     today = await user_today(db, user_id)
-    for item in (draft.get("tasks") if isinstance(draft.get("tasks"), list) else [])[:12]:
+    for item in (draft.get("tasks") if isinstance(draft.get("tasks"), list) else [])[:30]:
         if not isinstance(item, dict):
             continue
         title = _compact_text(item.get("title"), 120)

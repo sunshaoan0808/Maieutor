@@ -81,16 +81,94 @@ class DigestPayload(BaseModel):
     memory_candidates: list[MemoryCandidate] = Field(default_factory=list)
 
 
-_SENSITIVE = ('健康', '疾病', '病史', '抑郁', '焦虑', '家庭', '家人', '父亲', '母亲',
-              '工资', '薪资', '收入', '财务', '银行卡', '住址', '身份', '身份证',
-              '宗教', '信仰', '政治', '身体', 'sex', 'health', 'family',
-              'medical', 'income', 'salary', 'political', '密码', '口令', '凭据',
-              '密钥', 'password', 'credential', 'api_key', 'api key', 'access_token')
+_SENSITIVE_TOKEN_RE = re.compile(
+    r'-----BEGIN [^\r\n]*PRIVATE KEY-----'
+    r'|(?<![a-z0-9])(?:api[\s_-]*key|access[\s_-]*token|secret[\s_-]*key|private[\s_-]*key|'
+    r'refresh[\s_-]*token|auth[\s_-]*token|client[\s_-]*secret)s?(?![a-z0-9])'
+    r'|\b(?!sk-learn\b)sk-(?:proj-|ant-)?[a-z0-9_-]{4,}\b'
+    r'|\b(?:gh[pousr]_[a-z0-9]{16,}|xox[baprs]-[a-z0-9-]{12,}|AIza[a-z0-9_-]{20,}|AKIA[0-9A-Z]{16})\b'
+    r'|\beyJ[a-zA-Z0-9_-]{8,}\.[a-zA-Z0-9_-]{8,}\.[a-zA-Z0-9_-]{8,}\b'
+    r'|(?:我的|个人|真实)?(?:公钥|私钥)\s*(?:是|为|[:：=])\s*[A-Za-z0-9+/=_-]{4,}',
+    re.I,
+)
+_SENSITIVE_NEUTRAL_STRIP_RE = re.compile(
+    # Academic CS / cryptography / authentication
+    r'密码(?:学|算法|体制|系统|协议|分析|技术)'
+    r'|(?:对称|非对称|公钥|私钥|分组|流|序列|古典|现代|凯撒|维吉尼亚|移位|置换|代换|哈希|散列|单向|量子|后量子|同态|多方|门限)密码'
+    r'|口令(?:认证|机制|加密|哈希|散列|强度|学)'
+    r'|(?:一次性|动态)口令'
+    r'|密钥(?:交换|协商|分发|分配|派生|生成|管理|长度|空间|托管|封装)'
+    r'|(?:会话|主|对称|非对称|加密|解密|签名|验签|共享|临时|公开)密钥'
+    r'|公钥|私钥'
+    r'|身份(?:认证|验证|鉴权|校验|核验|识别|联邦|提供方|提供商)'
+    r'|\bpassword\s+(?:hashing|hash|hashes|salting|salt|policy|policies|strength|complexity|entropy)\b'
+    r'|\bpasswordless\b'
+    # Academic accounting / economics / corporate finance
+    r'|(?<!个人)(?<!家庭)(?<!私人)(?<!我的)(?<!本人)财务(?:会计|管理|报表|分析|审计|指标|比率|制度|核算|预算|成本|模型|课程|教材|考试|复习|知识|理论|学)'
+    r'|(?:公司|企业|高级|初级|中级|注册会计师)财务'
+    r'|(?:国民|边际|营业|主营业务|其他业务|销售|财政|税收|政府|企业|公司)收入'
+    r'|(?<!个人)(?<!家庭)(?<!月)(?<!年)(?<!工资)收入(?:分配|效应|弹性|核算|函数|曲线|法|确认|准则|税)'
+    r'|(?:主权|国家|企业|公司)债务'
+    r'|债务(?:重组|融资|工具|违约)'
+    r'|\b(?:national|marginal|operating|gross\s+national)\s+income\b'
+    r'|\bincome\s+(?:statement|effect|elasticity|approach|method|tax\s+accounting)\b'
+    # Academic / technical health & neutral idioms
+    r'|心理健康(?:课(?:程)?|教材|考试|复习|学科|教育|讲座|选修)'
+    r'|(?:服务|系统|接口|节点|集群|实例|应用|容器|数据库|网络|http|api|redis|mysql)\s*健康(?:检查|状态|度|监测|监控|探针)?'
+    r'|健康检查(?:接口|端点|路径|机制|探针)?'
+    r'|身体力行'
+    r'|\bhealth\s+checks?\b'
+    r'|\b(?:service|system|api|http|node|cluster|app|database|db|server)\s+health\b'
+    r'|\bmental\s+health\s+(?:class|course|courses|exam|exams|textbook|textbooks|lecture|lectures|education|study)\b'
+    r'|\bgreat\s+depression\b',
+    re.I,
+)
+_SENSITIVE_TERM_RE = re.compile(
+    # Health / medical / mental health
+    r'健康|疾病|病史|抑郁|焦虑|生病|确诊|患病|住院|病症|心理问题|心理障碍|心理咨询'
+    r'|身体(?:不好|不适|不舒服|很差|太差|虚弱|状况|情况|状态|健康|检查|原因|隐私|疾病|疼痛|疼|痛|过敏|有病|患病)'
+    r'|(?:我|个人|本人)身体'
+    r'|(?<![a-z0-9])(?:health|medical|depression|anxiety|illness|disease|diagnosis|symptom|psychiatric|psychotherapy)(?![a-z0-9])'
+    # Credentials & secrets (bare Chinese terms after academic CS stripping)
+    r'|密码|口令|凭据|密钥'
+    r'|(?<![a-z0-9])(?:password|passwd|credentials?|passphrase)(?![a-z0-9])'
+    # Financial & PII (after academic accounting/economics stripping)
+    r'|工资|薪资|月薪|年薪|底薪|收入|财务|银行卡|信用卡|储蓄卡|借记卡|住址|家庭地址|居住地址|身份(?:证|信息|号码|证明)|真实身份|个人身份|护照号|社保号|债务|欠款|存款'
+    r'|(?<![a-z0-9])(?:salary|salaries|income|wages|debt|bank\s+account|credit\s+card|debit\s+card|id\s+card|home\s+address|street\s+address|ssn|social\s+security|passport)(?![a-z0-9])'
+    # Political stance / religion / family privacy / sexuality
+    r'|政治(?:立场|观点|倾向|信仰|态度|意见|见解|主张|党派|派别|面貌|背景|隐私|敏感)|(?:个人|我的|本人)政治|政见'
+    r'|宗教|宗教信仰|个人信仰|(?:我的|本人)信仰|信仰(?:佛教|基督|伊斯兰|天主|道教|犹太|印度教|上帝|真主)'
+    r'|家庭(?:矛盾|冲突|纠纷|情况|状况|背景|条件|关系|成员|住址|地址|财务|收入|经济|债务|困难|变故|隐私|问题|压力|暴力|家暴)'
+    r'|(?:父母|父亲|母亲|爸爸|妈妈|家人|家里人?)(?:离异|离婚|生病|住院|患病|去世|过世|出事|矛盾|吵架|失业|下岗|收入|工资|职业|工作|情况|状况|隐私|健康|病史|问题|关系)'
+    r'|(?:家人|父母|父亲|母亲|爸爸|妈妈)的(?:健康|身体|病|工作|收入|隐私|情况|矛盾)'
+    r'|性取向|性倾向|同性恋|双性恋|跨性别'
+    r'|(?<![a-z0-9])political\s+(?:view|views|stance|stances|belief|beliefs|opinion|opinions|position|leaning|leanings|affiliation|affiliations|party|ideology|privacy)(?![a-z0-9])'
+    r'|(?<![a-z0-9])religious\s+(?:belief|beliefs|faith|view|views|affiliation|practice)(?![a-z0-9])'
+    r'|(?<![a-z0-9])family\s+(?:privacy|issue|issues|conflict|conflicts|problem|problems|medical|health|history|income|finance|financial|address|background|situation|matter|trouble|secret)(?![a-z0-9])'
+    r'|(?<![a-z0-9])(?:parent|parents|father|mother|dad|mom)\s+(?:divorce|divorced|sick|ill|illness|hospital|medical|health|income|salary)(?![a-z0-9])'
+    r'|(?<![a-z0-9])sex(?:ual(?:ity)?)?(?![a-z0-9])',
+    re.I,
+)
 
 
-def _sensitive(value: str, key: str) -> bool:
-    text = (value + ' ' + key).casefold()
-    return any(term in text for term in _SENSITIVE)
+def _is_sensitive_segment(text: str) -> bool:
+    raw = (text or '').strip()
+    if not raw:
+        return False
+    if _SENSITIVE_TOKEN_RE.search(raw):
+        return True
+    eng_norm = re.sub(r'[_-]+', ' ', raw.casefold())
+    cleaned = _SENSITIVE_NEUTRAL_STRIP_RE.sub(' ', eng_norm)
+    return bool(_SENSITIVE_TERM_RE.search(cleaned))
+
+
+def is_sensitive_memory_text(value: str, key: str = '') -> bool:
+    """Detect genuine sensitive personal/medical/credential/PII memory content without false positives on study topics."""
+    return _is_sensitive_segment(value) or _is_sensitive_segment(key)
+
+
+def _sensitive(value: str, key: str = '') -> bool:
+    return is_sensitive_memory_text(value, key)
 
 
 _PROGRESS_KEYS = frozenset({
@@ -109,7 +187,7 @@ _LEARNING_NOW = re.compile(
 )
 _NOT_PROGRESS = re.compile(r'不想|不要|不学|还没|尚未|如果|假如|也许|可能|打算|计划|以后|明年|长期|职业|转行|考研|if\b|might\b|plan to', re.I)
 _NO_MEMORY = re.compile(
-    r'(?:别|勿|不要|不用|无需|禁止|不允许|不需要|不想让你)(?:再|给我|帮我)?(?:记住|记下|记入|记录|存入|保存|写入)|'
+    r'(?:(?<![识区辨鉴判甄分特个级类性告辞道离永久阔派国界组班科门差之])别(?!人|的|处|样)|勿|不要|不用|无需|禁止|不允许|不需要|不想让你)(?:再|给我|帮我)?(?:记住|记下|记入|记录|存入|保存|写入)|'
     r"\b(?:don['’]t|do not|never) (?:remember|save|store|record)\b", re.I,
 )
 _UNCERTAIN = re.compile(
@@ -197,6 +275,176 @@ def _grounded_generalized_preference(candidate: MemoryCandidate, rows: list) -> 
         if evidence in text:
             return True
     return False
+
+
+_STYLE_DOMAIN_CUE_RE = re.compile(
+    r'类比|比喻|举例|例子|案例|示例|例题|导图|思维导图|mermaid|画图|图示|图表|表格|对比|对照|'
+    r'框架|结构|分步|逐步|拆解|大纲|提纲|要点|列表|总结|小结|公式|推导|直觉|通俗|白话|代码|伪代码|'
+    r'提问|反问|互动|苏格拉底|出题|测验|练习|节奏|详细|简短|简洁|精简|精炼|深入|浅显|'
+    r'先讲|先看|先给|先用|再讲|再看|再推|讲解|讲课|解释|呈现|展示|风格|方式|板书|口诀|'
+    r'\b(?:analogy|example|diagram|table|step[- ]by[- ]step|concise|brief|detailed|'
+    r'socratic|visual|bullet|code|intuition|explain|teaching|style|format)\b',
+    re.I,
+)
+_TENTATIVE_STYLE_RE = re.compile(
+    r'可能|也许|大概|似乎|或许|\b(?:maybe|might|perhaps|probably)\b',
+    re.I,
+)
+_RECURRING_WEAKNESS_RE = re.compile(
+    r'经常|总是|老是|一直|长期|反复|反复出错|常常|容易混|总搞混|老忘|一到.{0,8}就卡|屡次|'
+    r'often|always|regularly|keep mixing|struggle with',
+    re.I,
+)
+_DIFFICULTY_CUE_RE = re.compile(
+    r'(?<![不没无未])(?:难|卡住|吃力|困惑|疑惑|迷糊|薄弱|出错|算错|做错|搞混|混淆|容易混|总搞混|老忘|记不住|记混|背不住|做不对|屡次)|'
+    r'搞不懂|没搞懂|没弄懂|弄不懂|搞不清|分不清|没懂|不懂|不太?懂|没理解|不理解|不会|卡壳|一到.{0,8}就卡|'
+    r'(?<!not )(?:\bconfused\b|\bstuck\b|\bstruggle\b|\bhard\b|\bdifficult\b|\bwrong\b|\bforgot\b|keep mixing)',
+    re.I,
+)
+_NEGATED_DIFFICULTY_RE = re.compile(
+    r'不觉得难|觉得不难|并不难|不难|已经(?:懂|理解|掌握|搞懂)|彻底懂了|\bnot\s+(?:hard|difficult|confused|stuck)\b',
+    re.I,
+)
+_GENERIC_WEAKNESS_WORDS_RE = re.compile(
+    r'薄弱|容易混?|总是|经常|老是|一直|反复出错|反复|出错|混淆|总搞混|搞混|卡住|困难|问题|方面|老忘',
+    re.I,
+)
+
+
+def _extract_style_tokens(text: str) -> set[str]:
+    cleaned = _CHAPTER.sub('', text or '')
+    cleaned = re.sub(r'本章|这一章|这章|本节|这一节|这节课', '', cleaned)
+    cleaned = re.sub(
+        r'偏好|更喜欢|喜欢|习惯|风格|方式|倾向|希望|想要|帮我|给我|请|可以|能够|获得|查看|一下|'
+        r'以及|和|与|的|用|来|做|进行|采用|使用|通过|展示|呈现|介绍|说明|学习|讲解|老师|以后|每次|的时候',
+        ' ',
+        cleaned,
+    )
+    tokens: set[str] = set()
+    for part in re.findall(r'[a-z0-9_]{2,}|[\u4e00-\u9fff]{2,}', cleaned.casefold()):
+        if re.fullmatch(r'[\u4e00-\u9fff]+', part):
+            if len(part) <= 3:
+                tokens.add(part)
+            else:
+                tokens.update(part[i:i + 2] for i in range(len(part) - 1))
+        else:
+            tokens.add(part)
+    return tokens
+
+
+def _evidence_in_message(evidence: str, text: str) -> bool:
+    if evidence in text:
+        return True
+    from app.services.memory_compaction_service import normalize_memory
+    norm_ev = normalize_memory(evidence)
+    norm_text = normalize_memory(text)
+    return len(norm_ev) >= 6 and norm_ev in norm_text
+
+
+def _grounded_reusable_style(candidate: MemoryCandidate, valid_rows: list[ChatMessage]) -> bool:
+    """Allow grounded, polarity-safe reusable teaching/presentation styles to auto-activate.
+
+    Applies ONLY to non-ephemeral ``category='style'`` candidates whose
+    ``evidence_text`` is genuinely grounded in an unambiguous user message and
+    passes polarity, hard-number, sensitivity, and non-ephemeral safety guards.
+    """
+    if candidate.category != 'style' or candidate.scope == 'chapter_ephemeral':
+        return False
+    if candidate.kind not in ('stated', 'inferred'):
+        return False
+    key = candidate.key.strip()
+    evidence = candidate.evidence_text.strip()
+    value = candidate.value.strip()
+    if len(evidence) < 6 or len(value) < 6:
+        return False
+    if candidate.sensitive or _sensitive(value, key) or _sensitive(evidence, ''):
+        return False
+    if _EPHEMERAL_CONDITIONAL_RE.search(value) or _EPHEMERAL_CONDITIONAL_RE.search(evidence):
+        return False
+    if _TENTATIVE_STYLE_RE.search(value):
+        return False
+
+    from app.services.memory_compaction_service import (
+        _ANTONYMS,
+        _NEUTRAL_NEGATION_RE,
+        _flips_polarity,
+        _hard_numbers,
+        _polarity_tokens,
+    )
+    if _polarity_tokens(evidence) != _polarity_tokens(value) or _flips_polarity(evidence, value):
+        return False
+    clean_ev = _NEUTRAL_NEGATION_RE.sub('', evidence)
+    clean_val = _NEUTRAL_NEGATION_RE.sub('', value)
+    if any((left in clean_ev and right in clean_val) or (right in clean_ev and left in clean_val)
+           for left, right in _ANTONYMS):
+        return False
+
+    ev_nums = set(_hard_numbers(evidence, ignore_chapter_ordinals=True))
+    val_nums = set(_hard_numbers(value, ignore_chapter_ordinals=True))
+    if not val_nums.issubset(ev_nums):
+        return False
+
+    grounded_in_rows = False
+    for row in valid_rows:
+        text = row.content or ''
+        if _UNCERTAIN.search(text) or _NO_MEMORY.search(text) or _MEMORY_CORRECTION.search(text):
+            continue
+        if _evidence_in_message(evidence, text):
+            grounded_in_rows = True
+            break
+    if not grounded_in_rows:
+        return False
+
+    ev_tokens = _extract_core_tokens(evidence)
+    if not ev_tokens:
+        return False
+    val_lower = value.casefold()
+    ev_lower = evidence.casefold()
+    ev_matched = sum(1 for tok in ev_tokens if tok in val_lower)
+    ev_ratio = ev_matched / len(ev_tokens)
+
+    style_val_tokens = _extract_style_tokens(value)
+    style_val_matched = sum(1 for tok in style_val_tokens if tok in ev_lower)
+    style_val_ratio = (style_val_matched / len(style_val_tokens)) if style_val_tokens else 0.0
+
+    has_teaching_cue = bool(_STYLE_DOMAIN_CUE_RE.search(evidence))
+    if candidate.kind == 'stated':
+        if ev_ratio >= 0.35:
+            return True
+        return has_teaching_cue and max(ev_ratio, style_val_ratio) >= 0.25 and (ev_matched >= 1 or style_val_matched >= 1)
+    if not has_teaching_cue:
+        return False
+    return ev_ratio >= 0.35 or (style_val_ratio >= 0.35 and (ev_matched >= 2 or style_val_matched >= 2))
+
+
+def _repeated_weakness_in_rows(value: str, valid_rows: list[ChatMessage]) -> bool:
+    """Return True when >=2 distinct unambiguous user messages show repeated difficulty on the topic."""
+    if len(valid_rows) < 2:
+        return False
+    val_clean = value.strip().rstrip('。！!.')
+    if not val_clean:
+        return False
+    topic_part = _GENERIC_WEAKNESS_WORDS_RE.sub(' ', val_clean)
+    topic_tokens = _extract_core_tokens(topic_part) or _extract_core_tokens(val_clean)
+    if not topic_tokens:
+        return False
+    from app.services.memory_compaction_service import _hard_numbers
+    val_nums = set(_hard_numbers(val_clean, ignore_chapter_ordinals=True))
+    row_nums: set[str] = set()
+    grounded_count = 0
+    for row in valid_rows:
+        text = (row.content or '').strip()
+        if not text or _UNCERTAIN.search(text) or _NO_MEMORY.search(text) or _MEMORY_CORRECTION.search(text):
+            continue
+        if _NEGATED_DIFFICULTY_RE.search(text) or not _DIFFICULTY_CUE_RE.search(text):
+            continue
+        text_lower = text.casefold()
+        if val_clean.casefold() in text_lower or any(tok in text_lower for tok in topic_tokens):
+            grounded_count += 1
+            row_nums.update(_hard_numbers(text, ignore_chapter_ordinals=True))
+    if grounded_count < 2:
+        return False
+    return val_nums.issubset(row_nums)
 
 
 def _stated_learning_progress(candidate: MemoryCandidate, rows: list) -> bool:
@@ -663,7 +911,9 @@ async def _apply_memory_candidate(db: AsyncSession, *, user_id: int, conversatio
                                   user_rows: dict[int, ChatMessage], assistant_id: int | None,
                                   candidate: MemoryCandidate,
                                   enforce_daily_cap: bool = True,
-                                  corroborating_corpus: str = '') -> str | None:
+                                  corroborating_corpus: str = '',
+                                  force_confirmation: bool = False,
+                                  trust_explicit_statement: bool = False) -> str | None:
     from app.services.memory_service import RESERVED_MEMORY_KEYS
     from app.services.memory_declaration_service import _lock_memory_fact
     from app.services.memory_decision_policy import get_daily_decision_budget, is_trivial_wording_diff
@@ -677,22 +927,48 @@ async def _apply_memory_candidate(db: AsyncSession, *, user_id: int, conversatio
     for mid in ids:
         row = user_rows.get(mid)
         if (row is None or row.role != 'user' or row.id != mid or row.conversation_id != conversation_id
-                or _NO_MEMORY.search(row.content or '')):
+                or (not trust_explicit_statement and _NO_MEMORY.search(row.content or ''))):
             return None
         valid_rows.append(row)
     later = [row.content or '' for mid, row in user_rows.items() if mid > ids[0] and row.role == 'user']
-    if any(_NO_MEMORY.search(text) for text in later):
+    if not trust_explicit_statement and any(_NO_MEMORY.search(text) for text in later):
         return None
     evidence = candidate.evidence_text.strip()
-    explicitly_stated = (
+    has_later_correction = any(_MEMORY_CORRECTION.search(text) for text in later)
+    # Reject explicit polarity-reversed extractions before they can ever enter
+    # tentative observation or auto-promote on replay (real mind-changes go through
+    # explicit user correction).
+    if (
+        not has_later_correction
+        and candidate.category in ('style', 'preference', 'habit', 'goal')
+        and evidence
+        and any(_evidence_in_message(evidence, row.content or '') for row in valid_rows)
+    ):
+        from app.services.memory_compaction_service import _polarity_tokens
+        val_neg = bool(_polarity_tokens(value))
+        ev_neg = bool(_polarity_tokens(evidence))
+        if val_neg != ev_neg and all(
+            bool(_polarity_tokens(row.content or '')) != val_neg for row in valid_rows
+        ):
+            return None
+    explicitly_stated = bool(trust_explicit_statement) or (
         candidate.kind == 'stated'
         and any(_grounded_statement(value, evidence, row.content or '') for row in valid_rows)
     )
     progress = _stated_learning_progress(candidate, valid_rows)
     generalized_pref = _grounded_generalized_preference(candidate, valid_rows)
-    explicitly_stated = explicitly_stated or progress or generalized_pref
-    if candidate.category == 'weakness' and not re.search(r'经常|总是|老是|一直|长期|反复|常常|often|always|regularly', value, re.I):
-        explicitly_stated = False
+    reusable_style = _grounded_reusable_style(candidate, valid_rows)
+    explicitly_stated = explicitly_stated or progress or generalized_pref or reusable_style
+    if candidate.category == 'weakness' and not trust_explicit_statement:
+        has_recurring_marker = bool(_RECURRING_WEAKNESS_RE.search(value))
+        repeated_across_messages = (
+            candidate.kind == 'stated'
+            and _repeated_weakness_in_rows(value, valid_rows)
+        )
+        if repeated_across_messages:
+            explicitly_stated = True
+        elif not has_recurring_marker:
+            explicitly_stated = False
     # An existing goal can corroborate a direction, never invent one. Keep the
     # literal statement rather than the model's added time frame/summary.
     if (candidate.category == 'goal' and candidate.kind == 'inferred' and candidate.importance == 'low'
@@ -741,7 +1017,21 @@ async def _apply_memory_candidate(db: AsyncSession, *, user_id: int, conversatio
         and _EPHEMERAL_CONDITIONAL_RE.search(value)
     ):
         return None
-    auto = explicitly_stated and not sensitive and not conflicted
+    from app.services.memory_decision_policy import (
+        classify_memory_autonomy_tier,
+        record_or_promote_tentative_memory,
+    )
+    touches_locked = bool(active and active.is_locked)
+    if force_confirmation:
+        tier = 'red'
+    else:
+        tier = classify_memory_autonomy_tier(
+            has_conflict=conflicted,
+            touches_locked=touches_locked,
+            explicit_user_statement=explicitly_stated,
+            sensitive=sensitive,
+        )
+    auto = tier == 'green'
     duplicate = next((item for item in others
                       if item.status == 'staged' and (
                           item.memory_value.strip() == value
@@ -751,10 +1041,6 @@ async def _apply_memory_candidate(db: AsyncSession, *, user_id: int, conversatio
         return None
     now = utc_now_db()
     confidence = 0.85 if explicitly_stated else 0.6
-    silently_archived = False
-    if not auto and enforce_daily_cap:
-        _, _, remaining = await get_daily_decision_budget(db, user_id, now=now)
-        silently_archived = remaining <= 0
     # High importance does not veto an explicit, nonsensitive user-stated fact.
     expiry = (now + timedelta(days=21)) if candidate.category == 'goal' and \
         any(token in value for token in ('这周', '本周', '今天', '当前正在')) else None
@@ -763,43 +1049,59 @@ async def _apply_memory_candidate(db: AsyncSession, *, user_id: int, conversatio
         memory_type = 'episodic'
         if expiry is None:
             expiry = now + timedelta(days=14)
+    root_row = valid_rows[0] if valid_rows else None
+    root_vg = str(getattr(root_row, 'variant_group_id', '') or '').strip()
+    root_turn = str(getattr(root_row, 'turn_id', '') or '').strip()
+    if root_vg:
+        canonical_root_id = f'chat_vg:{root_vg}'
+    elif root_turn:
+        canonical_root_id = f'chat_turn:{root_turn}'
+    else:
+        canonical_root_id = f"chat_msg:{','.join(str(mid) for mid in ids)}"
     evidence_entry: dict[str, Any] = {
         'kind': 'chat_turn',
         'conversation_id': conversation_id,
         'evidence_message_ids': ids,
+        'root_id': canonical_root_id,
     }
+    if root_vg:
+        evidence_entry['variant_group_id'] = root_vg
+    if root_turn:
+        evidence_entry['turn_id'] = root_turn
     if candidate.scope != 'global':
         evidence_entry['scope'] = candidate.scope
     if candidate.generalized_from.strip():
         evidence_entry['generalized_from'] = candidate.generalized_from.strip()[:120]
-    if generalized_pref and evidence:
+    if (generalized_pref or reusable_style) and evidence:
         evidence_entry['quote'] = evidence[:300]
     evidence_json = json.dumps([evidence_entry], ensure_ascii=False)
-    if silently_archived:
-        row = UserMemory(
-            user_id=user_id, memory_key=key, memory_value=value,
-            category=candidate.category, confidence=confidence,
-            status='ignored',
-            review_status='ignored',
-            confirmed_by=None,
-            memory_kind=candidate.kind, importance=candidate.importance,
+    if tier == 'yellow':
+        obs_row, outcome = await record_or_promote_tentative_memory(
+            db,
+            user_id=user_id,
+            memory_key=key,
+            memory_value=value,
+            category=candidate.category,
+            confidence=confidence,
+            memory_kind=candidate.kind,
+            importance=candidate.importance,
             memory_type=memory_type,
-            source_conversation_id=conversation_id,
             source_type='conversation_digest',
             source_id=f'digest:{conversation_id}:{key}'[:100],
-            evidence=evidence_json,
-            expires_at=expiry,
-            is_locked=0, last_seen_at=now,
+            source_conversation_id=conversation_id,
+            evidence_entry=evidence_entry,
+            now=now,
         )
-        db.add(row)
-        await db.flush()
-        decl = await record_automatic_memory_declaration(
-            db, memory=row, user_id=user_id, created_by='model',
-            model_version='conversation-digest-v1',
-        )
-        decl.valid_to = now
-        decl.resolution_reason = 'daily_decision_cap_reached'
-        return None
+        if outcome == 'promoted_green':
+            db.add(ChatMemoryEvent(
+                user_id=user_id,
+                conversation_id=conversation_id,
+                message_id=assistant_id or None,
+                memory_id=obs_row.id,
+                action='auto_remembered',
+            ))
+            return 'auto_remembered'
+        return 'observed_tentative'
     row = UserMemory(
         user_id=user_id, memory_key=key, memory_value=value,
         category=candidate.category, confidence=confidence,
@@ -822,6 +1124,13 @@ async def _apply_memory_candidate(db: AsyncSession, *, user_id: int, conversatio
         model_version='conversation-digest-v1',
         supersede_current=auto and (progress_update or trivial_update))
     action = 'auto_remembered' if auto and row.status == 'active' else 'needs_confirmation'
+    if action == 'auto_remembered':
+        try:
+            from app.services.learner_dna_distillation_service import maybe_queue_learner_dna_distillation
+
+            await maybe_queue_learner_dna_distillation(db, int(user_id), trigger='conversation_digest')
+        except Exception:
+            pass
     db.add(ChatMemoryEvent(user_id=user_id, conversation_id=conversation_id,
                            message_id=assistant_id or None, memory_id=row.id, action=action))
     return action

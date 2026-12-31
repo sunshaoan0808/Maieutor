@@ -75,7 +75,8 @@ function evaluationTask(task: GoalTaskItem): OfflineGoalTaskItem {
 
 export function FocusCompletionDialog(props: FocusCompletionDialogProps) {
   const { record, hasUnsubmittedInput } = props
-  const en = getLocale() === 'en-US'
+  const locale = getLocale()
+  const en = locale === 'en-US'
   const qc = useQueryClient()
   const st = usePomodoroStore()
   const [evaluating, setEvaluating] = useState(false)
@@ -139,6 +140,7 @@ export function FocusCompletionDialog(props: FocusCompletionDialogProps) {
     && !learning
     && !recallSkipped
   )
+  const showActiveRestCue = closureState !== 'fatigued' && (record.duration >= 20 || stats.todayMinutes >= 50)
   return <>
     <Dialog open={!evaluating} onOpenChange={open => { if (!open && !busy) st.dismissCompletion() }}
       onOpenAutoFocus={e => { if (preserveInputFocus) e.preventDefault() }}
@@ -163,6 +165,15 @@ export function FocusCompletionDialog(props: FocusCompletionDialogProps) {
         <Notice tone="ink">
           <span data-closure-note="fatigued">
             {en ? 'Checkpoint saved—no recall needed. Take a calm rest.' : '已保存当前学习断点，不必勉强复述，先安心休息。'}
+          </span>
+        </Notice>
+      )}
+      {showActiveRestCue && (
+        <Notice tone="ink">
+          <span data-active-rest-cue="true">
+            {locale === 'en-US'
+              ? 'While your energy is still high, stepping away from the screen for a 5-minute recharge helps sustain longer effective study today than pushing to exhaustion.'
+              : '趁现在精力还在高位，主动离开屏幕小憩 5 分钟回血，比一口气硬撑到累垮更能拉长今天的有效学习时长。'}
           </span>
         </Notice>
       )}

@@ -30,6 +30,7 @@ class Material(Base):
     outline_status = Column(String(20), nullable=False, default="pending", server_default="pending", comment="目录拆章状态: pending, ready, scanned, failed")
     doc_role = Column(String(24), nullable=False, default="textbook", server_default="textbook", index=True, comment="资料角色: textbook, notes, exam, reference")
     doc_role_source = Column(String(16), nullable=False, default="auto", server_default="auto", comment="角色来源: auto, manual")
+    folder_source = Column(String(16), nullable=False, default="auto", server_default="auto", comment="目录来源: auto, manual")
     page_count = Column(Integer, nullable=True, comment="PDF 总页数")
     pdf_text_layer = Column(Boolean, nullable=True, comment="Native text-layer probe; NULL means unverified")
     book_mindmap_source = Column(Text, nullable=True, comment="全书静态大纲思维导图源码")
@@ -54,7 +55,7 @@ class Material(Base):
 
     # 关联关系
     chapters = relationship("Chapter", back_populates="material", cascade="all, delete-orphan")
-    goals = relationship("Goal", back_populates="material", cascade="all, delete-orphan")
+    goals = relationship("Goal", back_populates="material")
     notes = relationship("Note", back_populates="material")
 
 
@@ -202,6 +203,37 @@ class FolderMindmap(Base):
     is_custom_edited = Column(Boolean, nullable=False, default=False, server_default=false())
     created_at = Column(DateTime, server_default=func.now(), nullable=False)
     updated_at = Column(DateTime, server_default=func.now(), onupdate=func.now(), nullable=False)
+
+
+class MaterialSortPreference(Base):
+    """Per-user global and per-folder material sorting preferences."""
+    __tablename__ = "material_sort_preferences"
+    __table_args__ = (
+        UniqueConstraint("user_id", "folder_path", name="uq_material_sort_prefs_user_folder"),
+        Index("ix_material_sort_prefs_user", "user_id"),
+    )
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    folder_path = Column(String(300), nullable=False, default="", server_default="")
+    sort_mode = Column(String(32), nullable=False, default="name_asc", server_default="name_asc")
+    created_at = Column(DateTime, server_default=func.now(), nullable=False)
+    updated_at = Column(DateTime, server_default=func.now(), onupdate=func.now(), nullable=False)
+
+
+class MaterialFilingBatch(Base):
+    """Atomic, reversible batch record of automatic material folder filing."""
+    __tablename__ = "material_filing_batches"
+    __table_args__ = (
+        Index("ix_material_filing_batches_user", "user_id"),
+    )
+
+    id = Column(String(40), primary_key=True)
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    status = Column(String(16), nullable=False, default="applied", server_default="applied")
+    items_json = Column(JSON, nullable=False, default=list)
+    created_at = Column(DateTime, server_default=func.now(), nullable=False)
+    reverted_at = Column(DateTime, nullable=True)
 
 
 # 为了避免循环导入，这里先导入其他模型

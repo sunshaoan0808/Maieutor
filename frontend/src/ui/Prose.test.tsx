@@ -162,3 +162,42 @@ describe('Prose rendering fixes', () => {
     host.remove()
   })
 })
+
+describe('LaTeX delimiter normalization and user Markdown fidelity', () => {
+  it('renders inline \\(...\\) and block \\[...\\] formulas via KaTeX without touching code spans', async () => {
+    const sample = [
+      '如果苹果价格是 \\(a\\)，梨是 \\(b\\)，就写成 \\(a>b\\)。',
+      '',
+      '- \\(a\\ge b\\)：\\(a\\) 大于或等于 \\(b\\)',
+      '- \\(a\\le b\\)：\\(a\\) 小于或等于 \\(b\\)',
+      '',
+      '简单记：“不超过、至多”用 \\(\\le\\)；“至少、不少于”用 \\(\\ge\\)。代码里的 `\\(a\\ge b\\)` 原样保留。',
+      '',
+      '\\[a^2 + b^2 \\ge 2ab\\]',
+    ].join('\n')
+
+    const box = document.createElement('div')
+    document.body.appendChild(box)
+    const root = createRoot(box)
+    try {
+      await act(async () => {
+        root.render(<Prose>{sample}</Prose>)
+      })
+      const katexNodes = box.querySelectorAll('.katex')
+      expect(katexNodes.length).toBeGreaterThanOrEqual(8)
+      // Raw unrendered TeX commands must NOT leak into prose text outside code spans
+      const codeText = box.querySelector('code')?.textContent
+      expect(codeText).toBe('\\(a\\ge b\\)')
+      const nonCodeText = Array.from(box.querySelectorAll('p, li'))
+        .map(el => el.textContent ?? '')
+        .join(' ')
+      expect(nonCodeText).not.toContain('(a\\ge b)')
+      expect(nonCodeText).not.toContain('(\\le)')
+    } finally {
+      await act(async () => {
+        root.unmount()
+      })
+      box.remove()
+    }
+  })
+})

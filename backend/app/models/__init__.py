@@ -19,6 +19,7 @@ from app.models.external_chat import (  # noqa: F401
     ExternalChatTurn,
 )
 from app.models.external_connector import ConnectorConnection, ExternalEventInbox  # noqa: F401
+from app.models.external_mcp import ExternalMcpServer  # noqa: F401
 from app.models.oauth import OAuthAuthorization, OAuthGrant, OAuthToken  # noqa: F401
 from app.models.personal_access_token import PersonalAccessToken  # noqa: F401
 from app.models.notification import UserNotification  # noqa: F401
@@ -31,6 +32,8 @@ from app.models.material import (  # noqa: F401
     FolderMindmap,
     MaterialOcrJob,
     MaterialOcrPage,
+    MaterialSortPreference,
+    MaterialFilingBatch,
 )
 from app.models.reading_state import (  # noqa: F401
     MaterialAnnotation,
@@ -119,6 +122,8 @@ from app.models.anchor_case import AnchorCase, AnchorCaseRevision  # noqa: F401
 from app.models.world import World, WorldCompanion  # noqa: F401
 from app.models.learner_profile import LearnerProfile  # noqa: F401
 from app.models.agora import AgoraListing  # noqa: F401
+from app.models.material_distillation import MaterialDistillation  # noqa: F401
+from app.models.question_distillation import QuestionAnalysis, QuestionSource  # noqa: F401
 
 from sqlalchemy import event as _event
 from sqlalchemy.orm import Session as _Session
@@ -136,6 +141,8 @@ OWNER_REQUIRED_MODELS = (
     AiPendingAction, AiActionLog, MaterialInsight, World, LearnerProfile,
     AIBudgetSetting, AIUsageMonthly,
     AnchorCase, AnchorCaseRevision, MaterialDistillation,
+    MaterialSortPreference, MaterialFilingBatch,
+    QuestionSource, QuestionAnalysis, ExternalMcpServer,
 )
 
 

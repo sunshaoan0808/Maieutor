@@ -18,6 +18,11 @@ from app.services.folder_mindmap_service import (
     reorganize_folder_mindmap_with_ai,
     update_folder_mindmap,
 )
+from app.services.material_sort_service import (
+    get_material_sort_preferences,
+    remap_material_sort_preferences,
+    update_material_sort_preference,
+)
 from app.utils.ownership import get_owned_row
 from app.utils.utc import utc_now_db
 
@@ -45,6 +50,31 @@ class FolderMindmapActionBody(BaseModel):
 
 class ExportFolderMindmapNoteBody(FolderMindmapActionBody):
     title: Optional[str] = Field(default=None, max_length=200)
+
+
+class MaterialSortPreferencesResponse(BaseModel):
+    default_sort: str
+    folder_sorts: dict[str, str] = Field(default_factory=dict)
+
+
+class UpdateMaterialSortPreferenceBody(BaseModel):
+    folder_path: Optional[str] = Field(default="", max_length=300)
+    sort_mode: Optional[
+        Literal[
+            "name_asc",
+            "name_desc",
+            "updated_desc",
+            "updated_asc",
+            "created_desc",
+            "created_asc",
+            "inherit",
+        ]
+    ] = None
+
+
+class RemapMaterialSortPreferencesBody(BaseModel):
+    old_path: str = Field(..., min_length=1, max_length=300)
+    new_path: Optional[str] = Field(default=None, max_length=300)
 
 
 def _resolve_folder_arg(
@@ -163,6 +193,29 @@ async def trigger_folder_distillation_endpoint(
     return {**overview, "queued_count": queued}
 
 
+@router.post("/folders/distillation/cancel")
+async def cancel_folder_distillation_endpoint(
+    body: Optional[FolderMindmapActionBody] = Body(default=None),
+    folder: Optional[str] = Query(default=None, max_length=300),
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Cancel pending or in-flight folder synthesis and member material distillation jobs."""
+    from app.services.folder_distillation_service import (
+        cancel_folder_distillation,
+        get_folder_distillation_overview,
+    )
+    resolved_folder = _resolve_folder_arg(
+        body.folder_path if body else None,
+        body.folder if body else None,
+        folder,
+    )
+    res = await cancel_folder_distillation(db, int(current_user.id), resolved_folder)
+    await db.commit()
+    overview = await get_folder_distillation_overview(db, int(current_user.id), resolved_folder)
+    return {**overview, "cancelled_count": int(res.get("cancelled_count") or 0)}
+
+
 @router.get("/folders/distillation/export-skill")
 async def export_folder_distillation_skill_endpoint(
     folder: str = Query(..., min_length=1, max_length=300),
@@ -194,6 +247,48 @@ async def export_folder_distillation_skill_endpoint(
         content=md,
         media_type="text/markdown; charset=utf-8",
         headers={"Content-Disposition": f'attachment; filename="folder-{slug}-SKILL.md"'},
+    )
+
+
+@router.get("/sort-preferences", response_model=MaterialSortPreferencesResponse)
+async def get_material_sort_preferences_endpoint(
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Return the current user's global default and per-folder material sort preferences."""
+    return await get_material_sort_preferences(db, int(current_user.id))
+
+
+@router.put("/sort-preferences", response_model=MaterialSortPreferencesResponse)
+async def update_material_sort_preference_endpoint(
+    body: UpdateMaterialSortPreferenceBody,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Update the global default sort or set/clear a per-folder sort override."""
+    try:
+        return await update_material_sort_preference(
+            db,
+            int(current_user.id),
+            folder_path=body.folder_path,
+            sort_mode=body.sort_mode,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@router.post("/sort-preferences/remap", response_model=MaterialSortPreferencesResponse)
+async def remap_material_sort_preferences_endpoint(
+    body: RemapMaterialSortPreferencesBody,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Migrate or clear folder sort preferences when a folder is renamed, moved, or deleted."""
+    return await remap_material_sort_preferences(
+        db,
+        int(current_user.id),
+        old_path=body.old_path,
+        new_path=body.new_path,
     )
 
 

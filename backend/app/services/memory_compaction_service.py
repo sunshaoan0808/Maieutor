@@ -36,6 +36,7 @@ from app.models.memory import MemoryCompactionProposal, MemoryDeclaration, UserM
 from app.models.outcome import OutcomeRetest
 from app.models.progress import OutputEvaluation
 from app.services.coach_preference_service import coach_preferences_to_dict, get_or_create_coach_preferences
+from app.services.conversation_digest_service import is_sensitive_memory_text
 from app.services.memory_declaration_service import invalidate_derived_memory_profiles
 from app.services.silent_ai_policy import call_silent_chat, call_silent_chat_with_retry
 from app.utils.mutation_lock import lock_user_mutation
@@ -46,7 +47,29 @@ logger = logging.getLogger(__name__)
 _LLM_COMPACTION_TIMEOUT_SECONDS = 60.0
 _MAX_LLM_MEMORIES = 50
 
-_INTERNAL_PREFIXES = ("__", "telemetry", "derived_", "system:", "coach:", "runtime:")
+_INTERNAL_PREFIXES = (
+    "__",
+    "telemetry",
+    "derived_",
+    "system:",
+    "coach:",
+    "runtime:",
+    "agent_feedback_",
+    "agent_learning_profile",
+)
+_NON_USER_CATEGORIES = frozenset({
+    "telemetry",
+    "system",
+    "derived_profile",
+    "internal",
+    "agent_feedback",
+    "coach_feedback",
+})
+_NON_USER_KEYS = frozenset({
+    "agent_recent_learning_activity",
+    "agent_dominant_learning_category",
+    "agent_time_investment_pattern",
+})
 _GENERALIZABLE_CATEGORIES = frozenset({"preference", "style", "habit"})
 _PREFERENCE_FAMILY = frozenset({"preference", "style"})
 
@@ -56,7 +79,7 @@ _NEUTRAL_NEGATION_RE = re.compile(
     r"(?:已学|已掌握|掌握|已完成|完成|已读|有|是|对)\s*[/、与和或\-]\s*(?:未学|未掌握|未完成|未读|无|否|错)"
     r"|(?:未学|未掌握|未完成|未读|无|否|错)\s*[/、与和或\-]\s*(?:已学|已掌握|掌握|已完成|完成|已读|有|是|对)"
     r"|是否|有无|未学状态|已学未学|未知数?|无向图|无穷|无限|无监督|无状态|非负|非线性|非对称|非阻塞|非零|不变量|不等式|不确定度"
-    r"|不同|不仅|不但|不只|不错|不断|不限于|不止|不足|不够|不可少|不可或缺|未来|无须|无需|无论|不论|不管|不可避免|不难",
+    r"|不同|不仅|不但|不只|不错|不断|不限于|不止|不足|不够|不可少|不可或缺|未来|无须|无需|无提示|无论|不论|不管|不可避免|不难",
     re.I,
 )
 _NEGATION = re.compile(r"不|没|未|无|非|\b(?:not|never|cannot|can't|without)\b", re.I)
@@ -80,14 +103,62 @@ _CHAPTER_BINDING_RE = re.compile(
     re.I,
 )
 _HARD_NUMBER_RE = re.compile(r"\d+(?:\.\d+)?")
-_SENSITIVE_RE = re.compile(
-    r"健康|疾病|病史|抑郁|焦虑|家庭|家人|父亲|母亲|工资|薪资|收入|财务|银行卡|住址|身份证|"
-    r"宗教|信仰|政治|密码|口令|凭据|密钥|\b(?:health|medical|family|income|salary|political|"
-    r"password|credential|api_key|access_token)\b",
-    re.I,
-)
-_AUTO_LLM_MULTI_CONFIDENCE = 0.78
-_AUTO_LLM_SINGLE_ABSTRACT_CONFIDENCE = 0.82
+_AUTO_LLM_MULTI_CONFIDENCE = 0.75
+_AUTO_LLM_SINGLE_ABSTRACT_CONFIDENCE = 0.80
+_AUTO_LLM_MEDIUM_RISK_CONFIDENCE = 0.78
+
+
+def _is_machine_json_blob(text: str | None) -> bool:
+    """Detect raw JSON telemetry payloads or semicolon-concatenated JSON records."""
+    raw = (text or "").strip()
+    if not raw or "{" not in raw:
+        return False
+    segments = [seg.strip() for seg in re.split(r"[;；]\s*(?=\{)", raw) if seg.strip()]
+    if not segments:
+        return False
+    json_like = 0
+    for seg in segments:
+        if not seg.startswith("{"):
+            continue
+        try:
+            parsed = json.loads(seg)
+            if isinstance(parsed, dict) and parsed:
+                json_like += 1
+                continue
+        except (TypeError, ValueError):
+            pass
+        # Truncated JSON telemetry blobs still expose raw machine key-value pairs.
+        if re.search(r'"(?:action_id|action_type|source_signal|reason_code|recorded_at|effectiveness|outcome)"\s*:', seg):
+            json_like += 1
+    return json_like > 0
+
+
+def _is_non_user_memory_fields(category: str | None, memory_key: str | None, memory_value: str | None, memory_type: str | None = None) -> bool:
+    cat = (category or "").strip().lower()
+    key = (memory_key or "").strip().lower()
+    mtype = (memory_type or "").strip().lower()
+    if cat in _NON_USER_CATEGORIES or mtype == "profile":
+        return True
+    if key in _NON_USER_KEYS or key.startswith(_INTERNAL_PREFIXES):
+        return True
+    if _is_machine_json_blob(memory_value):
+        return True
+    return False
+
+
+def _is_user_facing_proposal(row: MemoryCompactionProposal) -> bool:
+    """Reject telemetry, machine-JSON, or operational-summary compaction proposals."""
+    if _is_non_user_memory_fields(row.proposed_category, row.proposed_key, row.proposed_value):
+        return False
+    for snap in _before(row):
+        if _is_non_user_memory_fields(
+            snap.get("category"),
+            snap.get("memory_key"),
+            snap.get("memory_value"),
+            snap.get("memory_type"),
+        ):
+            return False
+    return True
 
 
 def normalize_memory(value: str) -> str:
@@ -119,8 +190,8 @@ def _has_chapter_binding(text: str) -> bool:
     return bool(_CHAPTER_BINDING_RE.search(text or ""))
 
 
-def _sensitive_text(text: str) -> bool:
-    return bool(_SENSITIVE_RE.search(text or ""))
+def _sensitive_text(text: str, key: str = "") -> bool:
+    return is_sensitive_memory_text(text, key)
 
 
 def _compatible_category(a: str | None, b: str | None, *, allow_preference_family: bool = False) -> bool:
@@ -299,8 +370,7 @@ def _conflicting(a: UserMemory, b: UserMemory, *, allow_preference_family: bool 
 def _eligible(row: UserMemory) -> bool:
     return (
         row.status == "active" and row.is_locked == 0
-        and not (row.memory_key or "").lower().startswith(_INTERNAL_PREFIXES)
-        and row.category not in {"telemetry", "system", "derived_profile", "internal"}
+        and not _is_non_user_memory_fields(row.category, row.memory_key, row.memory_value, row.memory_type)
         and row.review_status in (None, "confirmed")
     )
 
@@ -341,10 +411,15 @@ async def apply_compaction_proposal(
         raise HTTPException(409, "Memory changed; scan again before applying")
     meta = dict(row.snapshot_before or {})
     if auto and (
-        row.compaction_type == "evolve"
+        (row.compaction_type == "evolve" and meta.get("origin") != "retest")
         or meta.get("conflict")
-        or any(_flips_polarity(m.memory_value, row.proposed_value) for m in memories)
-        or any(_has_symbol_mismatch(m.memory_value, row.proposed_value) for m in memories)
+        or (
+            meta.get("origin") != "retest"
+            and (
+                any(_flips_polarity(m.memory_value, row.proposed_value) for m in memories)
+                or any(_has_symbol_mismatch(m.memory_value, row.proposed_value) for m in memories)
+            )
+        )
     ):
         raise HTTPException(409, "This proposal requires confirmation")
     target = next((m for m in memories if m.id == row.target_memory_id), None)
@@ -404,6 +479,19 @@ async def apply_compaction_proposal(
         "after": [memory_snapshot(m) for m in memories],
     }
     await invalidate_derived_memory_profiles(db, user_id=user_id, memory_ids={m.id for m in memories})
+    # Dismiss any sibling pending proposals that overlapped the just-merged memories so
+    # stale zombie cards never linger in the learner's decision queue.
+    merged_id_set = {int(mid) for mid in (row.source_memory_ids or [])}
+    if merged_id_set:
+        sibling_pending = (await db.scalars(select(MemoryCompactionProposal).where(
+            MemoryCompactionProposal.user_id == user_id,
+            MemoryCompactionProposal.status == "pending",
+            MemoryCompactionProposal.id != row.id,
+        ).execution_options(populate_existing=True))).all()
+        for sib in sibling_pending:
+            sib_ids = {int(mid) for mid in (sib.source_memory_ids or [])}
+            if sib_ids & merged_id_set:
+                sib.status = "dismissed"
     await db.flush()
     return row
 
@@ -626,8 +714,26 @@ async def list_compaction_proposals(db: AsyncSession, user_id: int) -> dict:
             "applied_at": to_utc_iso(r.applied_at),
             "reverted": r.status == "reverted",
         })
+    pending_candidates = [r for r in rows if r.status == "pending" and _is_user_facing_proposal(r)]
+    pending_ids = {
+        int(mid)
+        for r in pending_candidates
+        for mid in (r.source_memory_ids or [])
+    }
+    active_ids: set[int] = set()
+    if pending_ids:
+        active_ids = set((await db.scalars(select(UserMemory.id).where(
+            UserMemory.user_id == user_id,
+            UserMemory.id.in_(pending_ids),
+            UserMemory.status == "active",
+        ))).all())
+    live_pending = [
+        proposal_data(r)
+        for r in pending_candidates
+        if r.source_memory_ids and all(int(mid) in active_ids for mid in r.source_memory_ids)
+    ]
     return {
-        "proposals": [proposal_data(r) for r in rows if r.status == "pending"],
+        "proposals": live_pending,
         "history": history_items,
         "last_scanned_at": to_utc_iso(scanned) if scanned else None,
     }
@@ -697,12 +803,12 @@ def _collect_rule_groups(
             same_key = normalize_memory(target.memory_key) == normalize_memory(source.memory_key)
             av, bv = normalize_memory(target.memory_value), normalize_memory(source.memory_value)
             contains = bool(av and bv and min(len(av), len(bv)) >= 12 and (av in bv or bv in av))
-            if similarity >= 0.9 or (same_key and (similarity >= 0.65 or contains)):
+            if similarity >= 0.82 or (same_key and (similarity >= 0.65 or contains)):
                 # Never merge distinct categories automatically.
                 if not same_key and _conflicting(target, source):
                     continue
                 group.append(source)
-                conflict = conflict or _conflicting(target, source) or (similarity < 0.9 and not contains)
+                conflict = conflict or _conflicting(target, source) or (similarity < 0.82 and not contains)
         if len(group) < 2:
             continue
         consumed.update(m.id for m in group)
@@ -783,7 +889,9 @@ async def _propose_semantic_groups_with_llm(
         "- 态度真正相反或硬性数字约束不同（如 30 分钟 vs 60 分钟）绝不强行合并，必要时标 has_true_conflict=true；"
         "但“已学/未学”这类状态枚举词、以及不同章号出现同类偏好不是冲突；\n"
         "- 严禁编造新的硬数字或事实；\n"
-        "- 诚实评估 confidence（0~1）与 risk_level（low|medium|high）：确定无歧义且信息无损时才给 confidence>=0.85 且 risk_level=\"low\"；\n"
+        "- 诚实评估 confidence（0~1）与 risk_level（low|medium|high）："
+        "只要两条或多条记忆语义相似、高度重合或内容互补且无明显矛盾，应交给教练直接自动合并（给 confidence>=0.80 且 risk_level=\"low\"，保留全部证据并支持一键还原，不打扰用户）；"
+        "只有当记忆之间存在明显矛盾、语义模棱两可确实拿不准、或硬性数字约束冲突时，才设 has_true_conflict=true 或 risk_level=\"high\"，留给用户拍板；\n"
         "- title（<=28字）和 reason（<=120字）面向学习者展示，严禁出现任何数字条目 ID（如 418、#12）；\n"
         "- 宁缺毋滥，没有把握就不归组（返回 {\"groups\": []}）。\n"
         "严格仅输出 JSON：{\"groups\": [{\"source_ids\": [1, 2], \"compaction_type\": \"dedupe\"|\"enrich\"|\"abstract\", "
@@ -932,8 +1040,8 @@ async def _propose_semantic_groups_with_llm(
         )
 
         has_fabricated_numbers = _has_ungrounded_hard_numbers(proposed_value, group_rows)
-        has_sensitive = any(
-            _sensitive_text(text) for text in [proposed_value, *(m.memory_value or "" for m in group_rows)]
+        has_sensitive = _sensitive_text(proposed_value, base.memory_key or "") or any(
+            _sensitive_text(m.memory_value or "", m.memory_key or "") for m in group_rows
         )
         min_llm_conf = _AUTO_LLM_SINGLE_ABSTRACT_CONFIDENCE if len(group_rows) == 1 else _AUTO_LLM_MULTI_CONFIDENCE
         single_abstract_ok = (
@@ -946,11 +1054,24 @@ async def _propose_semantic_groups_with_llm(
             )
         )
         category_auto_ok = (kind != "abstract") or is_pref_group
+        # Similar / complementary conflict-free merges should be handled directly by the
+        # coach (with 1-click lossless undo) instead of interrupting the learner. Only
+        # genuine conflicts, high-risk ambiguity, omitted-confidence legacy payloads,
+        # fabricated numbers, or sensitive info are escalated for manual review.
+        risk_auto_ok = (
+            risk_level == "low"
+            or (
+                risk_level == "medium"
+                and raw_conf is not None
+                and llm_confidence >= _AUTO_LLM_MEDIUM_RISK_CONFIDENCE
+                and kind in {"dedupe", "enrich"}
+            )
+        )
         allow_auto = (
             not conflict
             and not has_fabricated_numbers
             and not has_sensitive
-            and risk_level == "low"
+            and risk_auto_ok
             and llm_confidence >= min_llm_conf
             and single_abstract_ok
             and category_auto_ok
@@ -1016,6 +1137,13 @@ async def scan_memory_compaction(
     previous = (await db.scalars(select(MemoryCompactionProposal).where(
         MemoryCompactionProposal.user_id == user_id,
     ).execution_options(populate_existing=True))).all()
+    active_memory_ids = {int(m.id) for m in memories}
+    for prev in previous:
+        if prev.status != "pending":
+            continue
+        prev_ids = [int(mid) for mid in (prev.source_memory_ids or [])]
+        if not _is_user_facing_proposal(prev) or not prev_ids or any(mid not in active_memory_ids for mid in prev_ids):
+            prev.status = "dismissed"
     candidates, consumed = _collect_rule_groups(memories)
 
     if llm_groups:
@@ -1073,7 +1201,7 @@ async def scan_memory_compaction(
             value = f"原记录：{memory.memory_value}；近期完成一次间隔至少 48 小时的无提示独立复测，已通过，建议后续巩固。"
             candidates.append(([memory], "evolve", value, "progress", False, [
                 {"type": "retest", "id": str(retest.id), "label": "48h 独立复测通过", "route": "/review"},
-            ], None, None, False, {"origin": "retest"}))
+            ], None, None, True, {"origin": "retest"}))
             break
 
     applied, abstracted_applied, reduced, pending = 0, 0, 0, 0
@@ -1083,7 +1211,7 @@ async def scan_memory_compaction(
         if p.target_memory_id is not None and (p.snapshot_before or {}).get("narrowed")
     }
     for group, kind, value, category, conflict, extra_evidence, custom_title, custom_reason, allow_auto, meta in candidates[:30]:
-        if not conflict and (
+        if not conflict and meta.get("origin") != "retest" and (
             any(_flips_polarity(m.memory_value, value) or _has_symbol_mismatch(m.memory_value, value) for m in group)
             or any(
                 _flips_polarity(a.memory_value, b.memory_value) or _has_symbol_mismatch(a.memory_value, b.memory_value)
@@ -1111,11 +1239,26 @@ async def scan_memory_compaction(
                 and kind in {"dedupe", "enrich", "abstract"}
                 and min_src_conf >= 0.55
             )
+        elif origin == "retest":
+            # Objective 48h delayed independent retest pass evolves weakness -> progress silently
+            # (still strictly respects user locks and keeps full lossless undo snapshot).
+            safe = (
+                allow_auto
+                and not conflict
+                and kind == "evolve"
+                and all(not int(getattr(m, "is_locked", 0) or 0) for m in group)
+            )
         else:
             normalized = [normalize_memory(m.memory_value) for m in group]
             smallest = min(normalized, key=len)
-            # Rule-based auto-rewrite requires exact normalization or literal containment.
-            structurally_safe = all(smallest in item for item in normalized)
+            # Rule-based auto-rewrite applies to exact normalization, containment, or
+            # high-similarity near-duplicates (>=0.82) with zero polarity/symbol conflict.
+            near_identical = all(
+                _similarity(group[i].memory_value, group[j].memory_value) >= 0.82
+                for i in range(len(group))
+                for j in range(i + 1, len(group))
+            )
+            structurally_safe = all(smallest in item for item in normalized) or near_identical
             safe = (
                 allow_auto
                 and not conflict

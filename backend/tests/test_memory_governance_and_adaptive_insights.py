@@ -199,15 +199,17 @@ async def test_telemetry_stopped_noisy_notes_filtered_and_conflicts_double_guard
         res = await run_agent_memory_learning(db, env.owner)
         await db.commit()
         assert res["auto_confirmed_count"] == 0
-        assert res["staged_count"] == 1
+        # Non-conflicting first-time note observation enters silent yellow observation pool (zero decision noise!)
+        assert res["staged_count"] == 0
+        assert res["tentative_count"] == 1
         rows = (await db.scalars(select(UserMemory).where(UserMemory.user_id == env.owner))).all()
         keys = {r.memory_key for r in rows}
         assert "agent_recent_learning_activity" not in keys
         assert "agent_dominant_learning_category" not in keys
         assert "agent_time_investment_pattern" not in keys
-        staged = [r for r in rows if r.review_status == STAGED]
-        assert len(staged) == 1
-        assert "上下文工程核心机制" in staged[0].memory_value
+        tentative_rows = [r for r in rows if r.review_status == "tentative"]
+        assert len(tentative_rows) == 1
+        assert "上下文工程核心机制" in tentative_rows[0].memory_value
 
     # Even if legacy telemetry conflict rows already exist in DB, list_memory_conflicts filters them out.
     async with env.factory() as db:
@@ -329,7 +331,13 @@ async def test_trivial_wording_conflict_auto_updates_while_real_conflict_stages(
         staged = (await db.scalars(select(UserMemory).where(
             UserMemory.user_id == env.owner, UserMemory.review_status == STAGED,
         ))).all()
-        assert len(staged) == 2  # Strictly respected daily_decision_cap = 2!
+        tentative = (await db.scalars(select(UserMemory).where(
+            UserMemory.user_id == env.owner, UserMemory.review_status == "tentative",
+        ))).all()
+        # Three-tier silent autonomy: non-conflicting low-importance inferences enter yellow
+        # silent observation pool instead of nagging the user in staged or getting dropped by a hard cap.
+        assert len(staged) == 0
+        assert len(tentative) == 4
 
 
 def test_all_real_ai_providers_accept_optional_max_tokens():

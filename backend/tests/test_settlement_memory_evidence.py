@@ -319,9 +319,9 @@ async def test_quote_or_goal_overlap_cannot_authorize_a_different_memory(db_fact
             user_rows={mid: row}, assistant_id=aid, corroborating_corpus='向量数据库开发',
             candidate=MemoryCandidate(key='current_topic', value=value, category=category, kind=kind,
                                       evidence_message_ids=[mid], evidence_text=evidence))
-        assert outcome == 'needs_confirmation'
+        assert outcome == 'observed_tentative'
         memory = await db.scalar(select(UserMemory))
-        assert memory.status == memory.review_status == 'staged' and memory.confirmed_by is None
+        assert memory.status == memory.review_status == 'tentative' and memory.confirmed_by is None
         assert memory.confidence < 0.78
 
 
@@ -343,7 +343,7 @@ async def test_do_not_stage_opt_out_or_join_quote_and_value_from_separate_turns(
         candidate.evidence_text = other.content
         outcome = await _apply_memory_candidate(db, user_id=uid, conversation_id=cid,
             user_rows={mid: row, other.id: other}, assistant_id=aid, candidate=candidate)
-        assert outcome == 'needs_confirmation'
+        assert outcome == 'observed_tentative'
 
 
 async def test_digest_cannot_confirm_from_truncated_or_outdated_evidence(db_factory, monkeypatch):

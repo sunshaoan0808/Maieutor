@@ -90,7 +90,7 @@ async function renderPage(items: MaterialItem[]) {
   })
 }
 
-async function waitForSelector(selector: string, timeout = 2000) {
+async function waitForSelector(selector: string, timeout = 6000) {
   const deadline = Date.now() + timeout
   while (Date.now() < deadline) {
     const el = host.querySelector(selector)

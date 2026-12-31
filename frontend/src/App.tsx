@@ -5,6 +5,7 @@ import { Spinner, TooltipProvider } from './ui/controls'
 import { Toaster, toast } from './ui/toast'
 import { queryClient } from './app/queryClient'
 import { useUpdateCheck } from './app/shell/globalBehaviours'
+import { AppUpdatePrompt } from './app/shell/AppUpdatePrompt'
 import { useNewVersionPrompt } from './app/useNewVersionPrompt'
 import { setNotifySink } from './services/notify'
 import { requestSyncStop } from './sync/syncBridge'
@@ -60,6 +61,7 @@ const CourseDetailPage = lazy(() => import('./features/courses/CourseDetailPage'
 const LessonPage = lazy(() => import('./features/lesson/LessonPage').then(m => ({ default: m.LessonPage })))
 const CardsPage = lazy(() => import('./features/cards/CardsPage').then(m => ({ default: m.CardsPage })))
 const MemoryPage = lazy(() => import('./features/memory/MemoryPage').then(m => ({ default: m.MemoryPage })))
+const LearnerDnaPage = lazy(() => import('./features/dna/LearnerDnaPage').then(m => ({ default: m.LearnerDnaPage })))
 const MasteryPage = lazy(() => import('./features/mastery/MasteryPage').then(m => ({ default: m.MasteryPage })))
 const GraphPage = lazy(() => import('./features/graph/GraphPage').then(m => ({ default: m.GraphPage })))
 const ReportPage = lazy(() => import('./features/report/ReportPage').then(m => ({ default: m.ReportPage })))
@@ -173,6 +175,20 @@ export function MaterialDeepLink() {
   const query = new URLSearchParams({ id: materialId })
   if (page) query.set('page', page)
   return <Navigate to={`/materials?${query.toString()}`} replace />
+}
+
+/** Internal Agent debug workbench redirects to /today unless ?dev=1 is passed. */
+export function AgentRouteGate() {
+  const { search } = useLocation()
+  if (new URLSearchParams(search).get('dev') === '1') return <AgentPage />
+  return <Navigate to="/today" replace />
+}
+
+/** Dogfooding Knowledge Lab redirects to /graph unless ?dev=1 is passed. */
+export function KnowledgeLabRouteGate() {
+  const { search } = useLocation()
+  if (new URLSearchParams(search).get('dev') === '1') return <KnowledgeLabPage />
+  return <Navigate to="/graph" replace />
 }
 
 function AppBootFallback() {
@@ -297,6 +313,7 @@ function App() {
                 <Route path="/notes" element={<NotesPage />} />
                 <Route path="/materials" element={<MaterialsPage />} />
                 <Route path="/materials/:materialId" element={<MaterialDeepLink />} />
+                <Route path="/dna" element={<LearnerDnaPage />} />
                 <Route path="/memory" element={<MemoryPage />} />
                 <Route path="/mastery" element={<MasteryRedirect />} />
                 <Route path="/graph" element={<GraphPage />} />
@@ -307,10 +324,10 @@ function App() {
                 <Route path="/prompts" element={<SettingsRedirect section="prompts" />} />
                 <Route path="/eda" element={<ReportPage />} />
                 <Route path="/intervention" element={<Navigate to="/eda?tab=intervention" replace />} />
-                <Route path="/agent" element={<AgentPage />} />
+                <Route path="/agent" element={<AgentRouteGate />} />
                 <Route path="/anki" element={<CardsPage />} />
                 <Route path="/plans" element={<LegacyCourseRedirect tab="plan" />} />
-                <Route path="/knowledge-lab" element={<KnowledgeLabPage />} />
+                <Route path="/knowledge-lab" element={<KnowledgeLabRouteGate />} />
                 <Route path="/recess/group" element={<GroupChatRoute />} />
                 <Route path="/worlds" element={<WorldsRoute />} />
                 <Route path="/agora" element={<AgoraRoute />} />
@@ -321,6 +338,7 @@ function App() {
           </Suspense>
         </BrowserRouter>
         <Toaster />
+        <AppUpdatePrompt authenticated={isAuthenticated} />
       </TooltipProvider>
     </QueryClientProvider>
   )

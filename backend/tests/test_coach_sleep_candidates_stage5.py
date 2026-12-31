@@ -147,21 +147,25 @@ async def test_memory_write_a_b_conflict_lock_and_suppress():
             result = await apply_sleep_candidates(db, user_id=1, local_date=date(2026, 11, 13),
                                                    verified=verified, evidence=evidence)
             assert len(result["created_memory_ids"]) == 1
-            assert len(result["staged_memory_ids"]) == 1
+            assert len(result["staged_memory_ids"]) == 0
+            assert len(result["tentative_memory_ids"]) == 1
             await db.commit()
             a = await db.get(UserMemory, result["created_memory_ids"][0])
-            b = await db.get(UserMemory, result["staged_memory_ids"][0])
+            b = await db.get(UserMemory, result["tentative_memory_ids"][0])
             assert (a.status, a.review_status, a.confirmed_by, a.memory_type) == ("active", "confirmed", "auto", "episodic")
-            assert (b.status, b.review_status) == ("staged", "staged")
-            assert len((await db.scalars(sa.select(MemoryDeclaration).where(MemoryDeclaration.user_id == 1))).all()) == 2
+            assert (b.status, b.review_status) == ("tentative", "tentative")
+            assert len((await db.scalars(sa.select(MemoryDeclaration).where(MemoryDeclaration.user_id == 1))).all()) == 1
             assert not (await db.scalars(sa.select(UserMemory).where(UserMemory.user_id == 2))).all()
-        # Replaying identical facts only refreshes, it must never create new rows.
+        # Replaying on a second day refreshes Grade A without creating duplicates and silently promotes
+        # corroborated yellow observation to green active in-place (still 1 row per key!).
         async with factory() as db:
-            await apply_sleep_candidates(db, user_id=1, local_date=date(2026, 11, 14),
-                                         verified=verified, evidence=evidence)
+            replay = await apply_sleep_candidates(db, user_id=1, local_date=date(2026, 11, 14),
+                                                  verified=verified, evidence=evidence)
+            assert len(replay["created_memory_ids"]) == 1  # promoted yellow -> green in-place
             await db.commit()
             records = (await db.scalars(sa.select(UserMemory).where(UserMemory.user_id == 1))).all()
             assert len([m for m in records if m.memory_key == "索引条件"]) == 1
+            assert len([m for m in records if m.memory_key == "学习时间"]) == 1
         # An old locked confirmed value cannot be overwritten. The opposite
         # claim is only staged and the declaration tracks the conflict.
         async with factory() as db:

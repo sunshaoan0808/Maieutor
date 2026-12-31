@@ -407,6 +407,10 @@ def _business_error(name: str, value: Any) -> str | None:
             return '未核实到本次作答，未记入学习记录。'
         if value.get('status') == 'already_saved_or_rejected':
             return '没有新增记忆，请勿声称本次已保存。'
+        if value.get('error') == 'not_found':
+            if name in ('read_material', 'list_material_images', 'inspect_material_image'):
+                return '未找到该编号的资料或章节（可能已删除或编号不存在）。'
+            return '未找到对应记录。'
         if value.get('error'):
             return '该操作未完成。'
     if name in ('present_question_set', 'present_mindmap') and not (
@@ -423,6 +427,7 @@ def _digest_result(name: str, value: Any) -> str:
         'search_conversations': '历史对话', 'get_review_queue': '复习项',
         'search_concepts': '概念', 'get_study_stats': '学习统计',
         'web_search': '网页', 'read_material': '资料内容',
+        'read_distilled_knowledge': '已蒸馏知识地图',
         'fetch_url': '网页正文',
         'list_material_images': '资料配图',
         'inspect_material_image': '资料原图',
@@ -434,6 +439,28 @@ def _digest_result(name: str, value: Any) -> str:
         'save_persona_quote': '收藏角色语录',
         'get_distillation_policy': '提炼与洞察策略',
         'update_distillation_policy': '调整提炼与洞察策略',
+        'import_material': '收入资料库草案',
+        'start_pomodoro': '启动番茄钟',
+        'add_concept_links': '知识星图草案',
+        'complete_task': '完成任务打卡草案',
+        'create_learning_roadmap': '新建学习路线草案',
+        'inspect_memory_system': '记忆全景体检',
+        'inspect_learner_dna': '学习 DNA 诊断',
+        'inspect_study_records': '客观学习流水',
+        'browse_workspace_catalog': '资料与笔记目录',
+        'read_note': '阅读笔记全文',
+        'browse_review_cards': '复习卡与易忘卡',
+        'inspect_question_distillation': '考法图谱与三层题源',
+        'manage_memories': '长期记忆整理草案',
+        'update_learner_dna': '学习 DNA 修订草案',
+        'update_note': '笔记修订草案',
+        'organize_materials': '资料目录整理草案',
+        'update_review_card': '复习卡精修草案',
+        'update_wrong_question': '错题复盘草案',
+        'update_task': '任务调整草案',
+        'update_material_distillation': '资料蒸馏修订草案',
+        'report_question_dispute': '争议题纠错草案',
+        'update_goal': '学习目标调整草案',
         'load_tools': '按需加载工具',
         'load_skill': '加载教学能力',
     }
@@ -489,6 +516,103 @@ def _digest_result(name: str, value: Any) -> str:
         cap = policy.get('daily_decision_cap', 3)
         prefix = '已调整提炼策略' if name == 'update_distillation_policy' else '当前提炼策略'
         return f'{prefix}：详细度 {level}，每日需决策上限 {cap} 条'
+    if name == 'start_pomodoro':
+        pomo = value.get('pomodoro') if isinstance(value.get('pomodoro'), dict) else {}
+        task_name = ' '.join(str(pomo.get('task_name') or '').split())[:80]
+        mins = pomo.get('planned_duration') or pomo.get('duration')
+        mins_str = f'{int(mins)} 分钟' if isinstance(mins, (int, float)) and mins > 0 else ''
+        if value.get('status') == 'started':
+            return f'已启动番茄钟：{task_name}（{mins_str}）' if mins_str else f'已启动番茄钟：{task_name}'
+        if value.get('status') == 'already_running':
+            return f'已有进行中的番茄钟：{task_name}' if task_name else '当前已有一个进行中的番茄钟'
+    if name == 'import_material':
+        payload = value.get('payload') if isinstance(value.get('payload'), dict) else value
+        title = ' '.join(str(payload.get('title') or '').split())[:80]
+        return f'收入资料库草案：《{title}》（等待确认）' if title else '收入资料库草案（等待确认）'
+    if name == 'add_concept_links':
+        payload = value.get('payload') if isinstance(value.get('payload'), dict) else value
+        concepts = payload.get('concepts') if isinstance(payload.get('concepts'), list) else []
+        edges = payload.get('edges') if isinstance(payload.get('edges'), list) else []
+        return f'知识星图草案：{len(concepts)} 个概念，{len(edges)} 条关系（等待确认）'
+    if name == 'complete_task':
+        payload = value.get('payload') if isinstance(value.get('payload'), dict) else value
+        title = ' '.join(str(payload.get('title') or '').split())[:80]
+        return f'完成任务打卡草案：{title}（等待确认）' if title else '完成任务打卡草案（等待确认）'
+    if name == 'create_learning_roadmap':
+        payload = value.get('payload') if isinstance(value.get('payload'), dict) else value
+        goal_title = ' '.join(str(payload.get('goal_title') or '').split())[:80]
+        stages = payload.get('stages') if isinstance(payload.get('stages'), list) else []
+        return (
+            f'新建学习路线草案：《{goal_title}》（{len(stages)} 个阶段，等待确认）'
+            if goal_title else f'新建学习路线草案（{len(stages)} 个阶段，等待确认）'
+        )
+    if name == 'inspect_memory_system':
+        summary = value.get('summary') if isinstance(value.get('summary'), dict) else {}
+        return (
+            f'记忆体检：已生效 {int(summary.get("active_confirmed_count", 0))} 条，'
+            f'静默观察 {int(summary.get("tentative_count", 0))} 条，'
+            f'待决策冲突 {int(summary.get("staged_count", 0))} 条'
+        )
+    if name == 'inspect_learner_dna':
+        if value.get('has_dna'):
+            return f'学习 DNA 诊断：当前 v{int(value.get("version") or 1)}（自动静默迭代）'
+        elig = value.get('eligibility') if isinstance(value.get('eligibility'), dict) else {}
+        return f'学习 DNA 诊断：尚未生成（有效对话 {int(elig.get("turn_count", 0))}/{int(elig.get("min_turns", 5))} 轮）'
+    if name == 'inspect_study_records':
+        pomo_block = value.get('pomodoros') if isinstance(value.get('pomodoros'), dict) else {}
+        pomo = pomo_block.get('summary') if isinstance(pomo_block.get('summary'), dict) else {}
+        return (
+            f'客观学习流水（近 {int(value.get("days") or 14)} 天只读）：'
+            f'番茄钟 {int(pomo.get("completed_count", 0))} 次完成 / {int(pomo.get("total_focus_minutes", 0))} 分钟'
+        )
+    if name == 'browse_workspace_catalog':
+        mat_sum = value.get('materials_summary') if isinstance(value.get('materials_summary'), dict) else {}
+        note_sum = value.get('notes_summary') if isinstance(value.get('notes_summary'), dict) else {}
+        return (
+            f'目录总览：{int(mat_sum.get("total_matched") or 0)} 份资料，'
+            f'{int(note_sum.get("total_matched") or 0)} 篇笔记'
+        )
+    if name == 'read_distilled_knowledge':
+        scope = str(value.get('scope') or 'index')
+        if value.get('status') in ('not_found', 'empty'):
+            return f'{label}：{str(value.get("message") or "未找到已蒸馏内容")[:120]}'
+        if scope == 'index':
+            mats = value.get('materials') or []
+            folders = value.get('folders') or []
+            return f'{label}（目录）：{len(mats)} 份资料，{len(folders)} 个文件夹骨架'
+        if scope == 'folder':
+            fp = ' '.join(str(value.get('folder_path') or '').split())[:60]
+            return f'{label}（文件夹「{fp}」）：{len(value.get("mental_models") or [])} 条心智模型'
+        if scope == 'chapter':
+            ct = ' '.join(str(value.get('chapter_title') or value.get('material_title') or '').split())[:60]
+            return f'{label}（{ct}）：{len(value.get("concepts") or [])} 个核心知识点'
+        title = ' '.join(str(value.get('title') or '').split())[:60]
+        summary = ' '.join(str(value.get('summary_index') or '').split())[:120]
+        return f'{label}（{title or scope}）：{summary or "已返回结果"}'
+    if name == 'read_note':
+        title = ' '.join(str(value.get('title') or '').split())[:60]
+        return f'已读取笔记：《{title}》' if title else '已读取笔记全文'
+    if name == 'browse_review_cards':
+        return (
+            f'复习卡全量：共 {int(value.get("total_matched") or 0)} 张，'
+            f'易忘顽固卡 {int(value.get("leech_count") or 0)} 张'
+        )
+    if name == 'inspect_question_distillation':
+        mode = str(value.get('mode') or 'pattern_map')
+        if mode == 'pattern_map':
+            return f'考法图谱：识别 {int(value.get("total_patterns") or 0)} 类高频考法'
+        if mode == 'sources':
+            return (
+                f'三层题源：{int(value.get("returned_count") or 0)} 题'
+                f'（Tier1 {int(value.get("tier1_ready_count") or 0)} / Tier2 {int(value.get("tier2_ready_count") or 0)}）'
+            )
+        return f'题源精析：#{value.get("question_source_id") or ""}'
+    if name in (
+        'manage_memories', 'update_learner_dna', 'update_note',
+        'organize_materials', 'update_review_card', 'update_wrong_question', 'update_task',
+        'update_material_distillation', 'report_question_dispute', 'update_goal',
+    ):
+        return f'{label}（等待确认）'
     if name == 'fetch_url':
         extractor = str(value.get('extractor') or '').strip()
         detail = next((str(value[key]).strip() for key in ('title', 'url', 'content')
@@ -540,6 +664,74 @@ def _sources(value: Any) -> list[dict]:
         return []
     return [dict(item) for item in entries[:10] if isinstance(item, dict)
             and (item.get('url') or item.get('id'))]
+
+
+def _unwrap_object_schema(node: Any) -> dict[str, Any] | None:
+    if not isinstance(node, dict):
+        return None
+    if isinstance(node.get('properties'), dict):
+        return node
+    for branch in node.get('anyOf') or ():
+        found = _unwrap_object_schema(branch)
+        if found is not None:
+            return found
+    return None
+
+
+def _unwrap_array_items(node: Any) -> dict[str, Any] | None:
+    if not isinstance(node, dict):
+        return None
+    if isinstance(node.get('items'), dict):
+        return node['items']
+    for branch in node.get('anyOf') or ():
+        found = _unwrap_array_items(branch)
+        if found is not None:
+            return found
+    return None
+
+
+def _format_safe_validation_error(spec: Any, exc: ValidationError) -> str:
+    """Format Pydantic ValidationError with safe schema-defined paths only."""
+    from app.services.tool_registry import inline_json_schema
+
+    root_schema = inline_json_schema(spec.arguments.model_json_schema()) if spec else {}
+    summaries: list[str] = []
+    seen: set[str] = set()
+    for error in exc.errors(include_url=False, include_context=False, include_input=False)[:6]:
+        cur: Any = root_schema
+        path_parts: list[str] = []
+        for part in error.get('loc') or ():
+            if isinstance(part, int):
+                if path_parts:
+                    path_parts[-1] = f'{path_parts[-1]}[{part}]'
+                else:
+                    path_parts.append(f'[{part}]')
+                items_schema = _unwrap_array_items(cur)
+                cur = items_schema if items_schema is not None else {}
+            else:
+                obj = _unwrap_object_schema(cur)
+                props = obj.get('properties') if obj else None
+                if isinstance(props, dict) and part in props:
+                    path_parts.append(str(part))
+                    cur = props[part]
+                else:
+                    # Never echo unknown/user-supplied extra field names.
+                    break
+        label = '.'.join(path_parts) if path_parts else 'arguments'
+        err_type = str(error.get('type') or 'value_error')
+        hint = ''
+        if err_type in ('extra_forbidden', 'model_type', 'dict_type'):
+            obj = _unwrap_object_schema(cur)
+            if obj and isinstance(obj.get('properties'), dict) and obj['properties']:
+                allowed = ', '.join(list(obj['properties'].keys())[:8])
+                hint = f'（允许字段: {allowed}）'
+        entry = f'{label}: {err_type}{hint}'
+        if entry not in seen:
+            seen.add(entry)
+            summaries.append(entry)
+        if len(summaries) >= 4:
+            break
+    return f'参数校验失败（{"；".join(summaries)}），请按工具定义修正参数后重试'
 
 
 def _append_steer_message(history: list[dict], protocol: str, steers: list[str]) -> str:
@@ -753,13 +945,17 @@ async def run_turn(
                 error_code, message = refinement['error'], refinement['message']
                 digest = message
             elif isinstance(exc, ValidationError):
-                # Never include input values or arbitrary extra-field keys.
-                fields = spec.arguments.model_fields if spec else {}
-                summaries = []
-                for error in exc.errors(include_url=False, include_context=False, include_input=False)[:4]:
-                    field = next((part for part in error['loc'] if part in fields), 'arguments')
-                    summaries.append(f"{field}: {error['type']}")
-                message = f'参数校验失败（{"；".join(summaries)}），请按工具定义修正参数后重试'
+                # Never include input values or arbitrary extra-field keys; only
+                # emit safe schema-defined paths and allowed field names.
+                message = _format_safe_validation_error(spec, exc)
+            elif name == 'remember' and isinstance(exc, ValueError) and str(exc) in (
+                'explicit_remember_request_required',
+                'memory_value_must_appear_in_user_statement',
+            ):
+                if str(exc) == 'explicit_remember_request_required':
+                    message = '未执行记忆保存：用户当前未要求记住或明确拒绝记住该信息，请直接向用户确认后再保存。'
+                else:
+                    message = '未执行记忆保存：记忆内容需基于用户在本对话中明确提供的事实，请核对后重试或直接向用户确认。'
             else:
                 message = '工具执行失败，请换一种方式查询或直接基于已有信息回答。'
             if error_code == 'arguments_parse_error' or isinstance(exc, ValidationError):
@@ -787,6 +983,13 @@ async def run_turn(
                           result_digest='本窗状态：' + status)
         draft = value if spec and spec.kind == 'write_draft' and isinstance(value, dict) else None
         memory_event = value if spec and spec.kind == 'memory_direct' and isinstance(value, dict) else None
+        pomodoro_event = (
+            value.get('pomodoro')
+            if spec and spec.kind == 'pomodoro_direct' and status == 'ok'
+            and isinstance(value, dict) and value.get('status') == 'started'
+            and isinstance(value.get('pomodoro'), dict)
+            else None
+        )
         if draft and draft.get('id'):
             record['draft_id'] = draft['id']
         preview = (value.get('preview_path') if name == 'prepare_roadmap_changes' and status == 'ok'
@@ -795,7 +998,8 @@ async def run_turn(
                 'roadmap_preview': preview,
                 'vision_attachments': attachments,
                 'draft': draft if status == 'ok' else None,
-                'memory_event': memory_event if status == 'ok' else None}
+                'memory_event': memory_event if status == 'ok' else None,
+                'pomodoro_event': pomodoro_event}
 
     while True:
         round_count += 1
@@ -876,57 +1080,114 @@ async def run_turn(
         text_at_tool_start = None
         retry_used = False
         round_truncated = False
+        round_streamed_thinking = False
+        streaming_tool_names: dict[int, str] = {}
+        streaming_tool_chars: dict[int, int] = {}
+        last_tool_progress_at = 0.0
         while True:
             emitted = False
             transport = (stream_transport(provider, codec, body) if stream_transport
                          else provider_events(provider, codec, body))
             try:
-                async for event in transport:
-                    # Never repeat an attempted stream after receiving *any*
-                    # event (even signed thinking or usage, not just visible text).
-                    emitted = True
-                    if event.type == 'TextDelta':
-                        piece = event.data.get('text', '')
-                        if piece:
-                            text_parts.append(piece)
-                            round_text_chars += len(piece.strip())
-                            if round_text_chars >= 12 and not calls and on_phase_change is not None:
-                                on_phase_change('streaming_text')
-                            yield piece
-                    elif event.type in ('ToolCallStart', 'ToolCallArgsDelta', 'ToolCallDone'):
-                        # Some codecs finish assembling arguments only at Stop.
-                        # Prose streamed *after* argument deltas isn't a postscript.
-                        if text_at_tool_start is None:
-                            text_at_tool_start = round_text_chars
-                        if event.type != 'ToolCallDone':
+                stream_it = transport.__aiter__()
+                next_event: asyncio.Future | None = None
+                try:
+                    while True:
+                        if next_event is None:
+                            next_event = asyncio.ensure_future(stream_it.__anext__())
+                        done_events, _ = await asyncio.wait(
+                            {next_event}, timeout=max(0.05, heartbeat_interval),
+                        )
+                        if not done_events:
+                            yield {'type': 'heartbeat'}
                             continue
-                        data = event.data
-                        if data.get('id') and data.get('name'):
-                            calls.append({'id': str(data['id']), 'name': str(data['name']),
-                                          'arguments': data.get('arguments') or {},
-                                          'arguments_parse_error': data.get('arguments_parse_error', False)})
-                            if on_phase_change is not None:
-                                on_phase_change('tool_loop')
-                    elif event.type == 'ThinkingDelta':
-                        piece = event.data.get('text', '')
-                        if piece:
-                            yield {'type': 'thinking_delta', 'text': piece}
-                    elif event.type == 'Opaque':
-                        opaque.append(event.data)
-                        thinking_piece = _extract_opaque_thinking(event.data)
-                        if thinking_piece:
-                            yield {'type': 'thinking_delta', 'text': thinking_piece}
-                    elif event.type == 'Stop':
-                        if event.data.get('reason') in {'length', 'max_tokens', 'max_output_tokens'}:
-                            round_truncated = True
-                            provider.last_response_truncated = True
-                        elif event.data.get('reason') in {'content_filter', 'refusal', 'blocked', 'safety'}:
-                            stop_reason = 'response_refused'
-                    elif event.type == 'Usage':
-                        usage = event.data
-                        if hasattr(provider, 'record_last_usage'):
-                            provider.record_last_usage(input_tokens=usage.get('input_tokens'),
-                                                       output_tokens=usage.get('output_tokens'))
+                        arrived, next_event = next_event, None
+                        try:
+                            event = arrived.result()
+                        except StopAsyncIteration:
+                            break
+                        # Never repeat an attempted stream after receiving *any*
+                        # event (even signed thinking or usage, not just visible text).
+                        emitted = True
+                        if event.type == 'TextDelta':
+                            piece = event.data.get('text', '')
+                            if piece:
+                                text_parts.append(piece)
+                                round_text_chars += len(piece.strip())
+                                if round_text_chars >= 12 and not calls and on_phase_change is not None:
+                                    on_phase_change('streaming_text')
+                                yield piece
+                        elif event.type in ('ToolCallStart', 'ToolCallArgsDelta', 'ToolCallDone'):
+                            # Some codecs finish assembling arguments only at Stop.
+                            # Prose streamed *after* argument deltas isn't a postscript.
+                            if text_at_tool_start is None:
+                                text_at_tool_start = round_text_chars
+                            data = event.data
+                            idx_key = int(data.get('index', 0) or 0)
+                            if event.type == 'ToolCallStart':
+                                started_name = str(data.get('name') or '')
+                                if started_name:
+                                    streaming_tool_names[idx_key] = started_name
+                                    streaming_tool_chars[idx_key] = 0
+                                    spec_info = tool_specs.get(started_name) or COACH_READ_TOOLS.get(started_name)
+                                    tool_label = (spec_info.label if spec_info else '') or started_name
+                                    last_tool_progress_at = time.monotonic()
+                                    yield {
+                                        'type': 'action_progress',
+                                        'tool': started_name,
+                                        'message': f'正在准备「{tool_label}」…',
+                                    }
+                                continue
+                            if event.type == 'ToolCallArgsDelta':
+                                frag = data.get('fragment') or ''
+                                if isinstance(frag, str) and frag:
+                                    streaming_tool_chars[idx_key] = streaming_tool_chars.get(idx_key, 0) + len(frag)
+                                    now_ts = time.monotonic()
+                                    if streaming_tool_chars[idx_key] >= 400 and (now_ts - last_tool_progress_at) >= 1.2:
+                                        active_name = streaming_tool_names.get(idx_key, '')
+                                        if active_name:
+                                            spec_info = tool_specs.get(active_name) or COACH_READ_TOOLS.get(active_name)
+                                            tool_label = (spec_info.label if spec_info else '') or active_name
+                                            kb = streaming_tool_chars[idx_key] / 1024.0
+                                            last_tool_progress_at = now_ts
+                                            yield {
+                                                'type': 'action_progress',
+                                                'tool': active_name,
+                                                'message': f'正在生成「{tool_label}」（已生成 {kb:.1f} KB）…',
+                                            }
+                                continue
+                            if data.get('id') and data.get('name'):
+                                calls.append({'id': str(data['id']), 'name': str(data['name']),
+                                              'arguments': data.get('arguments') or {},
+                                              'arguments_parse_error': data.get('arguments_parse_error', False)})
+                                if on_phase_change is not None:
+                                    on_phase_change('tool_loop')
+                        elif event.type == 'ThinkingDelta':
+                            piece = event.data.get('text', '')
+                            if piece:
+                                round_streamed_thinking = True
+                                yield {'type': 'thinking_delta', 'text': piece}
+                        elif event.type == 'Opaque':
+                            opaque.append(event.data)
+                            if not (codec.protocol == RESPONSES and round_streamed_thinking):
+                                thinking_piece = _extract_opaque_thinking(event.data)
+                                if thinking_piece:
+                                    yield {'type': 'thinking_delta', 'text': thinking_piece}
+                        elif event.type == 'Stop':
+                            if event.data.get('reason') in {'length', 'max_tokens', 'max_output_tokens'}:
+                                round_truncated = True
+                                provider.last_response_truncated = True
+                            elif event.data.get('reason') in {'content_filter', 'refusal', 'blocked', 'safety'}:
+                                stop_reason = 'response_refused'
+                        elif event.type == 'Usage':
+                            usage = event.data
+                            if hasattr(provider, 'record_last_usage'):
+                                provider.record_last_usage(input_tokens=usage.get('input_tokens'),
+                                                           output_tokens=usage.get('output_tokens'))
+                finally:
+                    if next_event is not None:
+                        await cancel_and_drain([next_event])
+                    await close_stream(stream_it)
                 break
             except Exception as exc:
                 if emitted or retry_used:
@@ -1065,9 +1326,9 @@ async def run_turn(
             if call['name'] in SESSION_STATE_TOOLS:
                 continue
             call_args = call.get('arguments') if isinstance(call.get('arguments'), dict) else {}
+            spec_for_label = tool_specs.get(call['name'])
             yield {'type': 'tool_call_started', 'call_id': call['id'], 'tool': call['name'],
-                   'label': tool_specs.get(call['name'], ToolSpec(
-                       call['name'], '', COACH_READ_TOOLS['web_search'].arguments)).label or call['name'],
+                   'label': (spec_for_label.label if spec_for_label else '') or call['name'],
                    'preview': str(call_args.get('query') or call_args.get('url')
                                   or call_args.get('asset_path') or call_args.get('material_id') or '')[:160],
                    'round': round_count}
@@ -1127,6 +1388,7 @@ async def run_turn(
             record = response.pop('record')
             draft = response.pop('draft', None)
             memory_event = response.pop('memory_event', None)
+            pomodoro_event = response.pop('pomodoro_event', None)
             preview = response.pop('roadmap_preview', None)
             # The receipt is durable BEFORE any success event reaches the
             # browser or a subsequent model round starts. Process crashes can
@@ -1152,6 +1414,8 @@ async def run_turn(
                 yield {'type': 'roadmap_draft_ready', 'preview_path': preview}
             if memory_event and memory_event.get('status') in ('auto_remembered', 'needs_confirmation'):
                 yield {'type': 'memory_created', 'memory': memory_event}
+            if pomodoro_event:
+                yield {'type': 'pomodoro_started', 'pomodoro': pomodoro_event}
         pending_steers = drain_steers() if drain_steers is not None else []
         if (text_at_tool_start == round_text_chars > 0 and not pending_steers and 'update_session_state' in tool_specs
                 and all(call['name'] == 'update_session_state'

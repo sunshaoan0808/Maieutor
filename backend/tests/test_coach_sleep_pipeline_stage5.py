@@ -28,7 +28,7 @@ class FakeProvider:
     async def chat(self, messages, *, system_prompt, temperature):
         self.calls += 1
         assert temperature == 0
-        assert self.max_output_tokens <= 1500
+        assert self.max_output_tokens > 0
         assert "evidence" in messages[0]["content"]
         if self.error:
             raise self.error

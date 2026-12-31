@@ -38,6 +38,7 @@ from app.services.concept_service import (
 )
 from app.services.concept_graph_service import (
     add_concept_alias,
+    batch_review_concepts,
     create_concept_relation,
     delete_concept,
     get_concept_detail,
@@ -80,13 +81,118 @@ async def get_graph(
     current_user: User = Depends(get_current_user),
 ):
     """知识图谱：全局图，或以 focus_id 为中心的局部图；可按资料限定范围。"""
+    from app.services.concept_ai_triage_service import sweep_invalid_pending_concepts
+
     try:
+        uid = int(current_user.id)
+        swept_ids = await sweep_invalid_pending_concepts(db, uid)
+        if swept_ids:
+            await db.commit()
         return await get_concept_graph(
-            db, int(current_user.id), limit=limit, include_rejected=include_rejected,
+            db, uid, limit=limit, include_rejected=include_rejected,
             focus_id=focus_id, depth=depth, material_id=material_id,
         )
     except LookupError as exc:
         raise _graph_error(exc) from exc
+
+
+class BatchConceptReviewRequest(BaseModel):
+    action: Literal["reject", "confirm", "delete"]
+    scope: Literal["selected", "all_pending"] = "selected"
+    concept_ids: list[int] = Field(default_factory=list, max_length=500)
+    material_id: int | None = Field(default=None, gt=0)
+
+
+class ConceptAITriageRequest(BaseModel):
+    material_id: int | None = Field(default=None, gt=0)
+    limit: int | None = Field(default=None, ge=1, le=200)
+
+
+@router.post("/batch-review")
+async def batch_review_concept_candidates(
+    body: BatchConceptReviewRequest,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """批量确认、标记为「不是知识点」或删除待确认概念，支持一键清空全部待确认。"""
+    try:
+        return await batch_review_concepts(
+            db,
+            int(current_user.id),
+            action=body.action,
+            concept_ids=body.concept_ids,
+            scope=body.scope,
+            material_id=body.material_id,
+        )
+    except (LookupError, ValueError) as exc:
+        raise _graph_error(exc) from exc
+
+
+@router.post("/ai-triage")
+async def ai_triage_pending_concepts(
+    body: ConceptAITriageRequest,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """两段式 AI 知识点智能筛查：先 0 Token 规则快筛，再由 AI 语义判别真伪知识点。"""
+    from app.services.concept_ai_triage_service import triage_pending_concepts_manual
+
+    return await triage_pending_concepts_manual(
+        db,
+        int(current_user.id),
+        material_id=body.material_id,
+        limit=body.limit,
+    )
+
+
+@router.post("/ai-triage/start")
+async def start_ai_triage_background(
+    body: ConceptAITriageRequest,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """启动持久化后台 AI 知识点智能筛查任务（支持离开页面后继续运行与实时进度轮询）。"""
+    from app.services.coach_idle_digest_worker import trigger_idle_digest_wakeup
+    from app.services.concept_ai_triage_service import start_background_concept_triage
+
+    res = await start_background_concept_triage(
+        db,
+        int(current_user.id),
+        material_id=body.material_id,
+    )
+    await db.commit()
+    if res.get("status") == "queued":
+        trigger_idle_digest_wakeup("concept_triage_manual")
+    return res
+
+
+@router.get("/ai-triage/status")
+async def get_ai_triage_background_status(
+    material_id: int | None = Query(None, gt=0),
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """查询当前用户的后台 AI 知识点筛查实时进度与近期结果。"""
+    from app.services.concept_ai_triage_service import get_concept_triage_status
+
+    return await get_concept_triage_status(
+        db,
+        int(current_user.id),
+        material_id=material_id,
+    )
+
+
+@router.post("/ai-triage/cancel")
+async def cancel_ai_triage_background(
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """取消当前用户排队中或运行中的后台 AI 知识点筛查任务（已完成批次结果保留）。"""
+    from app.services.concept_ai_triage_service import cancel_concept_triage
+
+    res = await cancel_concept_triage(db, int(current_user.id))
+    await db.commit()
+    return res
 
 
 @router.get("/{concept_id}/neighborhood")

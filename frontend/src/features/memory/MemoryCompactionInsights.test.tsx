@@ -236,6 +236,89 @@ describe('MemoryCompactionPanel', () => {
     expect(onMutated).toHaveBeenCalledTimes(1)
   })
 
+  it('filters out raw JSON agent_feedback telemetry proposals and never exposes English field names in history', async () => {
+    const rawFeedback = JSON.stringify({
+      action_id: 'weakness_drill',
+      action_type: 'practice',
+      topic: '边界集 + 保留集',
+      outcome: 'accepted',
+      notes: '已创建任务：专项练习',
+      recorded_at: '2026-12-26T03:06:10Z',
+    })
+    const dirtyOverview: MemoryCompactionOverview = {
+      proposals: [
+        {
+          id: 'cp_dirty_json',
+          compaction_type: 'dedupe',
+          status: 'pending',
+          auto_applied: false,
+          title: '边界集与保留集需优先练习',
+          reason: 'telemetry',
+          target_memory_id: 530,
+          source_memory_ids: [447, 530],
+          proposed_key: 'agent_feedback_2026-12-26_weakness_drill',
+          proposed_value: `${rawFeedback}; ${rawFeedback}`,
+          proposed_category: 'agent_feedback',
+          proposed_confidence: 0.85,
+          merge_group_id: null,
+          source_memories: [
+            { id: 447, memory_key: 'agent_feedback_1', memory_value: rawFeedback, category: 'agent_feedback' },
+            { id: 530, memory_key: 'agent_feedback_2', memory_value: rawFeedback, category: 'agent_feedback' },
+          ],
+          merged_evidence_count: 2,
+          created_at: '2026-12-26T03:06:10Z',
+          applied_at: null,
+        },
+      ],
+      history: [
+        {
+          merge_group_id: 'mg_legacy_json',
+          compaction_type: 'dedupe',
+          auto_applied: true,
+          title: '历史反馈记录',
+          reason: 'legacy',
+          resulting_memory_id: 530,
+          resulting_value: `${rawFeedback}; ${rawFeedback}`,
+          merged_memories: [
+            { id: 447, memory_key: 'agent_feedback_1', memory_value: rawFeedback, category: 'agent_feedback' },
+          ],
+          original_memories: [
+            { id: 447, memory_key: 'agent_feedback_1', memory_value: rawFeedback, category: 'agent_feedback' },
+          ],
+          applied_at: '2026-12-26T03:06:10Z',
+          reverted: false,
+        },
+      ],
+      last_scanned_at: '2026-12-26T03:06:10Z',
+    }
+
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={client}>
+          <TooltipProvider>
+            <MemoryCompactionPanel
+              overview={dirtyOverview}
+              scanning={false}
+              scanSummary={null}
+              expanded
+              onExpandedChange={vi.fn()}
+              onScan={vi.fn()}
+              onMutated={vi.fn()}
+            />
+          </TooltipProvider>
+        </QueryClientProvider>,
+      )
+    })
+
+    expect(host.textContent).not.toContain('边界集与保留集需优先练习')
+    expect(host.textContent).not.toContain('action_id')
+    expect(host.textContent).not.toContain('recorded_at')
+    await act(async () => { findBtn('最近合并记录（可一键撤销）').click() })
+    expect(host.textContent).not.toContain('action_id')
+    expect(host.textContent).not.toContain('recorded_at')
+    expect(host.textContent).toContain('薄弱点专项练习')
+  })
+
   it('degrades silently to null when compaction endpoint is unavailable', async () => {
     await act(async () => {
       root.render(

@@ -1,6 +1,8 @@
 """Stage a retry beside the last pair; only publish it in the final write."""
+import uuid
+
 from fastapi import HTTPException
-from sqlalchemy import delete, select
+from sqlalchemy import delete, func, select, update
 
 from app.models.chat import ChatMessage, ChatTurn, ChatToolCall
 from app.models.chat_ui_block import ChatUIBlock
@@ -12,25 +14,42 @@ from app.models.session import Conversation
 STAGING = 'replacing'
 
 
-async def replacement_target(db, conversation_id, reply_id):
-    """Only the currently visible, adjacent final question and reply may change."""
-    tail = (await db.scalars(select(ChatMessage).where(
-        ChatMessage.conversation_id == conversation_id, ChatMessage.status != STAGING,
-    ).order_by(ChatMessage.id.desc()).limit(2))).all()
-    if (len(tail) != 2 or tail[0].id != reply_id or tail[0].role != 'assistant'
-            or tail[1].role != 'user' or tail[0].turn_id != tail[1].turn_id):
-        raise HTTPException(409, '对话记录已修改，请重新发送。')
+def _same_prompt(old_user: ChatMessage, new_user: ChatMessage) -> bool:
+    """Return True when the replacement retries the exact same user prompt."""
+    old_text = (old_user.content or "").strip()
+    new_text = (new_user.content or "").strip()
+    old_images = (old_user.image_data or "").strip()
+    new_images = (new_user.image_data or "").strip()
+    return old_text == new_text and old_images == new_images
+
+
+async def _has_submitted_question_set(db, conversation_id: int, message_ids: list[int]) -> bool:
+    if not message_ids:
+        return False
     from app.models.learning_event import LearningEvent
     from app.services.chat_question_sets import _QSET_SOURCE, _QSET_SUBMITTED_EVENT
 
     ev_data = LearningEvent.event_data
-    has_submitted = await db.scalar(select(LearningEvent.id).where(
+    found = await db.scalar(select(LearningEvent.id).where(
         LearningEvent.source == _QSET_SOURCE,
         LearningEvent.event_type == _QSET_SUBMITTED_EVENT,
         ev_data['conversation_id'].as_integer() == conversation_id,
-        ev_data['message_id'].as_integer() == reply_id,
+        ev_data['message_id'].as_integer().in_(message_ids),
     ).limit(1))
-    if has_submitted is not None:
+    return found is not None
+
+
+async def replacement_target(db, conversation_id, reply_id):
+    """Only the currently visible, adjacent final question and reply may change."""
+    tail = (await db.scalars(select(ChatMessage).where(
+        ChatMessage.conversation_id == conversation_id,
+        ChatMessage.status != STAGING,
+        ChatMessage.is_active_variant.is_(True),
+    ).order_by(ChatMessage.id.desc()).limit(2))).all()
+    if (len(tail) != 2 or tail[0].id != reply_id or tail[0].role != 'assistant'
+            or tail[1].role != 'user' or tail[0].turn_id != tail[1].turn_id):
+        raise HTTPException(409, '对话记录已修改，请重新发送。')
+    if await _has_submitted_question_set(db, conversation_id, [reply_id]):
         raise HTTPException(409, '这条回答包含已提交的随堂题记录，已保留原答，请新建分支继续。')
     return tail[1], tail[0]
 
@@ -50,6 +69,21 @@ async def discard_staged_pair(db, conversation_id, turn_id):
         ChatMessage.status == STAGING))
 
 
+async def _supersede_turn(db, conv, turn_id: str | None) -> None:
+    if not turn_id:
+        return
+    old = await db.get(ChatTurn, turn_id)
+    if old and old.conversation_id == conv.id and old.user_id == conv.user_id:
+        # Retain the identity as a tombstone even when a stopped producer
+        # finishes late. A retry of its HTTP request must not recreate it.
+        old.status = 'superseded'
+        if old.study_session_id:
+            await db.execute(delete(Conversation).where(
+                Conversation.session_id == old.study_session_id,
+                Conversation.turn_id == old.id,
+            ))
+
+
 async def publish_replacement(db, conv, turn, reply_id):
     """Called under the user mutation lock, in the same transaction as completion."""
     question, reply = await replacement_target(db, conv.id, reply_id)
@@ -66,7 +100,9 @@ async def publish_replacement(db, conv, turn, reply_id):
     if summary:
         previous = (await db.scalars(select(ChatMessage.id).where(
             ChatMessage.conversation_id == conv.id, ChatMessage.id < question.id,
-            ChatMessage.status != STAGING).order_by(ChatMessage.id.desc()).limit(1))).first()
+            ChatMessage.status != STAGING,
+            ChatMessage.is_active_variant.is_(True),
+        ).order_by(ChatMessage.id.desc()).limit(1))).first()
         if previous is None:
             await db.delete(summary)
         else:
@@ -81,25 +117,83 @@ async def publish_replacement(db, conv, turn, reply_id):
                 summary.settled_until_message_id = previous
     conv.summary = None
     # Other turns' session evidence still belongs to this lesson. The card
-    # reader revalidates each reference, and deleted message batches cascade.
+    # reader revalidates each reference, and superseded message batches are cleared.
     # Keep the new turn's staged operations for publish_session_state().
     for model in (CoachSettlementProposal, CoachLessonWakeup):
         await db.execute(delete(model).where(model.user_id == conv.user_id, model.conversation_id == conv.id))
-    ids = [question.id, reply.id]
-    await db.execute(delete(ChatUIBlock).where(ChatUIBlock.conversation_id == conv.id,
-                                               ChatUIBlock.source_message_id.in_(ids)))
-    await db.execute(delete(ChatToolCall).where(ChatToolCall.conversation_id == conv.id,
-                                               ChatToolCall.message_id.in_(ids)))
-    if reply.turn_id:
-        old = await db.get(ChatTurn, reply.turn_id)
-        if old and old.conversation_id == conv.id and old.user_id == conv.user_id:
-            # Retain the identity as a tombstone even when a stopped producer
-            # finishes late. A retry of its HTTP request must not recreate it.
-            old.status = 'superseded'
-            if old.study_session_id:
-                await db.execute(delete(Conversation).where(Conversation.session_id == old.study_session_id,
-                                                           Conversation.turn_id == old.id))
-    await db.execute(delete(ChatMessage).where(ChatMessage.id.in_(ids)))
+
+    if _same_prompt(question, pair[0]):
+        # Same-question regeneration: preserve the previous assistant reply and its
+        # attached UI blocks / tool traces as an inactive historical variant.
+        group_id = reply.variant_group_id or str(uuid.uuid4())
+        if reply.variant_group_id is None:
+            reply.variant_group_id = group_id
+            reply.variant_index = int(reply.variant_index or 1)
+        if question.variant_group_id is None:
+            question.variant_group_id = group_id
+            question.variant_index = int(reply.variant_index or 1)
+        await db.flush()
+
+        existing_max = await db.scalar(select(func.max(ChatMessage.variant_index)).where(
+            ChatMessage.conversation_id == conv.id,
+            ChatMessage.variant_group_id == group_id,
+            ChatMessage.role == 'assistant',
+            ChatMessage.status != STAGING,
+        ))
+        next_index = max(int(existing_max or 1), int(reply.variant_index or 1)) + 1
+
+        await db.execute(
+            update(ChatMessage)
+            .where(
+                ChatMessage.conversation_id == conv.id,
+                ChatMessage.variant_group_id == group_id,
+                ChatMessage.status != STAGING,
+            )
+            .values(is_active_variant=False)
+        )
+        question.is_active_variant = False
+        reply.is_active_variant = False
+
+        await db.execute(delete(CoachSessionBatch).where(
+            CoachSessionBatch.user_id == conv.user_id,
+            CoachSessionBatch.conversation_id == conv.id,
+            CoachSessionBatch.user_message_id == question.id,
+        ))
+        await _supersede_turn(db, conv, reply.turn_id)
+
+        pair[0].variant_group_id = group_id
+        pair[0].variant_index = next_index
+        pair[0].is_active_variant = True
+        pair[1].variant_group_id = group_id
+        pair[1].variant_index = next_index
+        pair[1].is_active_variant = True
+    else:
+        # Edited user prompt: cleanly replace the previous prompt/reply (and any
+        # inactive variants that belonged to the previous prompt).
+        old_rows = [question, reply]
+        if reply.variant_group_id:
+            group_rows = (await db.scalars(select(ChatMessage).where(
+                ChatMessage.conversation_id == conv.id,
+                ChatMessage.variant_group_id == reply.variant_group_id,
+                ChatMessage.status != STAGING,
+            ))).all()
+            seen = {row.id for row in old_rows}
+            for row in group_rows:
+                if row.id not in seen:
+                    old_rows.append(row)
+                    seen.add(row.id)
+        assistant_ids = [row.id for row in old_rows if row.role == 'assistant']
+        if await _has_submitted_question_set(db, conv.id, assistant_ids):
+            raise HTTPException(409, '这条回答包含已提交的随堂题记录，已保留原答，请新建分支继续。')
+        ids = [row.id for row in old_rows]
+        await db.execute(delete(ChatUIBlock).where(ChatUIBlock.conversation_id == conv.id,
+                                                   ChatUIBlock.source_message_id.in_(ids)))
+        await db.execute(delete(ChatToolCall).where(ChatToolCall.conversation_id == conv.id,
+                                                    ChatToolCall.message_id.in_(ids)))
+        for old_turn_id in {row.turn_id for row in old_rows if row.turn_id}:
+            await _supersede_turn(db, conv, old_turn_id)
+        await db.execute(delete(ChatMessage).where(ChatMessage.id.in_(ids)))
+
     pair[0].status = pair[1].status = 'completed'
     if turn.study_session_id:
         for row in pair:

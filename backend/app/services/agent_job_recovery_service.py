@@ -6,10 +6,11 @@ import logging
 from datetime import datetime, timedelta
 from typing import Any
 
-from sqlalchemy import select, update, delete, exists, and_, or_
+from sqlalchemy import select, update, delete, exists, and_, or_, func
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.agents.base import new_job_id
+from app.config import settings
 from app.models.agent import AgentExecutionLog, AgentJob
 from app.models.chat import ChatMessage, ChatTurn
 from app.utils.error_safety import safe_exception_summary
@@ -18,6 +19,128 @@ from app.services.worker_cleanup import stop_worker_tasks
 
 logger = logging.getLogger(__name__)
 STALE_STREAM_SECONDS = 900
+DISTILLATION_QUEUE_AGENTS = (
+    "chapter_distill",
+    "exam_distill",
+    "learner_dna_distill",
+    "question_distill",
+    "concept_triage",
+)
+DISTILLATION_QUEUE_TASKS = (
+    "distill",
+    "distill_chapter",
+    "distill_book",
+    "distill_document",
+    "distill_folder",
+    "distill_exam",
+    "distill_learner_dna",
+    "tier1_scan",
+    "triage_pending_concepts",
+)
+
+
+def distillation_lease_seconds() -> int:
+    """Return lease TTL for silent distillation jobs (max timeout + 120s buffer)."""
+    return (
+        max(
+            int(getattr(settings, "SILENT_LOCAL_DISTILLATION_TIMEOUT_SECONDS", 420)),
+            int(getattr(settings, "SILENT_DISTILLATION_TIMEOUT_SECONDS", 120)),
+            120,
+        )
+        + 120
+    )
+
+
+async def renew_distillation_job_lease(
+    sessions: async_sessionmaker[AsyncSession],
+    job_id: str,
+    *,
+    lease_seconds: int | None = None,
+    now: datetime | None = None,
+) -> bool:
+    """Extend ``lease_expires_at`` for an actively running distillation job.
+
+    Prevents ``recover_stale_distillation_jobs`` from prematurely resetting long
+    multi-segment chapters back to ``pending`` while their LLM calls are still in flight.
+    """
+    renewed_at = to_db_utc(now) if now is not None else utc_now_db()
+    ttl = int(lease_seconds) if lease_seconds is not None else distillation_lease_seconds()
+    next_expiry = renewed_at + timedelta(seconds=max(60, ttl))
+    async with sessions.begin() as db:
+        result = await db.execute(
+            update(AgentJob)
+            .where(
+                AgentJob.id == str(job_id),
+                AgentJob.status == "running",
+            )
+            .values(
+                lease_expires_at=next_expiry,
+                updated_at=renewed_at,
+            )
+            .execution_options(synchronize_session=False)
+        )
+        return int(result.rowcount or 0) > 0
+
+
+async def recover_stale_distillation_jobs(
+    db: AsyncSession,
+    *,
+    now: datetime | None = None,
+    stale_fallback_seconds: int | None = None,
+    recover_all_running: bool = False,
+) -> int:
+    """Re-queue stale running distillation jobs whose lease expired or legacy NULL-lease jobs past fallback.
+
+    When ``recover_all_running=True`` (safe at single-process SQLite/desktop startup before
+    background workers start), immediately recovers every orphaned ``running`` distillation job
+    from a prior terminated process instead of waiting up to ``distillation_lease_seconds()``.
+
+    Only touches queue tasks in ``DISTILLATION_QUEUE_TASKS`` (never ``*_run`` audit rows).
+    Caller commits.
+    """
+    recovered_at = to_db_utc(now) if now is not None else utc_now_db()
+    fallback_secs = (
+        int(stale_fallback_seconds)
+        if stale_fallback_seconds is not None
+        else distillation_lease_seconds()
+    )
+    fallback_cutoff = recovered_at - timedelta(seconds=fallback_secs)
+    conditions = [
+        AgentJob.agent.in_(DISTILLATION_QUEUE_AGENTS),
+        AgentJob.task.in_(DISTILLATION_QUEUE_TASKS),
+        AgentJob.status == "running",
+    ]
+    if not recover_all_running:
+        conditions.append(
+            or_(
+                and_(
+                    AgentJob.lease_expires_at.is_not(None),
+                    AgentJob.lease_expires_at <= recovered_at,
+                ),
+                and_(
+                    AgentJob.lease_expires_at.is_(None),
+                    func.coalesce(AgentJob.started_at, AgentJob.created_at) <= fallback_cutoff,
+                ),
+            )
+        )
+    result = await db.execute(
+        update(AgentJob)
+        .where(*conditions)
+        .values(
+            status="pending",
+            started_at=None,
+            finished_at=None,
+            lease_owner=None,
+            lease_expires_at=None,
+            scheduled_for=recovered_at,
+            updated_at=recovered_at,
+        )
+        .execution_options(synchronize_session=False)
+    )
+    rowcount = int(result.rowcount or 0)
+    if rowcount > 0:
+        logger.warning("Recovered %d stale running distillation job(s) back to pending", rowcount)
+    return rowcount
 
 
 def active_streaming_message(cutoff):
@@ -180,7 +303,8 @@ async def recover_expired_agent_kernel_jobs(
     ).values(status="failed", finished_at=recovered_at, updated_at=recovered_at,
              lease_owner=None, lease_expires_at=None,
              summary="Background AI process interrupted"))
-    return len(jobs) + proactive.rowcount
+    distill_recovered = await recover_stale_distillation_jobs(db, now=recovered_at)
+    return len(jobs) + int(proactive.rowcount or 0) + distill_recovered
 
 
 class AgentJobRecoveryWorker:
@@ -233,12 +357,31 @@ class AgentJobRecoveryWorker:
         # None of these may hold up lease/stream recovery, or overlap itself.
         self._schedule_maintenance()
         self._last_run_at = utc_now_db().replace(microsecond=0)
+        distill_recovered = 0
         async with self._session_factory() as session:
             recovered = await recover_expired_agent_kernel_jobs(session, now=self._last_run_at)
             recovered_streams = await recover_stale_streaming_turns(session, now=self._last_run_at)
             if recovered or recovered_streams:
                 await session.commit()
                 self._recovered_jobs += recovered
+                distill_recovered = int(
+                    await session.scalar(
+                        select(func.count(AgentJob.id)).where(
+                            AgentJob.agent.in_(DISTILLATION_QUEUE_AGENTS),
+                            AgentJob.task.in_(DISTILLATION_QUEUE_TASKS),
+                            AgentJob.status == "pending",
+                            AgentJob.scheduled_for <= self._last_run_at,
+                        )
+                    )
+                    or 0
+                )
+        if distill_recovered > 0:
+            try:
+                from app.services.coach_idle_digest_worker import trigger_idle_digest_wakeup
+
+                trigger_idle_digest_wakeup("distill_stale_recovered")
+            except Exception:
+                logger.debug("Wakeup after stale distillation recovery skipped", exc_info=True)
         return recovered
 
     def _schedule_maintenance(self) -> None:

@@ -115,9 +115,11 @@ class RemainingReliabilityTests(unittest.IsolatedAsyncioTestCase):
             db.add_all([material, other])
             await db.flush()
             chapter = Chapter(material_id=material.id, title="chapter")
-            goal = Goal(user_id=self.actor.id, material_id=material.id, title="linked")
+            db.add(chapter)
+            await db.flush()
+            goal = Goal(user_id=self.actor.id, material_id=material.id, plan_current_chapter_id=chapter.id, title="linked")
             keep_goal = Goal(user_id=self.actor.id, material_id=other.id, title="independent")
-            db.add_all([chapter, goal, keep_goal])
+            db.add_all([goal, keep_goal])
             await db.flush()
             task = Task(goal_id=goal.id, chapter_id=chapter.id, title="linked task")
             keep_task = Task(goal_id=keep_goal.id, chapter_id=chapter.id, title="retain task")
@@ -132,7 +134,7 @@ class RemainingReliabilityTests(unittest.IsolatedAsyncioTestCase):
                 ReviewSchedule(user_id=self.actor.id, item_type="question", item_id=wrong.id),
                 ReviewSchedule(user_id=self.actor.id, item_type="chapter", item_id=chapter.id),
                 Pomodoro(user_id=self.actor.id, chapter_id=chapter.id, task_id=task.id, duration=5)])
-            ids = (material.id, note.id, keep_task.id, other.id)
+            ids = (material.id, note.id, keep_task.id, other.id, goal.id, task.id)
             await db.commit()
         async with self.sessions() as db:
             service = MaterialService.__new__(MaterialService)
@@ -146,11 +148,21 @@ class RemainingReliabilityTests(unittest.IsolatedAsyncioTestCase):
             note = await db.get(Note, ids[1])
             self.assertEqual(note.content, "retain note")
             self.assertIsNone(note.material_id)
+            self.assertIsNone(note.chapter_id)
+            linked_goal = await db.get(Goal, ids[4])
+            self.assertIsNotNone(linked_goal)
+            self.assertIsNone(linked_goal.material_id)
+            self.assertIsNone(linked_goal.plan_current_chapter_id)
+            linked_task = await db.get(Task, ids[5])
+            self.assertIsNotNone(linked_task)
+            self.assertEqual(linked_task.goal_id, ids[4])
+            self.assertIsNone(linked_task.chapter_id)
             self.assertIsNone((await db.get(Task, ids[2])).chapter_id)
             self.assertIsNotNone(await db.get(Material, ids[3]))
             timer = await db.scalar(select(Pomodoro))
             self.assertEqual(timer.duration, 5)
-            self.assertIsNone(timer.task_id)
+            self.assertIsNone(timer.chapter_id)
+            self.assertEqual(timer.task_id, ids[5])
 
     async def test_concurrent_schedule_creation_preserves_archive_and_fsrs_state(self):
         async def ensure():

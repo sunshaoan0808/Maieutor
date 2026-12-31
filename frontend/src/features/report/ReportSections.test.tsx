@@ -62,7 +62,7 @@ it('opens evidence and submits a correction with the current hypothesis version'
   vi.stubGlobal('fetch', fetch)
   await render(<UnderstandingSection />)
   expect(host.querySelector('[aria-label="Graphiti 经历增强"]')).toBeNull()
-  expect(fetch).toHaveBeenCalledTimes(1)
+  expect(fetch.mock.calls.some(([url]) => String(url).includes('/understanding'))).toBe(true)
   await click('查看依据：先画图')
   expect(host.textContent).toContain('这次先画图，再做题')
   const input = host.querySelector('[aria-label="纠正 h1"]') as HTMLInputElement

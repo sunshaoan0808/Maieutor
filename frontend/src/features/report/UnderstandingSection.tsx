@@ -3,6 +3,12 @@ import { useQuery } from '@tanstack/react-query'
 import { Badge, Button, Empty, Input, Notice, Skeleton, Switch, toast } from '../../ui'
 import { getApiErrorMessage } from '../../services/apiClient'
 import { captureApiSession } from '../../services/sessionScope'
+import { qk } from '../../app/queryClient'
+import {
+  getP1BehaviorSummary,
+  type P1BehaviorSummaryResponse,
+} from '../../services/questionDistillationApi'
+import { LearningGrowthSignals } from './LearningGrowthSignals'
 import {
   getUnderstanding, setUnderstandingPreferences, refreshUnderstanding, analyzeUnderstanding,
   reviewUnderstanding, getUnderstandingEvidence, getUnderstandingHistory, searchUnderstandingMemory,
@@ -31,6 +37,20 @@ export function UnderstandingSection() {
   const overview = useQuery({
     queryKey: ['understanding', scopeId], queryFn: getUnderstanding,
     refetchInterval: query => query.state.data?.jobs.some(j => ['pending', 'running'].includes(j.status)) ? 4000 : false,
+  })
+  const p1Summary = useQuery<P1BehaviorSummaryResponse | null>({
+    queryKey: [...qk.p1BehaviorSummary(), scopeId ?? 'anon'],
+    enabled: typeof getP1BehaviorSummary === 'function',
+    staleTime: 30_000,
+    retry: false,
+    queryFn: async () => {
+      if (typeof getP1BehaviorSummary !== 'function') return null
+      try {
+        return await getP1BehaviorSummary({ quiet: true })
+      } catch {
+        return null
+      }
+    },
   })
   const data = overview.data
   const [busy, setBusy] = useState(false)
@@ -76,6 +96,7 @@ export function UnderstandingSection() {
           </div>
         )}
       </div>
+      <LearningGrowthSignals signals={p1Summary.data?.report_signals} />
       {overview.isLoading ? <Skeleton height={160} /> : overview.isError ? <Notice tone="warning" title="阶段性理解暂不可用" actions={<Button size="sm" onClick={() => void overview.refetch()}>重试</Button>}>{getApiErrorMessage(overview.error, '请稍后重试')}</Notice> : data && <>
         <details className={s.fold}>
           <summary>分析偏好</summary>

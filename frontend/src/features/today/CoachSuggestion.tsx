@@ -3,7 +3,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useNavigate } from 'react-router-dom'
 import { ArrowLeftRight, Bot, Compass, Ellipsis } from 'lucide-react'
 import { Button, Dialog, toast } from '../../ui'
-import { tr } from '../../i18n'
+import { tr, trf } from '../../i18n'
 import { localDay, parseServerTime, toLocalDay } from '../../lib/dates'
 import { useAuthStore } from '../../stores/authStore'
 import { useShell } from '../../app/shell/shellStore'
@@ -16,6 +16,12 @@ import {
   listCoachInsights, markCoachInsightShown, respondToCoachInsight,
   type CoachFeedbackOutcome, type CoachMetacognitiveInsight, type CoachNudge,
 } from '../../services/coachApi'
+import {
+  getP1BehaviorSummary,
+  type P1BehaviorSummaryResponse,
+  type P1ProactiveSuggestion,
+} from '../../services/questionDistillationApi'
+import { P1BehaviorSuggestionCard } from './P1BehaviorSuggestionCard'
 import s from './coachSuggestion.module.css'
 
 /** Top active metacognitive insight that has not expired yet. */
@@ -50,7 +56,11 @@ const RESPONSES: Record<'later' | 'irrelevant' | 'too_disruptive', string> = {
   too_disruptive: '已记录，之后会减少打扰',
 }
 
-export function CoachSuggestion() {
+export function CoachSuggestion({
+  p1Suggestion,
+}: {
+  p1Suggestion?: P1ProactiveSuggestion | null
+} = {}) {
   const navigate = useNavigate()
   const qc = useQueryClient()
   const userId = useAuthStore(state => state.user?.id)
@@ -60,6 +70,20 @@ export function CoachSuggestion() {
   const [draftPreview, setDraftPreview] = useState<{ nudgeId: string; draft: Record<string, any> } | null>(null)
   const [handled, setHandled] = useState<{ id: string; message: string } | null>(null)
   const [dismissedInsightIds, setDismissedInsightIds] = useState<string[]>([])
+  const p1Summary = useQuery<P1BehaviorSummaryResponse | null>({
+    queryKey: qk.p1BehaviorSummary(),
+    enabled: userId != null && p1Suggestion === undefined && typeof getP1BehaviorSummary === 'function',
+    staleTime: 30_000,
+    retry: false,
+    queryFn: async () => {
+      if (typeof getP1BehaviorSummary !== 'function') return null
+      try {
+        return await getP1BehaviorSummary({ quiet: true })
+      } catch {
+        return null
+      }
+    },
+  })
   const insights = useQuery({
     queryKey: qk.coachInsights('active'),
     queryFn: () => (typeof listCoachInsights === 'function' ? listCoachInsights('active', 5) : Promise.resolve(null)),
@@ -109,7 +133,12 @@ export function CoachSuggestion() {
     return () => window.clearTimeout(id)
   }, [handled])
 
-  if (!insight && !nudge && !handled) return null
+  const activeP1Suggestion = p1Suggestion !== undefined
+    ? p1Suggestion
+    : (p1Summary.data?.proactive_suggestion ?? null)
+  const hasEligibleP1 = Boolean(activeP1Suggestion?.eligible)
+
+  if (!insight && !nudge && !handled && !hasEligibleP1) return null
 
   const invalidate = () => {
     void qc.invalidateQueries({ queryKey: ['today', 'coach-suggestion', userId] })
@@ -299,7 +328,18 @@ export function CoachSuggestion() {
     )
   }
 
-  if (!nudge) return null
+  if (!nudge) {
+    if (!hasEligibleP1 || !activeP1Suggestion) return null
+    return (
+      <P1BehaviorSuggestionCard
+        suggestion={activeP1Suggestion}
+        onTryOne={item => {
+          const ask = trf('请围绕「{0}」给我出 1 道小练习', [item.skill_key])
+          navigate(`/?ask=${encodeURIComponent(ask)}`)
+        }}
+      />
+    )
+  }
   const created = parseServerTime(nudge.created_at)
   const time = created?.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) ?? ''
   return (

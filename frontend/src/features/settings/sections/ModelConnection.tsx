@@ -1,15 +1,14 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
-import { AlertTriangle, CheckCircle2, ChevronDown, KeyRound, SlidersHorizontal, X, Zap } from 'lucide-react'
-import { Button, Checkbox, Field, IconButton, Input, Notice, Select, toast } from '../../../ui'
+import { AlertTriangle, CheckCircle2, ChevronDown, Eraser, KeyRound, SlidersHorizontal, X, Zap } from 'lucide-react'
+import { Button, Checkbox, Confirm, Field, IconButton, Input, Notice, Select, Switch, toast } from '../../../ui'
 import {
-  createProvider, probeProviderConnection, probeProviderModels, searchProviderModels, testProvider, updateModelLimits, updateProvider,
+  createProvider, deleteProvider, probeProviderConnection, probeProviderModels, searchProviderModels, testProvider, updateModelLimits, updateProvider,
   type AIProtocol, type AIProvider, type AIRoutingItem, type ModelLimits, type TestResult,
 } from '../../../services/aiSettingsApi'
 import { modelFailureMessage, modelRequestError } from '../../../services/modelFailure'
 import { tr } from '../../../i18n'
 import { getProviderModels } from '../../coach/chatModelOptions'
 import { Group } from '../SettingsDialog'
-import { ConnectionOptions } from './ConnectionOptions'
 import { ModelCatalog, type ModelLimitValues } from './ModelCatalog'
 import s from './modelConnection.module.css'
 
@@ -117,7 +116,8 @@ export function ModelConnection({
   const [catalog, setCatalog] = useState<string[] | null>(null)
   const [promote, setPromote] = useState(false)
   const [advanced, setAdvanced] = useState(false)
-  const [action, setAction] = useState<'fetch' | 'preview' | 'verify' | 'save' | null>(null)
+  const [action, setAction] = useState<'fetch' | 'preview' | 'verify' | 'save' | 'clear' | 'toggle' | null>(null)
+  const [confirmClearOpen, setConfirmClearOpen] = useState(false)
   const [testId, setTestId] = useState<string | null>(null)
   const [feedback, setFeedback] = useState<TestResult | null>(null)
   const [modelTestStatus, setModelTestStatus] = useState<Record<string, 'passed' | 'failed'>>({})
@@ -366,6 +366,81 @@ export function ModelConnection({
   }
 
   const busy = locked || action !== null
+  const hasDraftOrSavedConfig = Boolean(
+    provider?.api_key_masked ||
+    provider?.base_url ||
+    name.trim() ||
+    identifier.trim() ||
+    baseUrl.trim() ||
+    key.trim() ||
+    selected.length > 0 ||
+    preferred.trim() ||
+    (catalog && catalog.length > 0),
+  )
+
+  function clearFormDraft() {
+    setName('')
+    setIdentifier('')
+    setBaseUrl('')
+    setKey('')
+    setUrlTouched(false)
+    setCatalog(null)
+    setSelected([])
+    setPreferred('')
+    setPromote(false)
+    setFeedback(null)
+    setModelTestStatus({})
+    setModelLimitsMap({})
+  }
+
+  function handleClearClick() {
+    if (busy) return
+    if (provider) {
+      setConfirmClearOpen(true)
+      return
+    }
+    clearFormDraft()
+    toast.success(tr('已清空当前配置表单'))
+  }
+
+  async function toggleProviderEnabled(nextEnabled: boolean) {
+    if (!provider || busy) return
+    setAction('toggle')
+    ownsLock.current = true
+    onLock(true)
+    try {
+      const updated = await updateProvider(provider.provider_name, { enabled: nextEnabled })
+      onSaved(updated)
+      toast.success(nextEnabled ? tr('已启用该供应商') : tr('已停用该供应商'))
+    } catch (error) {
+      toast.error(modelRequestError(error) || tr('更新供应商状态失败'))
+    } finally {
+      if (mounted.current) setAction(null)
+      ownsLock.current = false
+      onLock(false)
+    }
+  }
+
+  async function confirmClearSavedConnection() {
+    if (!provider) return
+    setAction('clear')
+    ownsLock.current = true
+    onLock(true)
+    try {
+      await deleteProvider(provider.provider_name)
+      clearFormDraft()
+      setConfirmClearOpen(false)
+      onDeleted(provider.provider_name)
+      toast.success(tr('已清空并移除该连接配置'))
+    } catch (error) {
+      toast.error(modelRequestError(error) || tr('清空失败'))
+      throw error
+    } finally {
+      if (mounted.current) setAction(null)
+      ownsLock.current = false
+      onLock(false)
+    }
+  }
   const isLocalEndpoint = !!url && /^(?:localhost|127\.0\.0\.1|host\.docker\.internal)$/i.test(url.hostname)
   const inspectedModel = inspectTarget ? (inspectTarget.model || preferred || null) : null
   const inspectedVerified = Boolean(
@@ -469,25 +544,40 @@ export function ModelConnection({
       )}
       <div className={s.credentials}>
         {provider && (
-          <div className={s.address}>
-            <Field
-              label="显示名称"
-              htmlFor="ai-name"
-              error={provider.display_name.trim() && !name.trim() ? tr('显示名称不能为空') : undefined}
-            >
-              <Input
-                id="ai-name"
-                value={name}
-                maxLength={100}
+          <>
+            <div className={s.providerStatusBar}>
+              <span className={s.providerStatusMeta}>
+                <i className={s.providerStatusDot} data-enabled={enabled ? 'true' : 'false'} aria-hidden="true" />
+                <span className={s.providerStatusLabel}>{tr('启用此供应商')}</span>
+                {!enabled && <span className={s.providerStatusHint}>{tr('已停用 · 暂不参与调用')}</span>}
+              </span>
+              <Switch
+                checked={enabled}
                 disabled={busy}
-                placeholder={provider.display_name || url?.host || tr('默认使用服务地址')}
-                onChange={event => { setName(event.target.value); setFeedback(null) }}
+                ariaLabel={tr('启用此供应商')}
+                onCheckedChange={nextEnabled => void toggleProviderEnabled(nextEnabled)}
               />
-            </Field>
-            <Field label="标识" htmlFor="ai-identifier">
-              <Input id="ai-identifier" value={provider.provider_name} disabled readOnly />
-            </Field>
-          </div>
+            </div>
+            <div className={s.address}>
+              <Field
+                label="显示名称"
+                htmlFor="ai-name"
+                error={provider.display_name.trim() && !name.trim() ? tr('显示名称不能为空') : undefined}
+              >
+                <Input
+                  id="ai-name"
+                  value={name}
+                  maxLength={100}
+                  disabled={busy}
+                  placeholder={provider.display_name || url?.host || tr('默认使用服务地址')}
+                  onChange={event => { setName(event.target.value); setFeedback(null) }}
+                />
+              </Field>
+              <Field label="标识" htmlFor="ai-identifier">
+                <Input id="ai-identifier" value={provider.provider_name} disabled readOnly />
+              </Field>
+            </div>
+          </>
         )}
         {!provider && (
           <div className={s.presetRow} aria-label={tr('常用服务商预设')}>
@@ -571,6 +661,15 @@ export function ModelConnection({
               })} />
           </Field>
           <div className={s.saveActions}>
+            <Button
+              variant="ghost"
+              icon={<Eraser />}
+              disabled={busy || !hasDraftOrSavedConfig}
+              loading={action === 'clear'}
+              onClick={handleClearClick}
+            >
+              {tr('一键清空')}
+            </Button>
             <Button variant="ghost" disabled={busy || !ready} loading={action === 'save'} onClick={() => save(false)}>仅保存</Button>
             <Button variant="primary" icon={<Zap />} disabled={busy || !ready} loading={action === 'verify'} onClick={() => save(true)}>测试并保存</Button>
           </div>
@@ -593,15 +692,7 @@ export function ModelConnection({
           <SlidersHorizontal aria-hidden /><span>高级设置</span><ChevronDown aria-hidden className={s.chevron} />
         </button>
         {advanced && <div id="ai-advanced" className={s.advancedBody}>
-          {provider ? (
-            <ConnectionOptions
-              provider={provider}
-              locked={busy}
-              onLock={onLock}
-              onSaved={onSaved}
-              onDeleted={onDeleted}
-            />
-          ) : (
+          {!provider && (
             <Group title="连接名称">
               <div className={s.address}>
                 <Field label="显示名称" htmlFor="ai-name" optional>
@@ -617,6 +708,15 @@ export function ModelConnection({
           {children}
         </div>}
       </div>
+      <Confirm
+        open={confirmClearOpen}
+        onOpenChange={open => { if (!open) setConfirmClearOpen(false) }}
+        tone="danger"
+        title={provider ? `一键清空 ${provider.display_name} 的配置？` : '一键清空当前配置？'}
+        description="会清空已保存的接口地址、API Key 和模型列表并移除该连接，之后可随时重新配置。"
+        confirmLabel="一键清空"
+        onConfirm={confirmClearSavedConnection}
+      />
     </>
   )
 }

@@ -44,11 +44,77 @@ test('automatic download and concurrent manual install use exactly one awaited s
   assert.equal(stops, 1)
 })
 
-test('downloaded event itself automatically invokes unified install', async () => {
+test('silent background download waits for explicit user install and does not auto-quit', async () => {
   const f = managerFixture({ beforeInstall: async () => ({ ok: true }) })
+  assert.equal(f.updater.autoDownload, true)
+  assert.equal(f.updater.autoInstallOnAppQuit, false)
+
+  f.updater.emit('update-available', { version: '3.0.0', releaseNotes: '<h1>Maieutor v3.0.0</h1>' })
+  f.updater.emit('download-progress', { percent: 55, bytesPerSecond: 1024 * 1024, transferred: 550, total: 1000 })
+  assert.equal(f.manager.getState().phase, 'downloading')
+  assert.equal(f.manager.getState().autoInstallPending, false)
+
   f.updater.emit('update-downloaded', { version: '3.0.0' })
-  assert.equal((await f.manager.install()).ok, true)
+  await Promise.resolve()
+  assert.equal(f.manager.getState().phase, 'downloaded')
+  assert.equal(f.manager.getState().message, '新版本已下载就绪，点击「更新并安装」即可开始安装')
+  assert.equal(f.installs(), 0)
+
+  // Clicking downloadUpdate when already downloaded immediately triggers install
+  await f.manager.downloadUpdate()
+  assert.equal(f.manager.getState().autoInstallPending, true)
   assert.equal(f.installs(), 1)
+})
+
+test('user clicking downloadUpdate during in-flight background download marks autoInstallPending and installs on completion', async () => {
+  let downloadCalls = 0
+  const updater = new EventEmitter()
+  let installs = 0
+  updater.quitAndInstall = () => { installs++ }
+  updater.downloadUpdate = async () => {
+    downloadCalls += 1
+    throw new Error('should not start duplicate download while downloading')
+  }
+  const manager = createAutoUpdateManager({
+    app: { getVersion: () => '2.5.1' },
+    beforeInstall: async () => ({ ok: true }),
+    updater,
+  })
+
+  updater.emit('update-available', { version: '2.5.2' })
+  updater.emit('download-progress', { percent: 35, bytesPerSecond: 512000, transferred: 350, total: 1000 })
+  assert.equal(manager.getState().phase, 'downloading')
+  assert.equal(manager.getState().autoInstallPending, false)
+
+  const pending = manager.downloadUpdate()
+  assert.equal(manager.getState().autoInstallPending, true)
+  assert.equal(downloadCalls, 0)
+  assert.equal(installs, 0)
+
+  updater.emit('update-downloaded', { version: '2.5.2' })
+  await pending
+  assert.equal(installs, 1)
+  assert.equal(downloadCalls, 0)
+})
+
+test('error during download resets autoInstallPending to false', async () => {
+  const updater = new EventEmitter()
+  updater.quitAndInstall = () => {}
+  updater.downloadUpdate = async () => {}
+  const manager = createAutoUpdateManager({
+    app: { getVersion: () => '2.5.1' },
+    updater,
+  })
+
+  updater.emit('update-available', { version: '2.5.2' })
+  updater.emit('download-progress', { percent: 20 })
+  const pending = manager.downloadUpdate()
+  assert.equal(manager.getState().autoInstallPending, true)
+
+  updater.emit('error', new Error('network timeout'))
+  await pending
+  assert.equal(manager.getState().phase, 'error')
+  assert.equal(manager.getState().autoInstallPending, false)
 })
 
 for (const failure of [false, { ok: false, timedOut: true }, new Error('stop failed')]) {
@@ -165,4 +231,30 @@ test('readUpdateSettings falls back to defaults and writeUpdateSettings persists
     intervalMinutes: 90,
     lastCheckedAt: 123,
   })
+})
+
+test('concurrent checkForUpdates calls coalesce into a single updater check', async () => {
+  let checkCalls = 0
+  let releaseCheck
+  const updater = new EventEmitter()
+  updater.checkForUpdates = () => {
+    checkCalls += 1
+    return new Promise((resolve) => {
+      releaseCheck = () => {
+        updater.emit('update-available', { version: '2.5.1' })
+        resolve()
+      }
+    })
+  }
+  updater.downloadUpdate = async () => {}
+  updater.quitAndInstall = () => {}
+
+  const manager = createAutoUpdateManager({ app: { getVersion: () => '2.5.0' }, updater })
+  const first = manager.checkForUpdates()
+  const second = manager.checkForUpdates()
+  assert.equal(checkCalls, 1)
+  releaseCheck()
+  const [s1, s2] = await Promise.all([first, second])
+  assert.equal(s1.phase, 'available')
+  assert.equal(s2.version, '2.5.1')
 })

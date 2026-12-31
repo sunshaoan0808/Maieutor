@@ -102,6 +102,7 @@ it('supports bulk move and requires explicit confirmation before bulk deleting m
 
   await act(async () => clickButton('批量删除'))
   expect(document.body.textContent).toContain('删除选中的 2 份资料')
+  expect(document.body.textContent).toContain('你的笔记、学习目标和任务都会保留')
   expect(onBatchDelete).not.toHaveBeenCalled()
   await act(async () => {
     clickButton('确认删除')

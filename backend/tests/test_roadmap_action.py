@@ -97,7 +97,9 @@ async def test_polite_edit_is_a_preview_but_comparing_options_is_read_only(route
         assert not action.is_plain_roadmap_edit(message)
         for skill in (None, SKILL):
             tools = coach_tools_for_skill(skill, message=message)
-            assert 'prepare_roadmap_changes' not in tools and 'get_learning_roadmap' in tools
+            assert 'prepare_roadmap_changes' in tools and 'get_learning_roadmap' in tools
+        for restricted in ({'id': 'roadmap', 'source': 'custom'}, BUILTIN_CHAT_SKILLS['plan']):
+            assert 'prepare_roadmap_changes' not in coach_tools_for_skill(restricted, message=message)
         assert (await edit(message))['type'] == 'not_delivered'
     assert not await pending(route)
     assert not action.is_plain_roadmap_edit('删除节点“根”')

@@ -50,10 +50,10 @@ CASE_STATUS_LABELS: dict[str, str] = {
 
 MASTERY_LABELS: dict[str, str] = {
     "unlearned": "未学习",
-    "needs_diagnosis": "待诊断",
+    "needs_diagnosis": "未测",
     "learning": "学习中",
-    "needs_validation": "待验收",
-    "verified": "已独立验证",
+    "needs_validation": "待自测",
+    "verified": "已掌握",
 }
 
 MODE_LABELS: dict[str, str] = {

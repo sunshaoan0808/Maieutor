@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
-from typing import Iterable, Sequence
+from typing import Any, Iterable, Sequence
 
 _FENCE_OPEN_RE = re.compile(r"^\s*```(?:mermaid|mindmap)?\s*\n?", re.I)
 _FENCE_CLOSE_RE = re.compile(r"\n?\s*```\s*$")
@@ -391,4 +391,334 @@ def merge_material_mindmaps(material_title: str, chapters: Sequence) -> dict:
         "merged_mindmap_source": "\n".join(lines),
         "chapters_with_mindmap": chapters_with_mindmap,
         "total_chapters": total_chapters,
+    }
+
+
+def _clean_mindmap_text(raw: Any, *, max_len: int) -> str:
+    """Return a sanitized Mermaid node label, or '' if the raw value has no usable text."""
+    stripped = _FORBIDDEN_LABEL_CHARS.sub(" ", str(raw or "")).strip()
+    if not stripped:
+        return ""
+    return sanitize_mindmap_label(stripped, max_len=max_len)
+
+
+def _first_non_empty_str(values: Any) -> str:
+    """Return the first non-empty string from a list/tuple (or a single string)."""
+    if isinstance(values, str):
+        return values.strip()
+    if isinstance(values, (list, tuple)):
+        for item in values:
+            text = str(item or "").strip()
+            if text:
+                return text
+    return ""
+
+
+def build_distillation_concept_lines(
+    payload: dict[str, Any] | None,
+    *,
+    base_indent: int = 4,
+    include_details: bool = True,
+    include_intuition_only: bool = False,
+    max_concepts: int = 24,
+) -> list[str]:
+    """Deterministically format distilled concept cards into Mermaid mindmap lines.
+
+    Zero LLM calls: extracts clean concept titles (skipping non-knowledge fluff and
+    deduplicating case-insensitively) plus optional compact intuition/premise/boundary leaves.
+    """
+    if not isinstance(payload, dict) or max_concepts <= 0:
+        return []
+    concepts = payload.get("concepts")
+    if not isinstance(concepts, list) or not concepts:
+        return []
+
+    indent = " " * max(0, int(base_indent))
+    child_indent = " " * (max(0, int(base_indent)) + 2)
+    lines: list[str] = []
+    seen_titles: set[str] = set()
+    emitted = 0
+
+    for item in concepts:
+        if not isinstance(item, dict):
+            continue
+        raw_title = str(item.get("title") or "").strip()
+        if not raw_title or is_non_knowledge_mindmap_label(raw_title):
+            continue
+        clean_title = _clean_mindmap_text(raw_title, max_len=34)
+        if not clean_title or is_non_knowledge_mindmap_label(clean_title):
+            continue
+        dedupe_key = clean_title.casefold()
+        if dedupe_key in seen_titles:
+            continue
+        seen_titles.add(dedupe_key)
+
+        lines.append(f"{indent}{clean_title}")
+        if include_details:
+            intuition = _clean_mindmap_text(item.get("core_intuition"), max_len=38)
+            if intuition:
+                lines.append(f"{child_indent}直觉：{intuition}")
+            if not include_intuition_only:
+                req = _clean_mindmap_text(_first_non_empty_str(item.get("requires")), max_len=36)
+                if req:
+                    lines.append(f"{child_indent}前提：{req}")
+                lim = _clean_mindmap_text(_first_non_empty_str(item.get("does_not_establish")), max_len=36)
+                if lim:
+                    lines.append(f"{child_indent}边界：{lim}")
+
+        emitted += 1
+        if emitted >= max_concepts:
+            break
+
+    return lines
+
+
+def build_chapter_distillation_mindmap(
+    chapter_title: str,
+    payload: dict[str, Any] | None,
+) -> str:
+    """Build a full Mermaid ``mindmap`` for one chapter directly from its Distillation payload.
+
+    Returns ``""`` when the payload yields zero usable knowledge concepts.
+    """
+    concept_lines = build_distillation_concept_lines(
+        payload,
+        base_indent=4,
+        include_details=True,
+    )
+    if not concept_lines:
+        return ""
+
+    root_label = sanitize_mindmap_label(chapter_title, max_len=40)
+    raw = "\n".join(["mindmap", f"  root(({root_label}))", *concept_lines])
+    normalized = normalize_mindmap_source(raw, fallback_root=root_label)
+    pruned = prune_non_knowledge_mindmap_source(normalized, fallback_root=root_label)
+    if not _extract_mindmap_children(pruned, base_indent=0):
+        return ""
+    return pruned
+
+
+def _build_book_mental_model_lines(
+    book_distillation: dict[str, Any] | None,
+    *,
+    max_models: int = 6,
+) -> list[str]:
+    """Format up to ``max_models`` book-level mental models for the leading mindmap branch."""
+    if not isinstance(book_distillation, dict) or max_models <= 0:
+        return []
+    models = book_distillation.get("mental_models")
+    if not isinstance(models, list) or not models:
+        return []
+
+    lines: list[str] = []
+    seen_names: set[str] = set()
+    emitted = 0
+    for mm in models:
+        if not isinstance(mm, dict):
+            continue
+        raw_name = str(mm.get("name") or "").strip()
+        if not raw_name or is_non_knowledge_mindmap_label(raw_name):
+            continue
+        clean_name = _clean_mindmap_text(raw_name, max_len=34)
+        if not clean_name or is_non_knowledge_mindmap_label(clean_name):
+            continue
+        key = clean_name.casefold()
+        if key in seen_names:
+            continue
+        seen_names.add(key)
+
+        lines.append(f"      {clean_name}")
+        detail = (
+            _clean_mindmap_text(mm.get("mechanism"), max_len=38)
+            or _clean_mindmap_text(mm.get("when_to_use"), max_len=38)
+        )
+        if detail:
+            lines.append(f"        {detail}")
+
+        emitted += 1
+        if emitted >= max_models:
+            break
+
+    return lines
+
+
+def build_book_distillation_mindmap(
+    material_title: str,
+    chapters: Sequence,
+    *,
+    chapter_distillations_by_id: dict[int, dict[str, Any]] | None = None,
+    book_distillation: dict[str, Any] | None = None,
+    document_distillation: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Progressively merge saved chapter mindmaps, Distillation v2 payloads, and outlines.
+
+    Priority per chapter (zero LLM calls):
+      1. Saved user/coach ``chapter.mindmap_source`` (strictly never overwritten)
+      2. Active chapter ``MaterialDistillation`` concepts
+      3. Clean subchapter outline fallback
+    For single-document materials (0 chapters, or 1 chapter without custom/chapter distillation),
+    renders active ``document`` distillation concepts directly under the material root.
+    """
+    root_label = sanitize_mindmap_label(material_title, max_len=40)
+    chapters_list = list(chapters or [])
+    total_chapters = len(chapters_list)
+    ch_distills: dict[int, dict[str, Any]] = {}
+    if isinstance(chapter_distillations_by_id, dict):
+        for raw_cid, payload in chapter_distillations_by_id.items():
+            if isinstance(payload, dict):
+                try:
+                    ch_distills[int(raw_cid)] = payload
+                except (TypeError, ValueError):
+                    continue
+
+    # Case A: Single-doc (no chapters, or single chapter without custom mindmap / chapter distillation)
+    doc_lines = (
+        build_distillation_concept_lines(document_distillation, base_indent=4, include_details=True)
+        if document_distillation
+        else []
+    )
+    if doc_lines and total_chapters <= 1:
+        use_doc_directly = total_chapters == 0
+        if total_chapters == 1:
+            only_ch = chapters_list[0]
+            only_src = (getattr(only_ch, "mindmap_source", None) or "").strip()
+            only_custom = _extract_mindmap_children(only_src, base_indent=6) if only_src else []
+            only_id = getattr(only_ch, "id", None)
+            only_payload = ch_distills.get(int(only_id)) if only_id is not None else None
+            only_ch_distill = (
+                build_distillation_concept_lines(
+                    only_payload,
+                    base_indent=6,
+                    include_details=True,
+                    include_intuition_only=True,
+                )
+                if only_payload
+                else []
+            )
+            use_doc_directly = not only_custom and not only_ch_distill
+
+        if use_doc_directly:
+            raw_doc_map = "\n".join(["mindmap", f"  root(({root_label}))", *doc_lines])
+            merged_source = prune_non_knowledge_mindmap_source(
+                normalize_mindmap_source(raw_doc_map, fallback_root=root_label),
+                fallback_root=root_label,
+            )
+            return {
+                "merged_mindmap_source": merged_source,
+                "chapters_with_mindmap": 0,
+                "chapters_from_distillation": 1 if total_chapters == 1 else 0,
+                "total_chapters": total_chapters,
+                "mindmap_origin": "distillation",
+            }
+
+    # Case B: Multi-chapter or chaptered material
+    lines = ["mindmap", f"  root(({root_label}))"]
+    model_lines = _build_book_mental_model_lines(book_distillation, max_models=6)
+    book_models_used = bool(model_lines)
+    if book_models_used:
+        lines.append("    核心心智模型")
+        lines.extend(model_lines)
+
+    roots, children_map = _group_chapter_tree(chapters_list)
+    include_intuition = len(roots) <= 12
+    chapter_max_concepts = 24 if include_intuition else 16
+
+    chapters_with_mindmap = 0
+    chapters_from_distillation = 0
+    emitted_roots = 0
+    distilled_roots = 0
+
+    for ch in roots:
+        ch_title = getattr(ch, "title", "")
+        ch_src = (getattr(ch, "mindmap_source", None) or "").strip()
+        custom_lines = _extract_mindmap_children(ch_src, base_indent=6) if ch_src else []
+
+        ch_id = getattr(ch, "id", None)
+        ch_payload = ch_distills.get(int(ch_id)) if (not custom_lines and ch_id is not None) else None
+        distill_lines = (
+            build_distillation_concept_lines(
+                ch_payload,
+                base_indent=6,
+                include_details=include_intuition,
+                include_intuition_only=True,
+                max_concepts=chapter_max_concepts,
+            )
+            if ch_payload
+            else []
+        )
+
+        raw_subs = children_map.get(int(ch_id), []) if ch_id is not None else []
+        kept_subs: list[tuple[object, list[str], list[str]]] = []
+        for sub in raw_subs:
+            sub_title = getattr(sub, "title", "")
+            sub_src = (getattr(sub, "mindmap_source", None) or "").strip()
+            sub_custom = _extract_mindmap_children(sub_src, base_indent=8) if sub_src else []
+            sub_id = getattr(sub, "id", None)
+            sub_payload = ch_distills.get(int(sub_id)) if (not sub_custom and sub_id is not None) else None
+            sub_distill = (
+                build_distillation_concept_lines(
+                    sub_payload,
+                    base_indent=8,
+                    include_details=False,
+                    max_concepts=12,
+                )
+                if sub_payload
+                else []
+            )
+            if not sub_custom and not sub_distill and is_non_knowledge_mindmap_label(sub_title):
+                continue
+            kept_subs.append((sub, sub_custom, sub_distill))
+            if len(kept_subs) >= 20:
+                break
+
+        if not custom_lines and not distill_lines and not kept_subs and is_non_knowledge_mindmap_label(ch_title):
+            continue
+
+        ch_label = sanitize_mindmap_label(ch_title, max_len=40)
+        lines.append(f"    {ch_label}")
+
+        if custom_lines:
+            chapters_with_mindmap += 1
+            lines.extend(custom_lines)
+        elif distill_lines:
+            chapters_from_distillation += 1
+            lines.extend(distill_lines)
+
+        all_subs_distilled = bool(kept_subs) and all(bool(sd) and not bool(sc) for _s, sc, sd in kept_subs)
+        for sub, sub_custom, sub_distill in kept_subs:
+            sub_label = sanitize_mindmap_label(getattr(sub, "title", ""), max_len=36)
+            lines.append(f"      {sub_label}")
+            if sub_custom:
+                chapters_with_mindmap += 1
+                lines.extend(sub_custom)
+            elif sub_distill:
+                chapters_from_distillation += 1
+                lines.extend(sub_distill)
+
+        if distill_lines or (not custom_lines and all_subs_distilled):
+            distilled_roots += 1
+
+        emitted_roots += 1
+        if emitted_roots >= 60:
+            break
+
+    if emitted_roots == 0 and not book_models_used:
+        lines.append("    待拆解章节")
+
+    if chapters_with_mindmap > 0 and chapters_from_distillation == 0 and not book_models_used:
+        mindmap_origin = "custom"
+    elif chapters_with_mindmap > 0 and (chapters_from_distillation > 0 or book_models_used):
+        mindmap_origin = "hybrid"
+    elif chapters_from_distillation > 0 or book_models_used:
+        all_roots_distilled = emitted_roots > 0 and distilled_roots == emitted_roots
+        mindmap_origin = "distillation" if (all_roots_distilled or book_models_used) else "hybrid"
+    else:
+        mindmap_origin = "outline"
+
+    return {
+        "merged_mindmap_source": "\n".join(lines),
+        "chapters_with_mindmap": chapters_with_mindmap,
+        "chapters_from_distillation": chapters_from_distillation,
+        "total_chapters": total_chapters,
+        "mindmap_origin": mindmap_origin,
     }

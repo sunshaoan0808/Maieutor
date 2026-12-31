@@ -227,7 +227,7 @@ it('renders a different evidence state for another learner and keeps review due 
   expect(host.textContent).toContain('已掌握')
   expect(host.textContent).toContain('复习到期')
   expect(host.textContent).toContain('记录为独立无提示')
-  expect(host.textContent).toContain('本路线全部知识节点已完成独立验证')
+  expect(host.textContent).toContain('本路线全部知识节点已掌握（自测通过）')
   expect(host.textContent).not.toContain('查看下一节点')
   expect(host.textContent).not.toContain('已掌握 100%')
 })

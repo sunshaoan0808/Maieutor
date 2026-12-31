@@ -11,8 +11,14 @@ function deferred<T = void>() {
 }
 
 describe('themeStore resilience & transition concurrency', () => {
+  const originalHardwareConcurrency = Object.getOwnPropertyDescriptor(navigator, 'hardwareConcurrency')
+
   beforeEach(() => {
     vi.resetModules()
+    Object.defineProperty(navigator, 'hardwareConcurrency', {
+      configurable: true,
+      value: 8,
+    })
     delete document.documentElement.dataset.mxVt
     delete document.documentElement.dataset.mxThemeSwap
     document.documentElement.removeAttribute('data-mx-theme')
@@ -22,6 +28,11 @@ describe('themeStore resilience & transition concurrency', () => {
   afterEach(() => {
     vi.restoreAllMocks()
     Reflect.deleteProperty(document, 'startViewTransition')
+    if (originalHardwareConcurrency) {
+      Object.defineProperty(navigator, 'hardwareConcurrency', originalHardwareConcurrency)
+    } else {
+      Reflect.deleteProperty(navigator, 'hardwareConcurrency')
+    }
   })
 
   it('survives SecurityError when localStorage throws on getItem/setItem/removeItem', async () => {

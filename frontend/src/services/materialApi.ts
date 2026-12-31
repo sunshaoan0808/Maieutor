@@ -110,6 +110,8 @@ export interface MaterialChapter {
   has_content?: boolean
   has_mindmap?: boolean
   mindmap_source?: string | null
+  distilled_mindmap_source?: string | null
+  mindmap_origin?: 'custom' | 'distillation' | 'outline' | string | null
   mindmap_updated_at?: string | null
   mastery_level?: number | null
   mastery_projection?: import('./learningApi').ChapterMasteryProjection
@@ -194,6 +196,10 @@ export async function importMaterialFromUrl(
 
 export function materialFileUrl(materialId: number): string {
   return `/api/materials/${materialId}/file`
+}
+
+export function materialPreviewPdfUrl(materialId: number): string {
+  return `/api/materials/${materialId}/preview-pdf`
 }
 
 export function materialAssetUrl(materialId: number, rawSrc: string): string {
@@ -361,6 +367,8 @@ export interface MaterialWorkspace {
   book_mindmap_source: string
   merged_mindmap_source: string
   chapters_with_mindmap: number
+  chapters_from_distillation?: number
+  mindmap_origin?: 'custom' | 'distillation' | 'hybrid' | 'outline' | string | null
   dynamic_roadmap: DynamicMaterialRoadmap
   roadmap_status?: 'generated' | 'retained' | 'rules' | 'empty' | 'cached'
   chapters: MaterialChapter[]
@@ -573,6 +581,9 @@ export interface FolderMindmapResponse {
   files: FolderMindmapFileItem[]
   updated_at?: string | null
   reorganized_by_ai?: boolean
+  source_kind?: 'custom' | 'ai' | 'merged'
+  mindmap_origin?: 'custom' | 'ai_reorganized' | 'distillation' | 'hybrid' | 'outline' | string | null
+  reorganization_status?: 'generated' | 'custom_preserved' | 'changed' | 'no_content' | 'unavailable' | 'invalid' | 'timeout' | 'failed'
 }
 
 export async function getFolderMindmap(folderPath: string): Promise<FolderMindmapResponse> {
@@ -622,7 +633,7 @@ export interface ChapterDistillationProgress {
   chapter_id: number
   title: string
   parent_id: number | null
-  status: 'completed' | 'needs_review' | 'running' | 'queued_priority' | 'queued' | 'failed' | 'scanned' | 'idle'
+  status: 'completed' | 'needs_review' | 'running' | 'queued_priority' | 'queued' | 'failed' | 'scanned' | 'skipped_low_value' | 'cancelled' | 'disabled' | 'idle'
   percent: number
   concepts_count: number
   label: string
@@ -632,7 +643,7 @@ export interface ChapterDistillationProgress {
 }
 
 export interface BookDistillationProgress {
-  status: 'completed' | 'running' | 'queued' | 'partial' | 'failed' | 'scanned_only' | 'idle'
+  status: 'completed' | 'running' | 'queued' | 'partial' | 'failed' | 'scanned_only' | 'skipped_low_value' | 'cancelled' | 'disabled' | 'idle'
   percent: number
   distilled_chapters: number
   total_chapters: number
@@ -645,6 +656,10 @@ export interface BookDistillationProgress {
   label: string
   detail: string
   can_trigger: boolean
+  queue_position?: number | null
+  is_upgrading?: boolean
+  deferred_reason?: string | null
+  next_retry_at?: string | null
 }
 
 export interface MaterialDistillationProgress {
@@ -653,6 +668,133 @@ export interface MaterialDistillationProgress {
   book: BookDistillationProgress
   chapters: ChapterDistillationProgress[]
   chapters_by_id: Record<string, ChapterDistillationProgress>
+}
+
+export interface MaterialDistillationUpgradeInfo {
+  current_version: string
+  has_legacy_upgrade: boolean
+  legacy_item_count: number
+  protected_human_confirmed_count: number
+  estimated_total_tokens: number
+  is_upgrading?: boolean
+  running_count?: number
+  queued_count?: number
+  queued_or_running_count?: number
+  upgrade_percent?: number
+}
+
+export interface LegacyMaterialUpgradeItem {
+  material_id: number
+  title: string
+  legacy_item_count: number
+  scopes: string[]
+  estimated_total_tokens: number
+}
+
+export interface DistillationBatchProgress {
+  is_active: boolean
+  running_count: number
+  queued_count: number
+  completed_jobs: number
+  failed_jobs: number
+  total_jobs: number
+  percent: number
+  current_titles: string[]
+}
+
+export interface DistillationUpgradeStatus {
+  current_version: string
+  has_legacy_upgrades: boolean
+  legacy_material_count: number
+  legacy_item_count: number
+  legacy_folder_count: number
+  protected_human_confirmed_count: number
+  queued_or_running_count: number
+  estimated_input_tokens: number
+  estimated_output_tokens: number
+  estimated_total_tokens: number
+  materials: LegacyMaterialUpgradeItem[]
+  is_upgrading?: boolean
+  running_count?: number
+  queued_count?: number
+  upgrade_total_jobs?: number
+  upgrade_completed_jobs?: number
+  upgrade_failed_jobs?: number
+  upgrade_percent?: number
+  current_upgrading_titles?: string[]
+  recently_completed_count?: number
+  recent_failed_count?: number
+  last_failure_reason?: string | null
+  batch_progress?: DistillationBatchProgress | null
+}
+
+export interface DistillationUpgradeTriggerResult {
+  status: string
+  queued_jobs: number
+  already_queued_jobs?: number
+  material_count: number
+  folder_count: number
+  skipped_human_confirmed: number
+  estimated_total_tokens: number
+}
+
+export type DistillationDifficultyTier = 'foundation' | 'intermediate' | 'advanced' | 'mixed'
+
+export interface DifficultyProfile {
+  tier: DistillationDifficultyTier
+  concept_depth?: string
+  exercise_difficulty?: string
+  audience_hint?: string
+}
+
+export type FolderCollectionMode = 'sequential_chapters' | 'parallel_multi_source' | 'mixed'
+
+export interface FolderSourceProfile {
+  material_id: number
+  title: string
+  difficulty_tier: DistillationDifficultyTier
+  difficulty_note?: string
+  style_tags?: string[]
+  strengths?: string[]
+  weak_or_brief_areas?: string[]
+}
+
+export interface TopicRoutingCandidate {
+  material_id: number
+  chapter_id?: number | null
+  title: string
+  chapter_title?: string
+  difficulty_tier: DistillationDifficultyTier
+  best_for?: string
+  reason?: string
+}
+
+export interface TopicRoutingEntry {
+  topic: string
+  recommended_sources: TopicRoutingCandidate[]
+}
+
+export interface PerspectiveTensionViewpoint {
+  material_id: number
+  title: string
+  angle: string
+}
+
+export interface PerspectiveTension {
+  topic: string
+  viewpoints: PerspectiveTensionViewpoint[]
+  synthesis?: string
+}
+
+export interface FolderSynthesis {
+  collection_mode?: FolderCollectionMode
+  source_profiles?: FolderSourceProfile[]
+  topic_routing_map?: TopicRoutingEntry[]
+  perspectives_and_tensions?: PerspectiveTension[]
+  summary_index?: string
+  mental_models?: Array<Record<string, unknown>>
+  concept_chain?: string[]
+  honest_limits?: string[]
 }
 
 export interface MaterialDistillationOverview {
@@ -664,6 +806,10 @@ export interface MaterialDistillationOverview {
   exam: Record<string, unknown> | null
   chapters: Array<Record<string, unknown>>
   progress?: MaterialDistillationProgress
+  upgrade_info?: MaterialDistillationUpgradeInfo | null
+  difficulty_profile?: DifficultyProfile | null
+  book_skeleton?: (Record<string, unknown> & { difficulty_profile?: DifficultyProfile | null }) | null
+  document_skeleton?: (Record<string, unknown> & { difficulty_profile?: DifficultyProfile | null }) | null
 }
 
 export interface FolderDistillationMember {
@@ -686,6 +832,7 @@ export interface FolderDistillationOverview {
     payload: Record<string, unknown>
     updated_at: string | null
   } | null
+  folder_synthesis?: FolderSynthesis | null
   progress: {
     status: 'completed' | 'running' | 'queued' | 'partial' | 'idle' | string
     percent: number
@@ -702,6 +849,21 @@ export interface FolderDistillationOverview {
   materials: FolderDistillationMember[]
 }
 
+export async function getDistillationUpgradeStatus(): Promise<DistillationUpgradeStatus> {
+  return apiFetch<DistillationUpgradeStatus>('/api/materials/distillation/upgrade-status', {
+    quiet: true,
+  })
+}
+
+export async function triggerLegacyDistillationUpgrade(
+  materialId?: number,
+): Promise<DistillationUpgradeTriggerResult> {
+  return apiFetch<DistillationUpgradeTriggerResult>('/api/materials/distillation/upgrade-legacy', {
+    method: 'POST',
+    body: JSON.stringify(materialId != null ? { material_id: materialId } : {}),
+  })
+}
+
 export async function getMaterialDistillation(
   materialId: number,
 ): Promise<MaterialDistillationOverview> {
@@ -714,6 +876,32 @@ export async function triggerMaterialDistillation(
 ): Promise<MaterialDistillationOverview & { queued_count: number }> {
   return apiFetch<MaterialDistillationOverview & { queued_count: number }>(
     `/api/materials/${materialId}/distillation/trigger`,
+    {
+      method: 'POST',
+      body: JSON.stringify(chapterId != null ? { chapter_id: chapterId } : {}),
+    },
+  )
+}
+
+export async function cancelMaterialDistillation(
+  materialId: number,
+  chapterId?: number,
+): Promise<MaterialDistillationOverview & { cancelled_count: number }> {
+  return apiFetch<MaterialDistillationOverview & { cancelled_count: number }>(
+    `/api/materials/${materialId}/distillation/cancel`,
+    {
+      method: 'POST',
+      body: JSON.stringify(chapterId != null ? { chapter_id: chapterId } : {}),
+    },
+  )
+}
+
+export async function disableMaterialDistillation(
+  materialId: number,
+  chapterId?: number,
+): Promise<MaterialDistillationOverview & { cancelled_count: number; disabled_count: number }> {
+  return apiFetch<MaterialDistillationOverview & { cancelled_count: number; disabled_count: number }>(
+    `/api/materials/${materialId}/distillation/disable`,
     {
       method: 'POST',
       body: JSON.stringify(chapterId != null ? { chapter_id: chapterId } : {}),
@@ -751,6 +939,18 @@ export async function triggerFolderDistillation(
   )
 }
 
+export async function cancelFolderDistillation(
+  folderPath: string,
+): Promise<FolderDistillationOverview & { cancelled_count: number }> {
+  return apiFetch<FolderDistillationOverview & { cancelled_count: number }>(
+    '/api/materials/folders/distillation/cancel',
+    {
+      method: 'POST',
+      body: JSON.stringify({ folder_path: folderPath }),
+    },
+  )
+}
+
 export async function exportFolderDistillationSkill(
   folderPath: string,
   fallbackFilename?: string,
@@ -759,4 +959,100 @@ export async function exportFolderDistillationSkill(
     `/api/materials/folders/distillation/export-skill?folder=${encodeURIComponent(folderPath)}`,
     fallbackFilename || 'folder-SKILL.md',
   )
+}
+
+export type MaterialSortMode =
+  | 'name_asc'
+  | 'name_desc'
+  | 'updated_desc'
+  | 'updated_asc'
+  | 'created_desc'
+  | 'created_asc'
+
+export interface MaterialSortPreferences {
+  default_sort: MaterialSortMode
+  folder_sorts: Record<string, MaterialSortMode>
+}
+
+export async function getMaterialSortPreferences(): Promise<MaterialSortPreferences> {
+  return apiFetch<MaterialSortPreferences>('/api/materials/sort-preferences')
+}
+
+export async function updateMaterialSortPreference(
+  folderPath: string,
+  sortMode: MaterialSortMode | 'inherit' | null,
+): Promise<MaterialSortPreferences> {
+  return apiFetch<MaterialSortPreferences>('/api/materials/sort-preferences', {
+    method: 'PUT',
+    body: JSON.stringify({
+      folder_path: folderPath,
+      sort_mode: sortMode,
+    }),
+  })
+}
+
+export async function remapMaterialSortPreferences(
+  oldPath: string,
+  newPath: string | null,
+): Promise<MaterialSortPreferences> {
+  return apiFetch<MaterialSortPreferences>('/api/materials/sort-preferences/remap', {
+    method: 'POST',
+    body: JSON.stringify({
+      old_path: oldPath,
+      new_path: newPath,
+    }),
+  })
+}
+
+export interface AutoFileMovedItem {
+  material_id: number
+  leaf_title: string
+  file_type: string
+  old_title: string
+  new_title: string
+  target_folder: string
+  old_role: string
+  new_role: string
+  confidence: number
+  reason: string
+  reverted?: boolean
+}
+
+export interface AutoFileBatchResponse {
+  batch_id: string | null
+  status: 'applied' | 'skipped' | 'disabled' | 'no_changes' | 'reverted'
+  moved: AutoFileMovedItem[]
+  skipped_count: number
+  created_at?: string | null
+}
+
+export interface AutoFileUndoResponse {
+  ok: boolean
+  batch_id: string
+  status: string
+  restored_ids: number[]
+  skipped_ids: number[]
+}
+
+export async function autoFileMaterials(
+  materialIds: number[],
+  options?: { force?: boolean },
+): Promise<AutoFileBatchResponse> {
+  return apiFetch<AutoFileBatchResponse>('/api/materials/auto-file', {
+    method: 'POST',
+    body: JSON.stringify({
+      material_ids: materialIds,
+      force: Boolean(options?.force),
+    }),
+  })
+}
+
+export async function undoAutoFileMaterials(
+  batchId: string,
+  materialId?: number,
+): Promise<AutoFileUndoResponse> {
+  return apiFetch<AutoFileUndoResponse>(`/api/materials/auto-file/${encodeURIComponent(batchId)}/undo`, {
+    method: 'POST',
+    body: JSON.stringify(materialId != null ? { material_id: materialId } : {}),
+  })
 }

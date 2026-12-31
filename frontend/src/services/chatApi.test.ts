@@ -292,3 +292,17 @@ it('emits structured provider/model metadata through onErrorDetail without break
     model: 'gemini-4-neon-xhigh',
   })
 })
+
+it('forwards server turn_metrics elapsed_ms before done so mobile lock-screen sleep does not inflate work duration', async () => {
+  const onChunk = vi.fn(), onDone = vi.fn(), onError = vi.fn(), onTurnMetrics = vi.fn()
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(
+    'data: {"content":"done"}\n\ndata: {"type":"turn_metrics","elapsed_ms":159700}\n\ndata: [DONE]\n\n',
+  )))
+  await sendMessageStream({
+    message: 'plan',
+    callbacks: { onChunk, onDone, onError, onTurnMetrics },
+  })
+  expect(onTurnMetrics).toHaveBeenCalledExactlyOnceWith({ elapsed_ms: 159700 })
+  expect(onDone).toHaveBeenCalledOnce()
+  expect(onError).not.toHaveBeenCalled()
+})

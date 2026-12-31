@@ -82,7 +82,10 @@ async def test_native_loop_round_trips_signed_parallel_and_sequential_calls():
     assert [i for i in items if isinstance(i, str)] == ['查询中', '完成']
     assert len(requests) == 3 and execute.await_count == 3
     assert len({r['call_id'] for r in records}) == 3 and records[1]['call_id'] == 'external'
-    assert 'hidden' not in str(items + records) and 'AP8=' not in str(items + records)
+    thinking_items = [i for i in items if isinstance(i, dict) and i.get('type') == 'thinking_delta']
+    non_thinking_items = [i for i in items if not (isinstance(i, dict) and i.get('type') == 'thinking_delta')]
+    assert thinking_items == [{'type': 'thinking_delta', 'text': 'hidden'}]
+    assert 'hidden' not in str(non_thinking_items + records) and 'AP8=' not in str(items + records) and 'c2ln' not in str(items + records)
     assert usage['input_tokens'] == 22 and usage['output_tokens'] == 8 and usage['total_tokens'] == 30
     assert requests[0]['systemInstruction']['parts'] == [{'text': '教练'}]
     assert requests[0]['contents'] == [{'role': 'user', 'parts': [{'text': '查笔记'}]}]
@@ -167,7 +170,10 @@ async def test_chat_history_conversion_schema_budget_and_cross_model_replay(monk
     assert request['toolConfig']['functionCallingConfig']['mode'] == 'ANY'
     declarations = {d.name: d for d in types.Tool.model_validate(request['tools'][0]).function_declarations}
     schema = declarations['present_question_set'].parameters_json_schema
-    assert schema['properties']['questions']['items']['$ref'].split('/')[-1] in schema['$defs']
+    assert '$defs' not in schema
+    assert '$ref' not in json.dumps(schema)
+    question_item = schema['properties']['questions']['items']
+    assert question_item['type'] == 'object' and 'text' in question_item['properties']
     assert [p['functionResponse']['response']['output'] for p in request['contents'][-1]['parts']] == ['A', 'B']
     with pytest.raises(ValueError, match='nonempty'):
         codec.build_request(model=MODEL, profile=profile, messages=PROMPT, tools=[], tool_choice='required')

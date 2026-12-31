@@ -6,6 +6,13 @@ import { formatQuestionSetAsMarkdown, requestInsertBlockToNotes, useBlockHeaderD
 import { apiFetch, getApiErrorMessage } from '../../services/apiClient'
 import { appendQuestionSet } from '../../services/conversationApi'
 import { tr, trf } from '../../i18n'
+import { QuestionDisputePopover } from '../learning/QuestionDisputePopover'
+import { QuestionScaffoldHint } from '../learning/QuestionScaffoldHint'
+import { QuestionVariantStrip } from '../learning/QuestionVariantStrip'
+import {
+  submitP1BehaviorFeedback,
+  type P1ScaffoldHint,
+} from '../../services/questionDistillationApi'
 import s from './coach.module.css'
 
 type PromptFormat = 'free_text' | 'single_choice' | 'boolean'
@@ -19,8 +26,25 @@ type Prompt = {
   options?: string[]
   binding_kind?: BindingKind
   requires_self_rating?: boolean
+  question_source_id?: number | null
+  parent_source_id?: number | null
+  is_variant?: boolean
+  goal?: string | null
+  changed_conditions?: string[]
+  kept_conditions?: string[]
+  expected_shift?: string | null
+  grading_mode?: string | null
+  dispute_state?: string | null
+  dispute_note?: string | null
+  scaffold_hint?: P1ScaffoldHint | null
 }
-type Source = { question_id: number; material_id: number; chapter_id: number; revision: string }
+type Source = {
+  question_id: number
+  material_id: number
+  chapter_id: number
+  revision: string
+  question_source_id?: number | null
+}
 
 export type QuestionSet = {
   saved_practice?: Array<{ question_id: number; attempt_id: string; answer: string; feedback_text: string }>
@@ -210,12 +234,24 @@ const compactQuestionPreview = (text: string) => {
   return clean.length > 36 ? clean.slice(0, 36) + '…' : clean
 }
 
-export function QuestionSetCard({ block, userId, conversationId, messageId, onAppend }: {
+export function QuestionSetCard({
+  block,
+  userId,
+  conversationId,
+  messageId,
+  onAppend,
+  scaffoldHints,
+  onRequestScaffoldHint,
+  onOptOutScaffoldHint,
+}: {
   block: QuestionSet
   userId: number
   conversationId: number
   messageId: number
   onAppend: (fragment: string, sourceId: string) => boolean
+  scaffoldHints?: Record<number, P1ScaffoldHint | null>
+  onRequestScaffoldHint?: (skillKey: string, hintIndex: number) => void
+  onOptOutScaffoldHint?: (skillKey: string) => void
 }) {
   const titleId = useId()
   const sourceId = `${conversationId}:${messageId}:${block.block_id}`
@@ -617,7 +653,51 @@ export function QuestionSetCard({ block, userId, conversationId, messageId, onAp
             }
           }}>
             <span id={`${titleId}-q${index}`} data-prompt-id={question.id} className={s.questionText}>{index + 1}. {question.text}</span>
-            {ref && <span className={s.questionSource}>{sourceLabel(ref)}</span>}
+            <QuestionVariantStrip
+              isVariant={question.is_variant}
+              goal={question.goal}
+              changedConditions={question.changed_conditions}
+              keptConditions={question.kept_conditions}
+              expectedShift={question.expected_shift}
+              revealExpectedShift={Boolean(itemResult)}
+              gradingMode={question.grading_mode}
+            />
+            <QuestionScaffoldHint
+              scaffoldHint={question.scaffold_hint ?? scaffoldHints?.[question.id]}
+              onRequestHint={(skillKey, hintIndex) => {
+                if (onRequestScaffoldHint) {
+                  onRequestScaffoldHint(skillKey, hintIndex)
+                } else {
+                  void submitP1BehaviorFeedback({ action: 'request_hint', skill_key: skillKey }).catch(() => undefined)
+                }
+              }}
+              onOptOut={skillKey => {
+                if (onOptOutScaffoldHint) {
+                  onOptOutScaffoldHint(skillKey)
+                } else {
+                  void submitP1BehaviorFeedback({ action: 'opt_out_hint', skill_key: skillKey }).catch(() => undefined)
+                }
+              }}
+            />
+            {(ref || (question.question_source_id ?? question.parent_source_id)) && (
+              <div className={s.questionMetaRow}>
+                {ref ? <span className={s.questionSource}>{sourceLabel(ref)}</span> : <span />}
+                {(() => {
+                  const disputeSourceId = question.question_source_id
+                    ?? question.parent_source_id
+                    ?? ref?.question_source_id
+                    ?? null
+                  return disputeSourceId && disputeSourceId > 0 ? (
+                    <QuestionDisputePopover
+                      sourceId={disputeSourceId}
+                      disputeState={question.dispute_state}
+                      disputeNote={question.dispute_note}
+                      compact
+                    />
+                  ) : null
+                })()}
+              </div>
+            )}
             {question.format === 'single_choice' || question.format === 'boolean' ? (
               <div
                 className={s.questionOptions}

@@ -291,14 +291,50 @@ async def run_agent_memory_learning(
         observed_events,
         notes_by_id=notes_by_id,
     )
-    _, _, remaining_decisions = await get_daily_decision_budget(db, user_id)
+    from app.services.memory_decision_policy import (
+        is_trivial_wording_diff,
+        record_or_promote_tentative_memory,
+    )
     auto_confirmed = 0
     staged = 0
+    tentative = 0
     written_ids: list[int] = []
     for candidate in candidates:
         wants_staged = candidate["review_status"] != CONFIRMED
-        if wants_staged and remaining_decisions <= 0:
-            continue
+        if wants_staged:
+            active_same_key = await db.scalar(
+                select(UserMemory)
+                .where(
+                    UserMemory.user_id == user_id,
+                    UserMemory.memory_key == candidate["memory_key"],
+                    UserMemory.status == "active",
+                    UserMemory.review_status == CONFIRMED,
+                )
+                .order_by(UserMemory.id.desc())
+                .limit(1)
+            )
+            has_conflict = bool(
+                active_same_key is not None
+                and not is_trivial_wording_diff(active_same_key.memory_value, candidate["memory_value"])
+            )
+            if not has_conflict:
+                obs_row, outcome = await record_or_promote_tentative_memory(
+                    db,
+                    user_id=user_id,
+                    memory_key=candidate["memory_key"],
+                    memory_value=candidate["memory_value"],
+                    category=candidate["category"],
+                    confidence=candidate["confidence"],
+                    source_type=candidate.get("source_type") or "agent_memory_learning",
+                    source_id=candidate.get("source_id"),
+                    evidence_list=candidate.get("evidence") or [],
+                )
+                written_ids.append(int(obs_row.id))
+                if outcome == "promoted_green":
+                    auto_confirmed += 1
+                else:
+                    tentative += 1
+                continue
         row = await upsert_agent_memory(
             db,
             user_id,
@@ -318,7 +354,6 @@ async def run_agent_memory_learning(
             auto_confirmed += 1
         else:
             staged += 1
-            remaining_decisions = max(0, remaining_decisions - 1)
 
     newest = events[-1]
     checkpoint_row = await _set_learning_checkpoint(
@@ -336,6 +371,8 @@ async def run_agent_memory_learning(
         "confirmed": auto_confirmed,
         "staged_count": staged,
         "staged": staged,
+        "tentative_count": tentative,
+        "tentative": tentative,
         "created": len(written_ids),
         "candidate_count": len(written_ids),
         "memory_ids": written_ids,

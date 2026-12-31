@@ -1,6 +1,7 @@
 """FastAPI 应用入口"""
 import logging
 import os
+import sys
 import time
 from pathlib import Path
 from fastapi import FastAPI, Request
@@ -27,6 +28,47 @@ logging.getLogger("uvicorn.access").addFilter(RedactPasswordResetQuery())
 logger = logging.getLogger(__name__)
 
 from app.config import settings
+
+
+def _has_console_stream_handler(target_logger: logging.Logger) -> bool:
+    for handler in target_logger.handlers:
+        if type(handler).__module__.startswith("_pytest"):
+            continue
+        if isinstance(handler, logging.StreamHandler) and not isinstance(handler, logging.FileHandler):
+            stream = getattr(handler, "stream", None)
+            if stream in (sys.stderr, sys.stdout) or getattr(handler, "_maieutor_app_handler", False):
+                return True
+    return False
+
+
+def _configure_app_logging() -> None:
+    """Ensure ``app.*`` logs emit cleanly to stderr without duplicating handlers.
+
+    Uvicorn only attaches handlers to ``uvicorn*`` loggers by default, leaving
+    ``app`` without a handler or INFO level. We keep ``propagate = True`` so
+    pytest ``caplog`` continues receiving ``app.*`` records while avoiding
+    duplicate console output whenever the root logger already has a stream
+    handler.
+    """
+    app_logger = logging.getLogger("app")
+    target_level = logging.DEBUG if settings.DEBUG else logging.INFO
+    if app_logger.level == logging.NOTSET or app_logger.level > target_level:
+        app_logger.setLevel(target_level)
+
+    for existing in app_logger.handlers:
+        if getattr(existing, "_maieutor_app_handler", False) and isinstance(existing, logging.StreamHandler):
+            if existing.stream is not sys.stderr:
+                existing.setStream(sys.stderr)
+            return
+
+    if not any(isinstance(h, logging.StreamHandler) for h in app_logger.handlers) and not _has_console_stream_handler(logging.getLogger()):
+        handler = logging.StreamHandler(sys.stderr)
+        handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s [%(name)s] %(message)s"))
+        handler._maieutor_app_handler = True  # type: ignore[attr-defined]
+        app_logger.addHandler(handler)
+
+
+_configure_app_logging()
 from app.database import init_db, close_db, _is_sqlite
 from app.middleware.security import RateLimitMiddleware, RequestSizeLimitMiddleware, SecurityHeadersMiddleware
 from app.frontend_static import register_frontend_static
@@ -119,8 +161,11 @@ def _agent_runtime_worker_allowed() -> bool:
 
 
 def _knowledge_extraction_worker_allowed() -> bool:
-    """The V2 master switch owns both SQLite and PostgreSQL consumers."""
-    return bool(settings.KNOWLEDGE_V2_ENABLED)
+    """Opt-in background consumer for Knowledge V2 extraction runs."""
+    return bool(
+        settings.KNOWLEDGE_V2_ENABLED
+        and settings.KNOWLEDGE_EXTRACTION_WORKER_ENABLED
+    )
 
 
 def create_knowledge_extraction_worker(session_factory):
@@ -137,13 +182,14 @@ def create_knowledge_extraction_worker(session_factory):
 
 
 def _knowledge_projection_worker_allowed() -> bool:
-    """Run the projection worker when any rebuildable knowledge projection is enabled."""
+    """Run the projection worker when explicitly enabled alongside a rebuildable projection."""
     sparse_enabled = (
         str(settings.KNOWLEDGE_SPARSE_BACKEND or "reference").strip().casefold()
         != "reference"
     )
     return bool(
         settings.KNOWLEDGE_V2_ENABLED
+        and settings.KNOWLEDGE_PROJECTION_WORKER_ENABLED
         and (settings.KNOWLEDGE_EMBEDDING_ENABLED or sparse_enabled)
     )
 
@@ -174,6 +220,7 @@ def create_agent_job_recovery_worker(session_factory):
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """应用生命周期管理"""
+    _configure_app_logging()
     # 启动时初始化数据库
     await init_db()
     ensure_data_dirs()
@@ -526,6 +573,19 @@ async def lifespan(app: FastAPI):
             )
             app.state.chapter_prep_worker = chapter_prep_worker
             chapter_prep_worker.start()
+        # On single-process SQLite / desktop startup, any distillation job left in
+        # status='running' belongs to a terminated prior process. Re-queue immediately
+        # before starting workers so reopening the desktop app resumes right away instead
+        # of waiting up to 9 minutes for the dead lease to expire.
+        if _is_sqlite() and settings.ENVIRONMENT.lower() not in {"test", "testing"}:
+            try:
+                from app.services.agent_job_recovery_service import recover_stale_distillation_jobs
+                async with async_session_maker.begin() as _boot_db:
+                    boot_recovered = await recover_stale_distillation_jobs(_boot_db, recover_all_running=True)
+                if boot_recovered:
+                    logger.info("Recovered %d orphaned desktop distillation job(s) on startup", boot_recovered)
+            except Exception as _boot_exc:
+                logger.warning("Startup distillation orphan recovery skipped: %s", safe_exception_summary(_boot_exc))
         agent_job_recovery_worker = create_agent_job_recovery_worker(async_session_maker)
         app.state.agent_job_recovery_worker = agent_job_recovery_worker
         agent_job_recovery_worker.start()
@@ -855,9 +915,10 @@ from app.routers import materials, material_parse, material_search, material_tra
 
 from app.routers import plan_proposals
 from app.routers import sync as sync_router
-from app.routers import external_connectors, personal_access_tokens
+from app.routers import external_connectors, external_mcp, personal_access_tokens
 
 app.include_router(sync_router.router, prefix="/api/sync", tags=["离线同步"])
+app.include_router(external_mcp.router, prefix="/api/connectors", tags=["外部 MCP"])
 app.include_router(external_connectors.router, prefix="/api/connectors", tags=["外部连接"])
 app.include_router(personal_access_tokens.router, prefix="/api/oauth", tags=["已连接应用"])
 app.include_router(auth.router, prefix="/api/auth", tags=["认证"])
@@ -917,7 +978,9 @@ from app.routers import learning_handoffs, learning_outcomes
 app.include_router(learning_handoffs.router, prefix="/api/learning", tags=["学习交接卡"])
 app.include_router(learning_outcomes.router, prefix="/api/learning", tags=["目标驱动学习验收与延迟复测"])
 from app.routers import chapter_quiz, daily_feedback, h5p
+from app.routers import chapter_quiz, daily_feedback, question_distillation
 app.include_router(chapter_quiz.router, tags=["章节小测"])
+app.include_router(question_distillation.router)
 app.include_router(daily_feedback.router, prefix="/api/learning", tags=["学习反馈"])
 app.include_router(h5p.router, prefix="/api/h5p", tags=["互动课件"])
 app.include_router(plan_proposals.router, prefix="/api/plan-proposals", tags=["学习方案"])

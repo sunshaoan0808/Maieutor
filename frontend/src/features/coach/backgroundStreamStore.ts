@@ -22,6 +22,8 @@ export interface BackgroundTurnState {
   materials: DetectedMaterial[]
   notice?: string
   actionProgress?: string
+  startedAt?: number
+  elapsedMs?: number
   process: ToolProcessEntry[]
   timeline?: TurnTimelineItem[]
   execution?: ExecutionRunState

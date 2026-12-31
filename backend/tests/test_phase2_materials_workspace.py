@@ -223,12 +223,12 @@ async def test_workspace_auto_prepare_dynamic_order_focus_and_mindmap_merge(tmp_
             uid = int(user.id)
             mat_id = int(material.id)
 
-            # T2.2: Auto-prepare workspace creates book mindmap, active goal, and dynamic reordered route (0 approval wall)
+            # T2.2: Auto-prepare workspace creates book mindmap and dynamic reordered route (0 approval wall)
+            # without silently auto-creating a single-file ghost Goal.
             ws = await auto_prepare_material_workspace(db, uid, mat_id)
             assert ws["outline_status"] == "ready"
-            assert ws["goal_id"] is not None
-            goal = await db.get(Goal, ws["goal_id"])
-            assert goal is not None and goal.status == "active"
+            assert ws["goal_id"] is None
+            assert await db.scalar(select(Goal).where(Goal.user_id == uid)) is None
             assert "root((深度学习精要))" in ws["book_mindmap_source"]
             steps = ws["dynamic_roadmap"]["steps"]
             assert len(steps) == 5

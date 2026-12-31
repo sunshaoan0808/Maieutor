@@ -331,4 +331,87 @@ describe('FolderMindmapView', () => {
     })
     expect(apiMocks.exportFolderMindmapToNote).toHaveBeenCalledWith('高等数学')
   })
+
+  it('renders multi-book synthesis badge, difficulty profiles, routing map, and perspectives inside Router', async () => {
+    apiMocks.getFolderMindmap.mockResolvedValue(sampleFolderMindmap())
+    apiMocks.getFolderDistillation.mockResolvedValue({
+      folder_path: '高等数学',
+      ready: true,
+      folder: {
+        id: 78,
+        folder_path: '高等数学',
+        status: 'auto_verified',
+        summary_index: '按基础到拔高的三书互补微积分骨架。',
+        payload: {},
+        updated_at: '2026-12-31T02:00:00Z',
+      },
+      folder_synthesis: {
+        collection_mode: 'parallel_multi_source',
+        source_profiles: [
+          { material_id: 101, title: '微积分教材', difficulty_tier: 'foundation', strengths: ['直觉好'] },
+          { material_id: 102, title: '课堂笔记', difficulty_tier: 'intermediate', strengths: ['提炼快'] },
+          { material_id: 103, title: '进阶习题集', difficulty_tier: 'advanced', strengths: ['证明深'] },
+        ],
+        topic_routing_map: [
+          {
+            topic: '极限与连续',
+            recommended_sources: [
+              { material_id: 101, title: '微积分教材', difficulty_tier: 'foundation', best_for: '入门' },
+            ],
+          },
+          {
+            topic: '泰勒展开',
+            recommended_sources: [
+              { material_id: 102, title: '课堂笔记', difficulty_tier: 'intermediate', best_for: '速查' },
+            ],
+          },
+        ],
+        perspectives_and_tensions: [
+          {
+            topic: '级数收敛判别顺序',
+            viewpoints: [
+              { material_id: 101, title: '微积分教材', angle: '按比值/根值法先判绝对收敛' },
+            ],
+            synthesis: '先看通项趋零，再结合绝对/条件收敛分层判别。',
+          },
+        ],
+      },
+      progress: {
+        status: 'completed',
+        percent: 100,
+        total_materials: 3,
+        distilled_materials: 3,
+        running_count: 0,
+        queued_count: 0,
+        folder_synthesis_status: 'ready',
+        label: '文件夹跨篇蒸馏完成（3/3 份资料）',
+        detail: '跨篇合集骨架已合成',
+        can_trigger: false,
+        is_active: false,
+      },
+      materials: [],
+    })
+
+    await renderView()
+    await act(async () => {
+      await new Promise(r => setTimeout(r, 30))
+    })
+
+    expect(host.textContent).toContain('多书互补合集')
+    const toggleBtn = findButton('查看跨篇心智模型')
+    expect(toggleBtn).toBeTruthy()
+    await act(async () => {
+      toggleBtn!.click()
+    })
+
+    expect(host.textContent).toContain('各资料难度与擅长画像（3）')
+    expect(host.textContent).toContain('按知识点跨书择优路由（2）')
+    expect(host.textContent).toContain('多书视角与口径对照（1）')
+
+    const jumpBtn = findButton('微积分教材')
+    expect(jumpBtn).toBeTruthy()
+    await act(async () => {
+      jumpBtn!.click()
+    })
+  })
 })

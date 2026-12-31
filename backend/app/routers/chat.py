@@ -6,6 +6,7 @@ from dataclasses import dataclass, replace
 import json
 import logging
 import re
+import time
 from uuid import UUID, uuid4
 import anyio
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -563,7 +564,8 @@ async def _resolve_materials_and_build_prompt(
             thread_material_id = conv.material_id
             if conv.material_id or conv.chapter_id or await db.scalar(select(ChatMessageModel.id).where(
                     ChatMessageModel.conversation_id == conversation_id,
-                    ChatMessageModel.role == "assistant", ChatMessageModel.status == "completed").limit(1)):
+                    ChatMessageModel.role == "assistant", ChatMessageModel.status == "completed",
+                    ChatMessageModel.is_active_variant.is_(True)).limit(1)):
                 thread_id = conversation_id
         if conv and conv.project_id:
             project_id = conv.project_id
@@ -1260,11 +1262,10 @@ async def chat_send(
     # Explicit attachments, owner scope and actual tool execution stay app-owned.
     from app.ai.turn_runtime import plan_runtime_route, RuntimeRouteDecision
     from app.services.tool_registry import SESSION_STATE_TOOLS, coach_tools_for_skill
-    question, block_questions, can_offer_card = question_intent(body.message, selected_skill)
-    action = requested_action(body, selected_skill, question)
-    _TOOL_PREFERRED_SEARCH_ACTIONS = frozenset({'web_search', 'search_materials', 'search_notes'})
-    is_tool_preferred_search = bool(action and action.name in _TOOL_PREFERRED_SEARCH_ACTIONS)
-    lesson_first = bool(action and ((action.question and action.question.explain_first) or action.explain_first))
+    question = None
+    block_questions = False
+    can_offer_card = False
+    action = requested_action(body, selected_skill, None)
     if body.action and not action:
         raise HTTPException(422, '请在普通对话中选择资料后生成导图')
     if action and conv_obj.is_archived:
@@ -1272,7 +1273,7 @@ async def chat_send(
     if action and conv_obj.material_id and not conv_obj.chapter_id and not manual_ids and action.kind:
         manual_ids.append(conv_obj.material_id)
     constraints = parse_turn_constraints(body.message)
-    may_interrupt = not action and not question and _may_interrupt(constraints, block_questions)
+    may_interrupt = not action and _may_interrupt(constraints, False)
     context_builder = ContextBuilder()
     system_prompt, detected, auto_selected = await _resolve_materials_and_build_prompt(
         message=body.message,
@@ -1285,21 +1286,16 @@ async def chat_send(
         browser_time_zone=(request.headers.get("X-Mnemox-Time-Zone") if request else None),
         learning_task_id=live_session.task_id if live_session and session_task else None,
         selected_skill=selected_skill,
-        stream_lesson=bool(may_interrupt and not can_offer_card
+        stream_lesson=bool(may_interrupt
                            and not body._resume_source_turn_id and not body.image_data and not body.steer_redirect),
-        block_questions=block_questions,
-        requested_practice=question,
+        block_questions=False,
+        requested_practice=None,
         constraints=constraints,
-        **({'explicit_action': True} if action and not lesson_first and not is_tool_preferred_search else {}),
+        **({'explicit_action': True} if action else {}),
     )
 
     prompt_parts: Optional[_ChatPromptParts] = getattr(context_builder, '_prompt_parts', None)
-    if lesson_first and prompt_parts:
-        if action and action.name == 'present_mindmap':
-            prompt_parts.mindmap_after_explanation = True
-        else:
-            prompt_parts.card_after_explanation = True
-    move = _lesson_turn_policy(body.message, prompt_parts, block_questions=block_questions)
+    move = _lesson_turn_policy(body.message, prompt_parts, block_questions=False)
     independent = move['teaching_move'] == 'independent_check'
     session_event = {'type': 'study_session', 'session': (
         {'id': body.study_session_id, 'task': session_task} if body.study_session_id else None
@@ -1321,7 +1317,7 @@ async def chat_send(
         frames.extend([sse({'content': controlled}), 'data: [DONE]\n\n'])
         return StreamingResponse(iter(frames), media_type='text/event-stream')
 
-    runtime_route = RuntimeRouteDecision(auto_retrieve=False, source='explicit') if (action and not is_tool_preferred_search) else await plan_runtime_route(
+    runtime_route = RuntimeRouteDecision(auto_retrieve=False, source='explicit') if action else await plan_runtime_route(
         db, user_id=user_id, user_message='请引导我进入独立复测。' if independent else body.message,
         tool_names=[name for name in lesson_tools(coach_tools_for_skill(selected_skill, message=body.message), move)
                     if name not in SESSION_STATE_TOOLS],
@@ -1334,7 +1330,7 @@ async def chat_send(
                 runtime_route.auto_retrieve, runtime_route.attempts)
     note_context_hits = []
     try:
-        if runtime_route.auto_retrieve and not independent and not move['self_directed']:
+        if runtime_route.auto_retrieve and not independent:
             note_context_hits = await search_note_context(
                 db, user_id=user_id, query=body.message, limit=3,
             )
@@ -1359,7 +1355,7 @@ async def chat_send(
             )
         )
     )
-    history_rows = [] if (action and not lesson_first and not is_tool_preferred_search) or independent else await load_coach_history(db, user_id, body.conversation_id,
+    history_rows = [] if action or independent else await load_coach_history(db, user_id, body.conversation_id,
         exclude_turn_id=str(body.turn_id), include_last_exercise=include_last_exercise,
         **({'before_message_id': history_before} if history_before else {}))
     messages = [entry.wire() for entry in history_rows]
@@ -1368,11 +1364,9 @@ async def chat_send(
         or bool(getattr(conv_obj, "project_id", None))
         or body.chat_mode == "project"
     )
-    deferred_card = None
-    fallback_search_action_args: dict[str, Any] | None = None
     if action:
-        # Resolve the scope under the same policy as chat, before creating a provider
-        # or budgeting the full tool list. Local actions need neither of those.
+        # Explicit UI button action (e.g. body.action == 'mindmap') resolves scope
+        # under the same owner/project policy before executing direct delivery.
         materials = list({m['id']: m for m in detected + auto_selected}.values())
         mids = [m['id'] for m in materials]
         if conv_obj.project_id:
@@ -1411,25 +1405,10 @@ async def chat_send(
         if not action.kind and action.name != 'search_materials':
             materials = []
         task_id = live_session.task_id if live_session and session_task else None
-        if is_tool_preferred_search:
-            # Defer raw-list fallback until we know whether the active model supports native
-            # tool calling: tool-capable models synthesize a real answer via web/material/note tools;
-            # text-only models gracefully fall back to the provider-free search receipt.
-            fallback_search_action_args = dict(
-                uid=user_id, body=body, action=action, skill=selected_skill,
-                material_ids=mids, task_id=task_id, chapter_id=chapter_id,
-                materials=materials, session_event=session_event,
-                locale=request_locale(request),
-                teaching_move=move['teaching_move'], allow_questions=move['allow_questions'],
-            )
-        elif lesson_first and not controlled and not independent:
-            deferred_card = dict(uid=user_id, body=body, action=action, skill=selected_skill,
-                material_ids=mids, task_id=task_id, chapter_id=chapter_id, locale=request_locale(request))
-        else:
-            await db.rollback()
-            return await action_response(uid=user_id, body=body, action=action, skill=selected_skill,
-                material_ids=mids, task_id=task_id, chapter_id=chapter_id, materials=materials, session_event=session_event,
-                locale=request_locale(request), teaching_move=move['teaching_move'], allow_questions=move['allow_questions'])
+        await db.rollback()
+        return await action_response(uid=user_id, body=body, action=action, skill=selected_skill,
+            material_ids=mids, task_id=task_id, chapter_id=chapter_id, materials=materials, session_event=session_event,
+            locale=request_locale(request), teaching_move=move['teaching_move'], allow_questions=move['allow_questions'])
     if conv_obj and conv_obj.chapter_id and not (prompt_parts and prompt_parts.session_switched):
         from app.services.chapter_focus_service import build_chapter_focus_context
         chapter_focus = await build_chapter_focus_context(
@@ -1551,6 +1530,9 @@ async def chat_send(
             system_prompt += '\n' + live_block
     tool_guidance_text = (
         '需要个人学习数据时优先用只读工具查询，不得编造。'
+        '已蒸馏资料遵循两层渐进读取：概览、盘点知识点、排计划/拆任务、跨章/跨篇串联或核对易错边界时，'
+        '优先调用 read_distilled_knowledge 获取精炼地图；进入具体知识点正式精讲、推导公式/代码/完整例子、'
+        '核对原文细节或蒸馏卡不足时，按需结合 read_material / search_materials 回查原文对应片段（按问题深度自主判断）。'
         '使用未确认记忆时必须表明未经用户确认；没有查询结果时说不知道。'
         '新增笔记、目标、计划、错题等只能生成待确认草案。'
         '用户想定学习计划或讨论学习方向时，信息不足最多问两个关键问题（学习目标、每周可用天数、截止日期）；'
@@ -1692,26 +1674,16 @@ async def chat_send(
         # provider/skill/lesson gating, including on execution recovery.
         state_allowed = bool(
             prompt_parts and prompt_parts.session_state_revision is not None
-            and not (is_project_scope or independent or selected_skill or body._resume_source_turn_id
-                     or move['self_directed'] or question)
+            and not (is_project_scope or independent or selected_skill or body._resume_source_turn_id)
         )
         enabled_tools = {
             name: spec for name, spec in tool_caps.enabled_tools.items()
             if (state_allowed if name in SESSION_STATE_TOOLS else runtime_route.use_tools)
         }
-        if deferred_card:
-            # Only the pre-authorized second step may attach an artifact.
-            enabled_tools = {name: spec for name, spec in enabled_tools.items()
-                             if spec.kind == 'read' and spec.risk_level == 'read_only'}
         supports_tools = tool_caps.supports_tools
-        if fallback_search_action_args is not None and not supports_tools:
-            await close_provider_safely(provider)
-            await db.rollback()
-            return await action_response(**fallback_search_action_args)
         use_tools_for_turn = bool(supports_tools and (runtime_route.use_tools or enabled_tools))
         from app.services.coach_chat_store import coach_tool_declarations
         from app.services.coach_tool_review_service import get_user_tool_review
-        from app.services.explanation_scope import suppresses_visual
         from app.services.tool_registry import build_progressive_tool_surface
 
         allow_skill_loading = bool(
@@ -1719,16 +1691,10 @@ async def chat_send(
             and runtime_route.use_tools
             and selected_skill is None
             and not independent
-            and not deferred_card
             and not body._resume_source_turn_id
-            and not move['self_directed']
-            and move['teaching_move'] not in ('independent_check', 'independent_evidence_check', 'pause')
+            and move['teaching_move'] not in ('independent_check', 'independent_evidence_check')
         )
         excluded_skill_ids: set[str] = set()
-        if suppresses_visual(body.message) or move['review_reserved']:
-            excluded_skill_ids.update(('interactive_card', 'diagram'))
-        if move['teaching_move'] == 'answer_directly' and not move.get('direct_demo'):
-            excluded_skill_ids.update(('feynman', 'socratic', 'quiz'))
         contextual_tools: list[str] = []
         last_assistant_reply = next(
             (entry.content for entry in reversed(history_rows) if entry.role == "assistant" and entry.content),
@@ -1741,6 +1707,24 @@ async def chat_send(
             contextual_tools.append("record_practice_result")
         if move.get('explanation_scope') in ('connect', 'repair', 'deep'):
             contextual_tools.extend(("trace_concept_graph", "concept_neighborhood"))
+
+        if (
+            use_tools_for_turn
+            and runtime_route.use_tools
+            and not independent
+            and not body._resume_source_turn_id
+            and move['teaching_move'] not in ('independent_check', 'independent_evidence_check')
+        ):
+            try:
+                from app.services.mcp_client_service import build_external_mcp_tool_specs
+
+                external_mcp_bundle = await build_external_mcp_tool_specs(db, user_id)
+                if external_mcp_bundle.tool_specs:
+                    enabled_tools.update(external_mcp_bundle.tool_specs)
+                    if len(external_mcp_bundle.tool_specs) <= 8:
+                        contextual_tools.extend(external_mcp_bundle.tool_specs.keys())
+            except Exception as _ext_mcp_exc:
+                logger.warning("外部 MCP 工具加载失败（已降级忽略）: %s", safe_exception_summary(_ext_mcp_exc))
         tool_review = await get_user_tool_review(db, user_id) if (use_tools_for_turn and enabled_tools) else None
         tool_surface = build_progressive_tool_surface(
             enabled_tools,
@@ -1764,7 +1748,7 @@ async def chat_send(
         persona_prompt = await build_coach_persona_prompt(db, user_id,
             locale=request_locale(request), chat_mode=body.chat_mode or 'normal',
             user_message=body.message)
-        skill_appendix = '' if question else selected_skill_system_appendix(selected_skill)
+        skill_appendix = selected_skill_system_appendix(selected_skill)
         compaction_status: dict = {}
         if prompt_parts is not None:
             if body._resume_source_turn_id:
@@ -1787,6 +1771,16 @@ async def chat_send(
                     prompt_parts.distilled_index_hint = await build_distilled_knowledge_index_hint(db, user_id)
                 except Exception:
                     prompt_parts.distilled_index_hint = ""
+                try:
+                    from app.services.coach_behavior_bridge import build_coach_behavior_and_focus_prompt_block
+                    prompt_parts.behavior_focus_block = await build_coach_behavior_and_focus_prompt_block(
+                        db,
+                        user_id,
+                        teaching_move="independent_check" if is_indep_turn else move["teaching_move"],
+                        locale=request_locale(request),
+                    )
+                except Exception:
+                    prompt_parts.behavior_focus_block = ""
             assembled_prompt_text, messages, context_bundle, budget_plan, compacted_messages = await _assemble_coach_window(
                 db, user_id, body.conversation_id, history_rows, messages[-1], provider, prompt_parts,
                 context_builder, independent=independent, declarations=declarations,
@@ -1867,7 +1861,7 @@ async def chat_send(
                                             context_diagnostics=context_bundle.diagnostics,
                                             consulted=consulted_sources)
         title_task: Optional[asyncio.Task[Optional[str]]] = None
-        if progress and progress.get("should_auto_title") and body.conversation_id and not move['self_directed']:
+        if progress and progress.get("should_auto_title") and body.conversation_id:
             from app.services.chat_titles import generate_and_persist_conversation_title, track_title_task
 
             title_task = track_title_task(
@@ -1888,6 +1882,7 @@ async def chat_send(
 
     receipt_recorded = False
     interruption_saved = False
+    turn_started_mono = time.perf_counter()
 
     async def _event_stream():
         nonlocal receipt_recorded, interruption_saved
@@ -1902,12 +1897,12 @@ async def chat_send(
             }
             yield "data: " + json.dumps(study_session_event, ensure_ascii=False) + "\n\n"
         if progress and progress["existed"]:
-            if deferred_card and progress['content']:
-                yield sse({'content': progress['content']})
             if body.conversation_id:
-                for event in await delivery_events(user_id, body.conversation_id, str(body.turn_id)):
+                for event in await delivery_events(
+                    user_id, body.conversation_id, str(body.turn_id), include_tool_artifacts=True,
+                ):
                     yield sse(event)
-            if progress["content"] and not deferred_card:
+            if progress["content"]:
                 yield f"data: {json.dumps({'content': progress['content']}, ensure_ascii=False)}\n\n"
             if progress["status"] == "completed":
                 yield "data: [DONE]\n\n"
@@ -1982,7 +1977,7 @@ async def chat_send(
                     enabled_tools=authorized_tools,
                     loadable_skill_ids=loadable_skill_ids,
                     session_state_revision=prompt_parts.session_state_revision if state_allowed else 0,
-                    question_limit=move['allow_questions'],
+                    question_limit=0 if independent else None,
                     collected_reply=collected_reply,
                 )
                 durable_tool_receipt = build_durable_tool_receipt(
@@ -2022,8 +2017,7 @@ async def chat_send(
                     stream_method, provider, messages, system_prompt, 0.7,
                     **({"reasoning_effort": body.reasoning_effort} if body.reasoning_effort is not None else {}))
             await db.rollback()
-            guarded = guard_lesson_stream(stream, records=runtime_records,
-                no_followup=bool(deferred_card) or (not move['allow_questions'] and not move['review_reserved'] and not question))
+            guarded = guard_lesson_stream(stream, records=runtime_records, no_followup=False)
             async for chunk in pump_durable_chunks(
                 guarded,
                 body=body,
@@ -2095,24 +2089,6 @@ async def chat_send(
                 yield sse({'content': full_reply})
             if not full_reply.strip():
                 raise ValueError("供应商没有返回回复内容，请重试")
-            if (deferred_card and not runtime_stop_reason and not has_block_tool
-                    and not getattr(provider, 'last_response_truncated', False)
-                    and not any(r.get('tool_name') == 'user_steer' for r in runtime_records)):
-                locale = request_locale(request)
-                deferred_name = deferred_card['action'].name
-                deferred_label = t('思维导图' if deferred_name == 'present_mindmap' else '题卡', locale)
-                yield sse({'type': 'action_progress', 'message': t('正在准备{label}…', locale, label=deferred_label)})
-                missing, outcome = await attach_after_explanation(**deferred_card, text=full_reply)
-                has_block_tool = outcome == 'created'
-                yield sse({'type': 'action_result', 'tool': deferred_name, 'status': outcome})
-                if missing:
-                    notice = '\n\n' + missing
-                    full_reply += notice
-                    collected_reply.append(notice)
-                    timeline_recorder.record_text(notice)
-                    await save_chat_progress(body=body, user_id=user_id, content=full_reply, request_hash=request_hash,
-                                             timeline=timeline_recorder.snapshot())
-                    yield sse({'content': notice})
             try:
                 feedback = await detect_progress_feedback(body.message, full_reply, db)
                 if feedback:
@@ -2199,7 +2175,13 @@ async def chat_send(
                         yield f"data: {title_event}\n\n"
                 except (asyncio.TimeoutError, Exception):
                     pass
-            # 保存成功后再发送结束标记，避免前端误判为可恢复成功。
+            # 保存成功后再发送服务端真实耗时与结束标记，避免手机锁屏/切后台把等待时长误算进 AI 工作耗时。
+            server_elapsed_ms = max(0, int((time.perf_counter() - turn_started_mono) * 1000))
+            metrics_event = json.dumps(
+                {"type": "turn_metrics", "elapsed_ms": server_elapsed_ms},
+                ensure_ascii=False,
+            )
+            yield f"data: {metrics_event}\n\n"
             yield "data: [DONE]\n\n"
         except Exception as e:
             failure = classify_ai_failure(e)
@@ -2343,7 +2325,8 @@ async def chat_send_sync(
         manual_ids = [mid for mid in manual_ids if int(mid) != int(conv_obj_sync.material_id)]
 
     live_session, session_task = await _bound_study_session(db, user_id, body)
-    question, block_questions, _ = question_intent(body.message, selected_skill)
+    question = None
+    block_questions = False
 
     context_builder = ContextBuilder()
     system_prompt, detected, auto_selected = await _resolve_materials_and_build_prompt(
@@ -2358,8 +2341,8 @@ async def chat_send_sync(
         learning_task_id=live_session.task_id if live_session and session_task else None,
         selected_skill=selected_skill,
         include_practice_tools=False,
-        block_questions=block_questions,
-        requested_practice=question,
+        block_questions=False,
+        requested_practice=None,
     )
 
     prompt_parts_sync: Optional[_ChatPromptParts] = getattr(context_builder, '_prompt_parts', None)
@@ -2374,7 +2357,7 @@ async def chat_send_sync(
 
     note_context_hits = []
     try:
-        note_context_hits = [] if independent or move['self_directed'] else await search_note_context(
+        note_context_hits = [] if independent else await search_note_context(
             db,
             user_id=user_id,
             query=body.message,
@@ -2504,7 +2487,7 @@ async def chat_send_sync(
         persona_prompt = await build_coach_persona_prompt(db, user_id,
             locale=request_locale(request), chat_mode=body.chat_mode or 'normal',
             user_message=body.message)
-        skill_appendix_sync = '' if question else selected_skill_system_appendix(selected_skill)
+        skill_appendix_sync = selected_skill_system_appendix(selected_skill)
         if prompt_parts_sync is not None:
             prompt_parts_sync.time_line = time_line_sync
             prompt_parts_sync.language_line = language_line_sync
@@ -2520,6 +2503,16 @@ async def chat_send_sync(
                     prompt_parts_sync.distilled_index_hint = await build_distilled_knowledge_index_hint(db, user_id)
                 except Exception:
                     prompt_parts_sync.distilled_index_hint = ""
+                try:
+                    from app.services.coach_behavior_bridge import build_coach_behavior_and_focus_prompt_block
+                    prompt_parts_sync.behavior_focus_block = await build_coach_behavior_and_focus_prompt_block(
+                        db,
+                        user_id,
+                        teaching_move="independent_check" if (question or independent) else move["teaching_move"],
+                        locale=request_locale(request),
+                    )
+                except Exception:
+                    prompt_parts_sync.behavior_focus_block = ""
             assembled_sync_prompt, messages, context_bundle, budget_plan, compacted_messages = await _assemble_coach_window(
                 db, user_id, body.conversation_id, history_rows, messages[-1], provider, prompt_parts_sync,
                 context_builder, independent=independent,

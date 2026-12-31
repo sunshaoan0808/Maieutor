@@ -10,6 +10,7 @@ export interface DesktopUpdateState {
   bytesPerSecond?: number
   transferred?: number
   total?: number
+  autoInstallPending?: boolean
   message?: string
   error?: string | null
 }

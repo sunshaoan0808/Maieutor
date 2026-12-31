@@ -23,8 +23,10 @@ if TYPE_CHECKING:
 
 
 def gemini_tool_schema(spec: ToolSpec) -> dict:
-    """One FunctionDeclaration. Use JSON Schema, not the SDK's OpenAPI subset."""
-    schema = spec.arguments.model_json_schema()
+    """One FunctionDeclaration with inlined JSON Schema for universal compatibility."""
+    from app.services.tool_registry import inline_json_schema
+
+    schema = inline_json_schema(spec.arguments.model_json_schema())
     declaration = {'name': spec.name, 'description': spec.description}
     if schema.get('properties'):
         declaration['parameters_json_schema'] = {**schema, 'additionalProperties': False}
@@ -177,7 +179,9 @@ class GeminiCodec:
                 # Keep exact boundaries, including thought-only and empty signed
                 # parts, out of visible text, tool arguments and receipt logs.
                 events.append(NormalizedEvent('Opaque', {'raw': part.model_dump(exclude_none=True, mode='json')}))
-                if part.text and not part.thought:
+                if part.text and part.thought:
+                    events.append(NormalizedEvent('ThinkingDelta', {'text': part.text}))
+                elif part.text:
                     events.append(NormalizedEvent('TextDelta', {'text': part.text}))
                 call = part.function_call
                 if call is not None:

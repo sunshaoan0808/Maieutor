@@ -103,8 +103,8 @@ class MemoryReviewGateTests(unittest.IsolatedAsyncioTestCase):
                 )
             ).scalar_one()
 
-        self.assertEqual(row.status, "staged")
-        self.assertEqual(row.review_status, "staged")
+        self.assertEqual(row.status, "tentative")
+        self.assertEqual(row.review_status, "tentative")
         self.assertEqual(row.source_type, "chat_turn")
 
 

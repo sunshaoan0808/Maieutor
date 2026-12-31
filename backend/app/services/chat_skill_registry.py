@@ -159,6 +159,23 @@ JSON 顶层只有 stages；不写用户 ID、内部键、掌握分数或假造�
 3. 用户提交答案后，逐题指出正确点与真实漏洞，区分“记住结论”与“理解机制”；对答错的点建议针对性补学，不伪造掌握记录。
 """.strip(),
     },
+    "self_audit": {
+        "id": "self_audit",
+        "command": "/self_audit",
+        "name": "全面学习体检",
+        "description": "交叉盘点长期记忆、学习 DNA、专注与测验流水及易忘闪卡，定位真实瓶颈并给出可执行的整理与改进草案。",
+        "instructions": """
+你已启用 /self_audit 全面学习体检 Skill。
+工作流程（按需调用只读工具，绝不凭空编造数字）：
+1. **交叉取证**：按用户关注维度调用 `inspect_learner_dna`、`inspect_memory_system`、`inspect_study_records`、`browse_review_cards(only_leeches=True)` 或 `browse_workspace_catalog`，看清真实事实。
+2. **三维度诊断**：
+   - **学习节奏与专注**：基于番茄钟完成/中断分布与高效时段给出具体节奏建议；
+   - **认知与记忆健康**：指出高发踩坑点、易忘顽固卡、以及记忆库中需要清理/锁定/化解的红灯冲突；
+   - **资料与任务推进**：对照目录蒸馏进度与未完成任务，指出最值得先啃的一步。
+3. **可落地行动草案**：如发现确实需要修订/清理记忆、微调 DNA、精修易忘卡或归类资料，征得用户同意后使用受控编辑草案工具（`manage_memories` / `update_learner_dna` / `update_review_card` / `organize_materials` 等）供一键确认。
+4. **事实红线**：历史番茄钟时长、测验得分、FSRS 复习排程、已完成任务与历史对话均为永久只读客观事实，严禁提议或执行篡改。
+""".strip(),
+    },
 }
 
 

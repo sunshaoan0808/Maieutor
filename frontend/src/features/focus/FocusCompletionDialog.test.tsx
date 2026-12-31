@@ -4,6 +4,7 @@ import { MemoryRouter } from 'react-router-dom'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { beforeEach, afterEach, expect, it, vi } from 'vitest'
 import { FocusCompletionDialog } from './FocusCompletionDialog'
+import { useLocaleStore } from '../../i18n'
 import { usePomodoroStore, type PomodoroRecord } from '../../stores/pomodoroStore'
 import { TooltipProvider } from '../../ui'
 
@@ -30,7 +31,7 @@ beforeEach(async () => {
   await act(async () => root.render(<QueryClientProvider client={client}><MemoryRouter><TooltipProvider><FocusCompletionDialog record={record} /></TooltipProvider></MemoryRouter></QueryClientProvider>))
   await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)) })
 })
-afterEach(() => { act(() => root.unmount()); host.remove(); client.clear(); usePomodoroStore.setState(usePomodoroStore.getInitialState()) })
+afterEach(() => { act(() => root.unmount()); host.remove(); client.clear(); usePomodoroStore.setState(usePomodoroStore.getInitialState()); useLocaleStore.getState().setLocale('zh-CN') })
 const click = async (text: string) => { await act(async () => Array.from(document.querySelectorAll('button')).find(b => b.textContent === text)!.click()) }
 it('opening and canceling explanation preserves the study session and summary', async () => {
   await click('讲讲学到了什么')
@@ -67,4 +68,48 @@ it('free-form focus completion promotes break and keep focusing without a blind 
   expect(actionTexts).not.toContain('问教练：帮我检查一下刚学的')
   expect(actionTexts).not.toContain('讲讲学到了什么')
   expect(actionTexts).not.toContain('标记任务完成')
+  expect(document.querySelector('[data-active-rest-cue="true"]')?.textContent).toContain('小憩 5 分钟回血')
+})
+
+it('shows active-rest cue when today minutes reach 50 even for shorter sessions, and hides it for short low-total sprints or fatigue', async () => {
+  const today = new Date().toISOString().slice(0, 10)
+  const shortRecord: PomodoroRecord = {
+    id: 'focus-short-1',
+    taskId: undefined,
+    taskName: '自由专注',
+    duration: 15,
+    completed: true,
+    completedAt: new Date().toISOString(),
+    date: today,
+  }
+  usePomodoroStore.setState({ ...usePomodoroStore.getInitialState(), records: [shortRecord], pendingCompletion: shortRecord })
+  await act(async () => root.render(<QueryClientProvider client={client}><MemoryRouter><TooltipProvider><FocusCompletionDialog record={shortRecord} /></TooltipProvider></MemoryRouter></QueryClientProvider>))
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)) })
+  expect(document.querySelector('[data-active-rest-cue="true"]')).toBeNull()
+
+  const priorRecord: PomodoroRecord = {
+    id: 'focus-prior-1',
+    taskId: undefined,
+    taskName: '先前的专注',
+    duration: 40,
+    completed: true,
+    completedAt: new Date().toISOString(),
+    date: today,
+  }
+  usePomodoroStore.setState({ ...usePomodoroStore.getInitialState(), records: [priorRecord, shortRecord], pendingCompletion: shortRecord })
+  await act(async () => root.render(<QueryClientProvider client={client}><MemoryRouter><TooltipProvider><FocusCompletionDialog record={shortRecord} /></TooltipProvider></MemoryRouter></QueryClientProvider>))
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)) })
+  expect(document.querySelector('[data-active-rest-cue="true"]')?.textContent).toContain('主动离开屏幕小憩 5 分钟回血')
+
+  await act(async () => root.render(<QueryClientProvider client={client}><MemoryRouter><TooltipProvider><FocusCompletionDialog record={record} closureState="fatigued" /></TooltipProvider></MemoryRouter></QueryClientProvider>))
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)) })
+  expect(document.querySelector('[data-active-rest-cue="true"]')).toBeNull()
+  expect(document.querySelector('[data-closure-note="fatigued"]')).toBeTruthy()
+})
+
+it('localizes the active-rest cue in English mode', async () => {
+  useLocaleStore.getState().setLocale('en-US')
+  await act(async () => root.render(<QueryClientProvider client={client}><MemoryRouter><TooltipProvider><FocusCompletionDialog record={record} /></TooltipProvider></MemoryRouter></QueryClientProvider>))
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)) })
+  expect(document.querySelector('[data-active-rest-cue="true"]')?.textContent).toContain('5-minute recharge')
 })

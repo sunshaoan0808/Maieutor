@@ -29,6 +29,7 @@ from app.ai.base import close_provider_safely
 from app.ai.factory import AIProviderFactory
 from app.ai.structured import parse_structured_json, structured_text_call
 from app.config import settings
+from app.models.account import SystemSetting
 from app.models.agent import AgentJob
 from app.models.coach import CoachPreference
 from app.models.goal import Goal
@@ -71,6 +72,21 @@ _BLUNT_CRITICISM_RE = re.compile(
 def compute_note_hash(title: Optional[str], content: Optional[str]) -> str:
     normalized = f"{(title or '').strip()}\n---\n{(content or '').strip()}"
     return hashlib.sha256(normalized.encode("utf-8")).hexdigest()
+
+
+def _quote_grounded_in_text(source_text: Optional[str], quote: Optional[str]) -> bool:
+    """Verify that a cited excerpt actually appears in the source text (exact or NFKC-normalized)."""
+    src = str(source_text or "")
+    q = str(quote or "").strip()
+    if not src or not q:
+        return False
+    if q in src:
+        return True
+    trimmed = q.rstrip("。.!！?？；;")
+    if trimmed and len(trimmed) >= 4 and trimmed in src:
+        return True
+    from app.services.material_distillation_service import quote_grounded_in_source
+    return quote_grounded_in_source(src, q) or (bool(trimmed) and quote_grounded_in_source(src, trimmed))
 
 
 def _extract_search_tokens(text: str, *, limit: int = 24) -> list[str]:
@@ -603,23 +619,30 @@ def _apply_diagnosis(record, note, evidence, parsed):
     note_excerpt = str(parsed.get("note_excerpt") or "").strip()[:280] or None
     mat_evidence = str(parsed.get("material_evidence") or "").strip()[:360] or None
     if mat_evidence and mat_evidence not in evidence["excerpt"]:
-        mat_evidence = mat_evidence.rstrip("。.!！")
+        trimmed = mat_evidence.rstrip("。.!！")
+        if trimmed and trimmed in evidence["excerpt"]:
+            mat_evidence = trimmed
     gap_summary = str(parsed.get("internal_gap_summary") or "").strip()[:300] or None
 
-    # Require both grounded material evidence and a clean Socratic probe to surface
-    if not (has_issue and issue_type != "none" and probe and mat_evidence
-            and _material_evidence_grounded(mat_evidence, evidence["excerpt"])):
+    note_source = f"{note.title or ''}\n{note.content or ''}"
+    mat_grounded = bool(mat_evidence and _quote_grounded_in_text(evidence["excerpt"], mat_evidence))
+    # Reject fabricated note excerpts instead of silently discarding them and surfacing the probe.
+    note_grounded = (note_excerpt is None) or _quote_grounded_in_text(note_source, note_excerpt)
+
+    # Require grounded material evidence, non-fabricated note excerpt, and a clean Socratic probe.
+    if not (has_issue and issue_type != "none" and probe and mat_grounded and note_grounded):
         status = "no_issue"
         issue_type = "none"
         probe = None
         mat_evidence = None
+        note_excerpt = None
     else:
         status = "probe_ready"
 
     record.note_title = (note.title or "未命名笔记")[:200]
     record.status = status
     record.issue_type = issue_type
-    record.note_excerpt = note_excerpt if note_excerpt and note_excerpt in note.content else None
+    record.note_excerpt = note_excerpt
     record.material_id = evidence["material_id"]
     record.material_title = evidence["material_title"][:255]
     record.material_evidence = mat_evidence
@@ -684,18 +707,39 @@ async def list_active_note_probes(
     max_age_days: int = 7,
     now: datetime | None = None,
     primary: dict | None = None,
+    include_surfaced: bool = False,
 ) -> list[NoteDiagnosisRecord]:
-    """Read-only prep candidates, never a second intervention or evidence of failure."""
+    """Read-only prep candidates, never a second intervention or evidence of failure.
+
+    When ``include_surfaced=False`` (proactive push), returns only fresh ``probe_ready``
+    records subject to full intervention cooldowns so interrupted probes never duplicate
+    notifications. When ``include_surfaced=True`` (explicit learner recovery), also allows
+    resuming unanswered ``surfaced`` probes while strictly excluding ``dismissed``/``resolved``.
+    """
     moment = to_db_utc(now) if now else utc_now_db()
     primary = primary or {}
-    if limit <= 0 or primary.get("priority_tier") == "P1" or primary.get("kind") == "review_due":
+    if not include_surfaced and (
+        limit <= 0 or primary.get("priority_tier") == "P1" or primary.get("kind") == "review_due"
+    ):
+        return []
+    if limit <= 0:
         return []
     pref = await db.get(CoachPreference, user_id)
     zone = (pref.time_zone if pref else None) or "UTC"
-    if pref and (not pref.enabled or not pref.sleep_consolidation_enabled or not pref.ai_judgement_enabled
-                 or is_quiet_time(moment, time_zone=zone, start=pref.quiet_hours_start, end=pref.quiet_hours_end)):
+    if pref and (
+        not pref.enabled
+        or not pref.sleep_consolidation_enabled
+        or not pref.ai_judgement_enabled
+        or (
+            not include_surfaced
+            and is_quiet_time(moment, time_zone=zone, start=pref.quiet_hours_start, end=pref.quiet_hours_end)
+        )
+    ):
         return []
-    stmt = _valid_probe_query(user_id, moment, max_age_days).where(NoteDiagnosisRecord.status == "probe_ready")
+    allowed_statuses = ("probe_ready", "surfaced") if include_surfaced else ("probe_ready",)
+    stmt = _valid_probe_query(user_id, moment, max_age_days).where(
+        NoteDiagnosisRecord.status.in_(allowed_statuses)
+    )
     if primary.get("material_id"):
         stmt = stmt.where(NoteDiagnosisRecord.material_id == primary["material_id"])
     if primary.get("chapter_id"):
@@ -717,14 +761,25 @@ async def list_active_note_probes(
     if not rows:
         return []
     blocked = await intervention_blocks(db, user_id, moment, time_zone=zone, primary=primary)
-    if "note_diag" in blocked:
+    if not include_surfaced and "note_diag" in blocked:
         return []
     identities = await note_intents(db, user_id, {row.note_id for row, *_ in rows})
     active: list[NoteDiagnosisRecord] = []
     seen = set(blocked)
     for row, title, content, material, preview in rows:
         keys = identities[row.note_id]
-        if not keys.isdisjoint(seen) or not _valid_probe(row, title, content, material, preview):
+        if include_surfaced and row.status == "surfaced":
+            # Recovery of an already-opened unanswered probe bypasses only its own surfaced cooldown,
+            # while still honoring dismissed / resolved / primary_action blocks.
+            hard_blocked = {
+                k for k in keys
+                if blocked.get(k) in {"intent_dismissed", "primary_action_selected"}
+            }
+            if hard_blocked:
+                continue
+        elif not keys.isdisjoint(seen):
+            continue
+        if not await _valid_probe_live(db, row, title, content, material, preview):
             continue
         seen.update(keys)
         active.append(row)
@@ -735,7 +790,7 @@ async def list_active_note_probes(
 
 def _valid_probe_query(user_id: int, moment: datetime, max_age_days: int = 7):
     return (select(NoteDiagnosisRecord, Note.title, Note.content, Material, func.substr(Material.content, 1, 16000))
-            .options(load_only(Material.title, Material.doc_role, Material.doc_role_source,
+            .options(load_only(Material.id, Material.title, Material.doc_role, Material.doc_role_source,
                                Material.file_hash, Material.content_status))
             .join(Note, Note.id == NoteDiagnosisRecord.note_id)
             .join(Material, Material.id == NoteDiagnosisRecord.material_id)
@@ -747,16 +802,74 @@ def _valid_probe_query(user_id: int, moment: datetime, max_age_days: int = 7):
 
 
 def _valid_probe(row, title, content, material, preview) -> bool:
-    return bool(can_corroborate(material, body=preview or "", note_text=content) and row.material_evidence.strip()
-                and compute_note_hash(title, content) == row.note_content_hash
-                and sanitize_socratic_probe(row.socratic_probe))
+    note_source = f"{title or ''}\n{content or ''}"
+    mat_text = preview or ""
+    if not (
+        can_corroborate(material, body=mat_text, note_text=content)
+        and row.material_evidence
+        and row.material_evidence.strip()
+        and compute_note_hash(title, content) == row.note_content_hash
+        and sanitize_socratic_probe(row.socratic_probe)
+    ):
+        return False
+    if row.note_excerpt and not _quote_grounded_in_text(note_source, row.note_excerpt):
+        return False
+    if not _quote_grounded_in_text(mat_text, row.material_evidence):
+        return False
+    return True
+
+
+async def _valid_probe_live(db: AsyncSession, row, title, content, material, preview) -> bool:
+    """Re-verify note quote, material quote, and source version against live DB content.
+
+    Catches same-second material edits (where ``updated_at == created_at``), fabricated
+    quotes, and multi-chapter books whose body resides in ``Chapter.content``.
+    """
+    live_body = preview or ""
+    if not live_body or not _quote_grounded_in_text(live_body, row.material_evidence):
+        mat_row = await db.get(Material, int(row.material_id)) if row.material_id else None
+        if mat_row is None or int(mat_row.user_id) != int(row.user_id):
+            return False
+        live_body = await _load_material_body(db, mat_row)
+    return _valid_probe(row, title, content, material, live_body)
+
+
+async def get_recoverable_note_probe(
+    db: AsyncSession,
+    user_id: int,
+    probe_id: int,
+    *,
+    now: datetime | None = None,
+    max_age_days: int = 7,
+) -> Optional[NoteDiagnosisRecord]:
+    """Fetch a single live-verified ``probe_ready`` or unanswered ``surfaced`` probe for explicit resume."""
+    moment = to_db_utc(now) if now else utc_now_db()
+    pref = await db.get(CoachPreference, user_id)
+    if pref and (not pref.enabled or not pref.sleep_consolidation_enabled or not pref.ai_judgement_enabled):
+        return None
+    result = (
+        await db.execute(
+            _valid_probe_query(user_id, moment, max_age_days)
+            .where(
+                NoteDiagnosisRecord.id == int(probe_id),
+                NoteDiagnosisRecord.status.in_(("probe_ready", "surfaced")),
+            )
+            .execution_options(populate_existing=True)
+        )
+    ).one_or_none()
+    if not result:
+        return None
+    return result[0] if await _valid_probe_live(db, *result) else None
 
 
 async def _locked_probe(db, user_id, probe_id, now):
     await lock_user_mutation(db, user_id)
+    pref = await db.get(CoachPreference, user_id)
+    if pref and (not pref.enabled or not pref.sleep_consolidation_enabled or not pref.ai_judgement_enabled):
+        return None
     result = (await db.execute(_valid_probe_query(user_id, now).where(NoteDiagnosisRecord.id == probe_id)
                                .execution_options(populate_existing=True))).one_or_none()
-    return result[0] if result and _valid_probe(*result) else None
+    return result[0] if result and await _valid_probe_live(db, *result) else None
 
 
 async def update_note_probe_status(
@@ -861,32 +974,122 @@ def _in_nightly_window(now_utc: datetime, tz_name: Optional[str]) -> bool:
     return local_hour >= NIGHTLY_START_HOUR or local_hour < NIGHTLY_END_HOUR
 
 
+NIGHTLY_ROTATION_CURSOR_KEY = "nightly_note_diagnosis_cursor_uid"
+
+
 async def run_nightly_note_diagnosis_cycle(
     session_maker,
     *,
     now_utc: Optional[datetime] = None,
     ignore_window: bool = False,
-) -> dict[str, int]:
-    """扫描所有近期编辑过笔记的用户，在其本地夜间静默窗口执行后台复盘诊断。"""
+    batch_limit: int = 50,
+    after_user_id: Optional[int] = None,
+) -> dict[str, Any]:
+    """按资格与轮转游标扫描近期有未处理版本笔记的用户，已处理版本不占待选名额。"""
     moment = now_utc or utc_now_db()
     since = moment - timedelta(hours=48)
+    cap = max(1, int(batch_limit))
     users_checked = 0
     total_scanned = 0
     total_probes = 0
+    considered_user_ids: list[int] = []
 
     async with session_maker() as db:
-        user_ids = list(
-            (
-                await db.scalars(
-                    select(Note.user_id)
-                    .where(or_(Note.updated_at >= since, Note.created_at >= since))
-                    .distinct()
-                    .limit(50)
+        cursor_uid = 0
+        if after_user_id is not None:
+            cursor_uid = max(0, int(after_user_id))
+        else:
+            cursor_row = await db.get(SystemSetting, NIGHTLY_ROTATION_CURSOR_KEY)
+            if cursor_row is not None and str(cursor_row.value or "").strip().isdigit():
+                cursor_uid = int(str(cursor_row.value).strip())
+
+        # Load recent active notes belonging to active users + coach preferences.
+        note_rows = (
+            await db.execute(
+                select(
+                    Note.id,
+                    Note.user_id,
+                    Note.title,
+                    Note.content,
+                    CoachPreference.enabled,
+                    CoachPreference.sleep_consolidation_enabled,
+                    CoachPreference.ai_judgement_enabled,
+                    CoachPreference.time_zone,
                 )
-            ).all()
+                .join(User, User.id == Note.user_id)
+                .outerjoin(CoachPreference, CoachPreference.user_id == Note.user_id)
+                .where(
+                    User.is_active.is_(True),
+                    or_(Note.updated_at >= since, Note.created_at >= since),
+                    or_(Note.source_sync_state.is_(None), Note.source_sync_state == "active"),
+                    func.length(Note.content) >= MIN_NOTE_CHARS,
+                )
+                .order_by(Note.user_id.asc(), Note.updated_at.desc(), Note.id.desc())
+            )
+        ).all()
+
+        # Filter by eligibility and local nightly window BEFORE taking the batch slice.
+        candidate_notes_by_uid: dict[int, list[tuple[int, str]]] = {}
+        candidate_note_ids: list[int] = []
+        for nid, uid, n_title, n_content, pref_en, pref_sleep, pref_ai, pref_tz in note_rows:
+            text_clean = str(n_content or "").strip()
+            if len(text_clean) < MIN_NOTE_CHARS:
+                continue
+            if pref_en is False or pref_sleep is False or pref_ai is False:
+                continue
+            tz_name = str(pref_tz or "Asia/Shanghai").strip() or "Asia/Shanghai"
+            if not ignore_window and not _in_nightly_window(moment, tz_name):
+                continue
+            uid_int = int(uid)
+            bucket = candidate_notes_by_uid.setdefault(uid_int, [])
+            if len(bucket) < 5:
+                bucket.append((int(nid), compute_note_hash(n_title, text_clean)))
+                candidate_note_ids.append(int(nid))
+
+        # Exclude already-diagnosed (user_id, note_id, note_content_hash) versions so
+        # already-processed accounts never consume candidate slots.
+        processed_keys: set[tuple[int, int, str]] = set()
+        if candidate_note_ids:
+            # Query in bounded chunks to stay well below SQLite's bind parameter limit.
+            for offset in range(0, len(candidate_note_ids), 400):
+                chunk = candidate_note_ids[offset : offset + 400]
+                diag_rows = (
+                    await db.execute(
+                        select(
+                            NoteDiagnosisRecord.user_id,
+                            NoteDiagnosisRecord.note_id,
+                            NoteDiagnosisRecord.note_content_hash,
+                        ).where(NoteDiagnosisRecord.note_id.in_(chunk))
+                    )
+                ).all()
+                for d_uid, d_nid, d_hash in diag_rows:
+                    processed_keys.add((int(d_uid), int(d_nid), str(d_hash)))
+
+        eligible_uids = sorted(
+            uid
+            for uid, pairs in candidate_notes_by_uid.items()
+            if any((uid, nid, chash) not in processed_keys for nid, chash in pairs)
         )
 
-    for uid in user_ids:
+        # Round-robin rotation strictly after cursor_uid, wrapping to start if needed.
+        if eligible_uids:
+            after = [uid for uid in eligible_uids if uid > cursor_uid]
+            before = [uid for uid in eligible_uids if uid <= cursor_uid]
+            rotated = after + before
+            considered_user_ids = rotated[:cap]
+            next_cursor = considered_user_ids[-1] if considered_user_ids else 0
+        else:
+            next_cursor = 0
+
+        if after_user_id is None:
+            cursor_row = await db.get(SystemSetting, NIGHTLY_ROTATION_CURSOR_KEY)
+            if cursor_row is None:
+                db.add(SystemSetting(key=NIGHTLY_ROTATION_CURSOR_KEY, value=str(next_cursor)))
+            else:
+                cursor_row.value = str(next_cursor)
+            await db.commit()
+
+    for uid in considered_user_ids:
         try:
             async with session_maker() as db:
                 tz_name = await _diagnosis_zone(db, int(uid))
@@ -906,6 +1109,8 @@ async def run_nightly_note_diagnosis_cycle(
 
     return {
         "users_checked": users_checked,
+        "users_considered": len(considered_user_ids),
+        "considered_user_ids": considered_user_ids,
         "notes_scanned": total_scanned,
         "probes_created": total_probes,
     }

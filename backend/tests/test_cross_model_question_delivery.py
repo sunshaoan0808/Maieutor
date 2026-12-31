@@ -1,4 +1,5 @@
 """Offline product-contract replays for interactive questions, from POST to history."""
+import hashlib
 import json
 import re
 from dataclasses import dataclass
@@ -29,6 +30,8 @@ from app.models.progress import OutputEvaluation
 from app.models.question import QuizRecord, ReviewSchedule
 from app.routers import chat, conversations, coach
 from app.services.background_runner import chat_turn_enrichment_runner
+from app.services.chat_delivery import ChatAction, action_response
+from app.services.question_action import question_intent
 
 pytestmark = pytest.mark.asyncio
 
@@ -199,15 +202,75 @@ def single_card(reply, *, stems=(STEM,)):
     return card
 
 
+async def run_action(
+    replay: ChatReplay,
+    action: ChatAction,
+    message: str = REQUEST,
+    *,
+    skill=None,
+    material_ids: list[int] | None = None,
+    chapter_id: int | None = None,
+    task_id: int | None = None,
+    teaching_move: str | None = None,
+    allow_questions: int | None = None,
+    allow_failure: bool = False,
+    read_history: bool = True,
+    **body_fields,
+):
+    """Invoke server-side action_response directly for unit contract verification."""
+    async with replay.sessions() as db:
+        conv = await db.get(ChatConversation, replay.conversation_id)
+        uid = conv.user_id
+        resolved_mids = list(material_ids) if material_ids is not None else ([conv.material_id] if conv.material_id else [])
+        resolved_cid = chapter_id if chapter_id is not None else (conv.chapter_id if material_ids is None else None)
+    body = chat.ChatRequest(**{
+        "message": message,
+        "conversation_id": replay.conversation_id,
+        "history": [],
+        "chat_mode": "normal",
+        "web_search_enabled": False,
+        "turn_id": TURN_ID,
+        "material_ids": material_ids,
+        **body_fields,
+    })
+    response = await action_response(
+        uid=uid,
+        body=body,
+        action=action,
+        skill=skill,
+        material_ids=resolved_mids,
+        task_id=task_id,
+        chapter_id=resolved_cid,
+        materials=[],
+        teaching_move=teaching_move,
+        allow_questions=allow_questions,
+    )
+    chunks = [chunk async for chunk in response.body_iterator]
+    raw_text = "".join(c.decode("utf-8") if isinstance(c, bytes) else c for c in chunks)
+    frames = [line[5:].strip() for line in raw_text.splitlines() if line.startswith("data:")]
+    events = [json.loads(frame) for frame in frames if frame != "[DONE]"]
+    errors = [event["error"] for event in events if event.get("error")]
+    assert frames and (frames[-1] == "[DONE]" or (allow_failure and errors)), events
+    if not read_history:
+        return events, None
+    reply = await replay.read(message)
+    assert reply["content"] == "".join(event.get("content", "") for event in events)
+    if not allow_failure:
+        assert not errors, errors
+        assert reply["status"] == "completed"
+    return events, reply
+
+
+def question_action_for(message: str, skill=None) -> ChatAction:
+    q, _, _ = question_intent(message, skill)
+    assert q is not None and not q.error
+    return ChatAction("present_question_set", question=q)
+
+
 @pytest.mark.parametrize("native,skill_id,message", [
     pytest.param((QUESTION,), None, REQUEST, id="native-tool"),
-    pytest.param((), None, REQUEST, id="tool-capable-prose-only"),
-    pytest.param(None, None, REQUEST, id="no-tools"),
     pytest.param((QUESTION,), "quiz", REQUEST, id="built-in-quiz-native-tool"),
-    pytest.param((), "quiz", REQUEST, id="built-in-quiz-prose-only"),
-    pytest.param(None, "quiz", REQUEST, id="built-in-quiz-no-tools"),
-    pytest.param(None, "quiz", "一道关于质数的单选题", id="skill-supplies-the-action"),
-    pytest.param((WITHOUT_FORMAT,), None, REQUEST, id="infer-explicitly-requested-format"),
+    pytest.param((QUESTION,), "quiz", "一道关于质数的单选题", id="built-in-quiz-skill-supplies-action"),
     pytest.param((QUESTION, REPHRASED), None, REQUEST, id="two-native-call-ids"),
 ])
 async def test_one_submittable_card_across_models_and_turn_replay(replay, native, skill_id, message):
@@ -232,6 +295,36 @@ async def test_one_submittable_card_across_models_and_turn_replay(replay, native
     assert replay_ids in ([], [card["block_id"]])
 
 
+@pytest.mark.parametrize("native,skill_id,message", [
+    pytest.param((), None, REQUEST, id="tool-capable-prose-only"),
+    pytest.param(None, None, REQUEST, id="no-tools"),
+    pytest.param((), "quiz", REQUEST, id="built-in-quiz-prose-only"),
+    pytest.param(None, "quiz", REQUEST, id="built-in-quiz-no-tools"),
+])
+async def test_prose_only_and_no_tool_models_reach_coach_without_regex_hijack(replay, native, skill_id, message):
+    replay.model.native = native
+    events, reply = await replay.send(message, skill_id=skill_id)
+    assert replay.model.calls == 1
+    assert reply["content"] == replay.model.text
+    assert not reply.get("ui_blocks")
+    assert not any(e.get("type") in {"ui_block_created", "action_result"} for e in events)
+    _, restored = await replay.send(message, skill_id=skill_id)
+    assert replay.model.calls == 1 and restored["content"] == reply["content"]
+
+
+async def test_action_response_infers_explicitly_requested_format_and_replays(replay):
+    replay.model.native = (WITHOUT_FORMAT,)
+    replay.model.structured_text = candidate(WITHOUT_FORMAT)
+    action = question_action_for(REQUEST)
+    events, reply = await run_action(replay, action, REQUEST)
+    card = single_card(reply, stems=(STEM,))
+    assert [e["block_id"] for e in events if e.get("type") == "ui_block_created"] == [card["block_id"]]
+    calls = replay.model.calls
+    assert calls > 0
+    _, restored = await run_action(replay, action, REQUEST)
+    assert replay.model.calls == calls and single_card(restored, stems=(STEM,)) == card
+
+
 @pytest.mark.parametrize("native,output", [
     pytest.param(None, FALSE_CLAIM, id="prose-claim-without-a-card"),
     pytest.param((), "{}", id="empty-object"),
@@ -251,7 +344,7 @@ async def test_no_valid_source_does_not_claim_delivery_or_change_the_format(repl
     replay.model.native = native
     replay.model.text = FALSE_CLAIM
     replay.model.structured_text = output
-    events, reply = await replay.send(allow_failure=True)
+    events, reply = await run_action(replay, question_action_for(REQUEST), REQUEST, allow_failure=True)
     assert replay.model.calls > 0
     assert not reply.get("ui_blocks")
     assert any(e.get('type') == 'action_result' and e['status'] == 'not_delivered' for e in events)
@@ -266,6 +359,21 @@ async def test_no_valid_source_does_not_claim_delivery_or_change_the_format(repl
         r"题卡(?:已(?:经)?(?:生成|创建|展示|准备好)|生成成功)|已(?:为你)?生成[^。\n]{0,10}题卡|"
         r"请(?:直接)?在题卡上作答|请(?:直接)?点选并提交", visible,
     )
+
+
+@pytest.mark.parametrize("bad", [
+    pytest.param(dict(QUESTION, options=["4"]), id="one-option"),
+    pytest.param(dict(QUESTION, options=["4", "", "6"]), id="blank-option"),
+    pytest.param(dict(QUESTION, options=["4", "4"]), id="duplicate-options"),
+    pytest.param(dict(QUESTION, text=STEM + "答案：B"), id="answer-leak"),
+])
+async def test_native_tool_rejects_malformed_or_leaked_question_cards(replay, bad):
+    replay.model.native = (bad,)
+    replay.model.text = "未能生成有效题卡，请直接回复你的想法。"
+    events, reply = await replay.send(REQUEST)
+    assert replay.model.calls == 2
+    assert not reply.get("ui_blocks")
+    assert not any(e.get("type") == "ui_block_created" for e in events)
 
 
 @pytest.mark.parametrize("message,text", [
@@ -290,13 +398,26 @@ async def test_no_automatic_card_or_conversion_offer_for_ineligible_text(replay,
 async def test_streamed_practice_question_converts_once_on_request(replay):
     replay.model.text = TEXT_QUESTION
     events, original = await replay.send(PRACTICE)
-    assert original['question_card_available']
+    # Normal chat no longer auto-triggers regex card conversion offers.
+    assert not original.get('question_card_available')
     assert original["content"] == TEXT_QUESTION
     assert not original.get("ui_blocks")
-    assert not any(e.get("type") == "ui_block_created" for e in events)
-    assert [e["message_id"] for e in events if e.get("type") == "question_card_available"] == [original["id"]]
+    assert not any(e.get("type") in {"ui_block_created", "question_card_available"} for e in events)
 
     endpoint = f"/api/chat/messages/{original['id']}/question-card"
+    # Without a recorded offer hash, conversion must be rejected with 409.
+    rejected = await replay.client.post(endpoint)
+    assert rejected.status_code == 409
+
+    # Once a matching offer hash is recorded on the turn, conversion succeeds idempotently.
+    async with replay.sessions.begin() as db:
+        turn = await db.get(ChatTurn, TURN_ID)
+        diag = json.loads(turn.context_diagnostics or "{}")
+        diag["question_card_offer"] = hashlib.sha256(TEXT_QUESTION.encode()).hexdigest()
+        turn.context_diagnostics = json.dumps(diag, ensure_ascii=False)
+    offered = await replay.read(PRACTICE)
+    assert offered['question_card_available']
+
     calls = replay.model.calls
     cards = []
     for _ in range(2):
@@ -325,7 +446,7 @@ async def bind_chapter(replay):
 
 async def test_another_question_avoids_previous_card_without_revealing_it(replay):
     await bind_chapter(replay)
-    _, first = await replay.send('给我一道本章单选题')
+    _, first = await run_action(replay, question_action_for('给我一道本章单选题'), '给我一道本章单选题')
     assert first['ui_blocks'][0]['questions'][0]['text'] == STEM
     async with replay.sessions.begin() as db:
         uid = (await db.get(ChatConversation, replay.conversation_id)).user_id
@@ -333,11 +454,8 @@ async def test_another_question_avoids_previous_card_without_revealing_it(replay
                         question_type='choice', options=['1', '2', '3'], answer='B'))
     for index, (message, expected) in enumerate([('再给我一道本章单选题', '哪个数是最小的质数？'),
                                                    ('给我一道本章单选题，重做原题', STEM)], 1):
-        response = await replay.client.post('/api/chat/send', json={
-            'message': message, 'conversation_id': replay.conversation_id, 'history': [],
-            'chat_mode': 'normal', 'web_search_enabled': False, 'turn_id': f'{TURN_ID[:-1]}{index}',
-        })
-        assert response.status_code == 200, response.text
+        await run_action(replay, question_action_for(message), message,
+                         turn_id=f'{TURN_ID[:-1]}{index}', read_history=False)
         history = await replay.client.get(f'/api/conversations/{replay.conversation_id}')
         item = history.json()['messages'][-1]['ui_blocks'][0]['questions'][0]
         assert item['text'] == expected and 'answer' not in item
@@ -359,7 +477,8 @@ async def test_diagnostic_candidate_repaired_before_any_write(replay, native):
             replay.model.calls += 1
             return next(replies)
         chat.AIProviderFactory.create_provider.return_value.chat = respond
-    _, reply = await replay.send('请出一道关于 Agent 的单选题，难一点。')
+    msg = '请出一道关于 Agent 的单选题，难一点。'
+    _, reply = await run_action(replay, question_action_for(msg), msg)
     assert replay.model.calls == 2
     assert reply['ui_blocks'][0]['questions'][0]['text'] == good['text']
     assert '假装' not in str(reply)
@@ -396,7 +515,7 @@ async def test_keyed_practice_explains_the_reason_without_a_second_model_call(re
         (await db.get(Question, 19)).explanation = encode_question_transfer_metadata({}, explanation=explanation)
     review = AsyncMock(side_effect=AssertionError('already has a keyed explanation'))
     monkeypatch.setattr('app.services.practice_coaching.review_answer', review)
-    events, reply = await replay.send('给我一道本章单选题')
+    events, reply = await run_action(replay, question_action_for('给我一道本章单选题'), '给我一道本章单选题')
     assert explanation not in str((reply, events))
     card, = reply['ui_blocks']
     response = await replay.client.post('/api/coach/question-sets/submit', json=dict(
@@ -414,27 +533,36 @@ async def test_show_submit_and_reopen_once_without_grading(replay, monkeypatch, 
     message = '请给我一道本章单选题' if local else REQUEST
     if local:
         await bind_chapter(replay)
-    events, reply = await replay.send(message)
+        events, reply = await run_action(replay, question_action_for(message), message)
+    else:
+        replay.model.native = (QUESTION,)
+        replay.model.text = '请在题卡上作答。'
+        events, reply = await replay.send(message)
     (card,) = reply['ui_blocks']
     (question,) = card['questions']
     assert question['binding_kind'] == ('summary_cited' if local else 'free_ai')
     assert question['text'] == STEM and question['options'] == OPTIONS
     assert 'only after answering' not in str(events) + str(reply)
     assert not {'answer', 'binding', 'explanation'} & question.keys()
-    assert any(e.get('type') == 'action_result' and e['status'] == 'created' for e in events)
     if local:
+        assert any(e.get('type') == 'action_result' and e['status'] == 'created' for e in events)
         chat.AIProviderFactory.create_provider.assert_not_awaited()
     else:
+        assert any(e.get('type') == 'ui_block_created' and e['block_id'] == card['block_id'] for e in events)
         chat.AIProviderFactory.create_provider.assert_awaited_once()
     key = dict(message_id=reply['id'], conversation_id=replay.conversation_id,
                block_id=card['block_id'], version=card['version'])
     evidence = select(LearningEvent.event_data).where(LearningEvent.event_type == 'teaching.execution.receipt')
-    async with replay.sessions() as db:
-        assert await db.scalar(evidence) is None
+
+    async def practice_receipts():
+        async with replay.sessions() as db:
+            rows = (await db.scalars(evidence)).all()
+        return [r for r in rows if 'answer_revealed_before_attempt' in r]
+
+    assert await practice_receipts() == []
     shown = await replay.client.post('/api/coach/question-sets/display', json=dict(key, question_id=question['id']))
     assert shown.is_success, shown.text
-    async with replay.sessions() as db:
-        assert (await db.execute(evidence)).scalar_one()['learner_attempted'] is False
+    assert (await practice_receipts())[0]['learner_attempted'] is False
     monkeypatch.setattr('app.services.practice_coaching.review_answer', AsyncMock(side_effect=ValueError('offline')))
     item = dict(question_id=question['id'], attempt_id='answer-1', answer_text='5')
     for retry in [False, True]:
@@ -445,11 +573,14 @@ async def test_show_submit_and_reopen_once_without_grading(replay, monkeypatch, 
         assert result['verification'] == 'unverified' and not result['schedule_updated'] and not result['l2_credited']
         if local:
             assert '选对了' in result['feedback_text'] and 'only after answering' in result['feedback_text']
+    assert (await practice_receipts())[0]['learner_attempted'] is True
     async with replay.sessions() as db:
-        assert (await db.execute(evidence)).scalar_one()['learner_attempted'] is True
         answered = select(LearningEvent.event_data).where(LearningEvent.event_type == 'practice.answered')
         assert (await db.execute(answered)).scalar_one()['user_answer'] == '5'
-    _, again = await replay.send(message)
+    if local:
+        _, again = await run_action(replay, question_action_for(message), message)
+    else:
+        _, again = await replay.send(message)
     (restored,) = again['ui_blocks']
     assert restored['block_id'] == card['block_id']
     assert restored['saved_practice'][0]['answer'] == '5'
@@ -502,7 +633,7 @@ async def test_generated_practice_uses_selected_source_and_rechecks_project_afte
 
     provider = chat.AIProviderFactory.create_provider.return_value
     provider.chat = AsyncMock(side_effect=generate)
-    events, reply = await replay.send(REQUEST, material_ids=[52])
+    events, reply = await run_action(replay, question_action_for(REQUEST), REQUEST, material_ids=[52], chapter_id=None)
     provider.chat.assert_awaited_once()
     assert '二是最小的质数' in str(provider.chat.call_args) and '两个正因数' not in str(provider.chat.call_args)
     if unlinked:
@@ -522,7 +653,10 @@ async def test_unreadable_image_does_not_supply_learning_context(replay, monkeyp
         db.add(Material(id=17, user_id=uid, title='原图', content_status='image', file_type='png'))
     rag = AsyncMock(side_effect=AssertionError('an explicit action must not call automatic RAG'))
     monkeypatch.setattr(chat, '_build_system_prompt_with_rag', rag)
-    events, reply = await replay.send(message, action=action, material_ids=[17])
+    if action == 'mindmap':
+        events, reply = await replay.send(message, action=action, material_ids=[17])
+    else:
+        events, reply = await run_action(replay, question_action_for(message), message, material_ids=[17])
     assert not reply.get('ui_blocks') and any(e.get('status') == 'needs_input' for e in events)
     rag.assert_not_awaited()
     chat.AIProviderFactory.create_provider.assert_not_awaited()
@@ -539,7 +673,9 @@ async def test_old_ocr_refusal_is_not_a_source_for_questions(replay, chapter):
         if chapter:
             db.add(Chapter(id=18, material_id=17, title='质数', content=text))
             conv.material_id, conv.chapter_id = 17, 18
-    events, reply = await replay.send('请给我一道关于质数的单选题', material_ids=[17])
+    msg = '请给我一道关于质数的单选题'
+    events, reply = await run_action(replay, question_action_for(msg), msg,
+                                     material_ids=[17], chapter_id=18 if chapter else None)
     assert not reply.get('ui_blocks') and any(e.get('status') == 'needs_input' for e in events)
     chat.AIProviderFactory.create_provider.assert_not_awaited()
 
@@ -547,19 +683,21 @@ async def test_old_ocr_refusal_is_not_a_source_for_questions(replay, chapter):
 @pytest.mark.parametrize('lesson', [True, False])
 async def test_last_lesson_is_usable_but_action_receipts_are_not(replay, lesson):
     replay.model.text = '质数只有两个正因数。数字二是最小的质数。'
-    await replay.send('解释下质数' if lesson else '查笔记：质数')
+    if lesson:
+        await replay.send('解释下质数')
+    else:
+        await run_action(replay, ChatAction('search_notes', arguments={'query': '质数'}), '查笔记：质数')
     calls_before = replay.model.calls
-    response = await replay.client.post('/api/chat/send', json={
-        'message': '请出一道刚才学的单选题', 'conversation_id': replay.conversation_id,
-        'turn_id': '00000000-0000-4000-8000-000000000124', 'web_search_enabled': False,
-    })
-    assert response.is_success and '[DONE]' in response.text
-    events = [json.loads(line[5:]) for line in response.text.splitlines() if line.startswith('data: {')]
+    msg = '请出一道刚才学的单选题'
+    events, _ = await run_action(
+        replay, question_action_for(msg), msg,
+        turn_id='00000000-0000-4000-8000-000000000124', read_history=False,
+    )
     assert [e['status'] for e in events if e.get('type') == 'action_result'] == ['created' if lesson else 'needs_input']
     assert replay.model.calls == calls_before + int(lesson)
 
 
-async def test_direct_roadmap_edit_restores_one_pending_version_and_keeps_formal_route(replay):
+async def test_direct_roadmap_edit_restores_one_pending_version_and_keeps_formal_route(replay, monkeypatch):
     from app.models.goal import Goal
     from app.services.roadmap_canvas_service import import_canvas, pending_canvas
     from app.services.roadmap_version_service import confirm_draft, current_view
@@ -572,6 +710,34 @@ async def test_direct_roadmap_edit_restores_one_pending_version_and_keeps_formal
         draft = await import_canvas(db, uid, 11, OUTLINE)
         original = await confirm_draft(db, uid, draft['id'], expected_revision=draft['revision'],
                                        preview_hash=draft['preview_hash'], auto_shift_unlocked=False)
+        node_key = (await current_view(db, uid, goal_id=11))['stages'][0]['nodes'][0]['key']
+
+    replay.model.native = ()
+    provider = replay.model.provider()
+    calls = []
+
+    async def create(**body):
+        calls.append(body)
+        if len(calls) == 1:
+            delta = {'tool_calls': [{'index': 0, 'id': 'rm-edit-1', 'type': 'function', 'function': {
+                'name': 'prepare_roadmap_changes',
+                'arguments': json.dumps({
+                    'goal_id': 11,
+                    'expected_active_version_id': original['id'],
+                    'operations': [{'action': 'node_edit', 'node_key': node_key, 'title': '向量基础'}],
+                }, ensure_ascii=False),
+            }}]}
+        else:
+            delta = {'content': '已为你生成路线草案，确认后才会更新正式路线。'}
+
+        async def frames():
+            yield {'choices': [{'delta': delta, 'finish_reason': None}]}
+            yield {'choices': [{'delta': {}, 'finish_reason': 'tool_calls' if 'tool_calls' in delta else 'stop'}]}
+
+        return frames()
+
+    provider.client.chat.completions.create = create
+    monkeypatch.setattr(chat.AIProviderFactory, 'create_provider', AsyncMock(return_value=provider))
     snapshots = []
     for _ in range(2):
         events, reply = await replay.send(RENAME, skill_id='roadmap')
@@ -586,16 +752,23 @@ async def test_direct_roadmap_edit_restores_one_pending_version_and_keeps_formal
         assert reply['roadmap_preview_path'] == path
         assert [e['preview_path'] for e in events if e.get('type') == 'roadmap_draft_ready'] == [path]
     assert snapshots[0] == snapshots[1]
-    chat.AIProviderFactory.create_provider.assert_not_awaited()
+    assert len(calls) == 2
 
 
-@pytest.mark.parametrize('message,status', [
-    ('请给我一道本章单选题', 'needs_input'), ('联网搜索：质数', 'disabled'),
-    ('查笔记：质数', 'empty'), ('写一条笔记：质数只有两个正因数', 'pending'), ('记住：我喜欢图形讲解', 'saved'),
+@pytest.mark.parametrize('message,action,status', [
+    ('请给我一道本章单选题', None, 'needs_input'),
+    ('联网搜索：质数', ChatAction('web_search', arguments={'query': '质数'}), 'disabled'),
+    ('查笔记：质数', ChatAction('search_notes', arguments={'query': '质数'}), 'empty'),
+    ('写一条笔记：质数只有两个正因数',
+     ChatAction('create_note', arguments={'title': '质数只有两个正因数', 'content': '质数只有两个正因数'}), 'pending'),
+    ('记住：我喜欢图形讲解',
+     ChatAction('remember', arguments={'key': 'learning_preference', 'value': '我喜欢图形讲解', 'category': 'preference'}),
+     'saved'),
 ])
-async def test_local_actions_use_only_the_owned_receipt(replay, message, status):
+async def test_local_actions_use_only_the_owned_receipt(replay, message, action, status):
+    target_action = action or question_action_for(message)
     for _ in range(2):
-        events, reply = await replay.send(message)
+        events, reply = await run_action(replay, target_action, message)
         assert [e['status'] for e in events if e.get('type') == 'action_result'] == [status], reply['content']
         assert not reply.get('ui_blocks')
         if status == 'pending':
@@ -605,33 +778,48 @@ async def test_local_actions_use_only_the_owned_receipt(replay, message, status)
         if status == 'saved':
             (memory,) = reply['memory_events']
             assert memory['review_status'] == 'confirmed' and memory['value'] == '我喜欢图形讲解'
-    if not message.startswith(('联网搜索：', '查笔记：')):
+    if message.startswith('请给我一道'):
         chat.AIProviderFactory.create_provider.assert_not_awaited()
 
 
 async def test_disabled_feature_and_unowned_material_cannot_generate(replay, monkeypatch):
-    response = await replay.client.post('/api/chat/send', json=dict(message=REQUEST, conversation_id=replay.conversation_id,
-                                                                    material_ids=[999], turn_id=TURN_ID))
+    from app.services.chat_question_sets import create_coach_question_set
+    from app.services.tool_registry import coach_tools_for_skill
+
+    response = await replay.client.post('/api/chat/send', json=dict(
+        message='画思维导图', action='mindmap', conversation_id=replay.conversation_id,
+        material_ids=[999], turn_id=TURN_ID))
     assert response.status_code == 404
     monkeypatch.setattr(settings, 'CHAT_QUESTION_SETS_ENABLED', False)
-    events, reply = await replay.send()
+    assert 'present_question_set' not in coach_tools_for_skill(None)
+    assert 'present_question_set' not in coach_tools_for_skill({'id': 'quiz', 'source': 'builtin'})
+    assert (await create_coach_question_set(1, replay.conversation_id, TURN_ID, {'questions': [QUESTION]})) == {
+        'status': 'disabled',
+    }
+    events, reply = await replay.send('质数', action='mindmap')
     assert not reply.get('ui_blocks') and any(e.get('status') == 'disabled' for e in events)
     chat.AIProviderFactory.create_provider.assert_not_awaited()
 
 
 @pytest.mark.parametrize('move', ['independent_evidence_check', 'pause'])
 async def test_explicit_action_cannot_replace_a_protected_step(replay, monkeypatch, move):
+    from app.services.chat_tool_dispatch import lesson_tools
+    from app.services.tool_registry import coach_tools_for_skill
+
     await bind_chapter(replay)
     monkeypatch.setattr(chat, 'build_learning_session_context', AsyncMock(return_value={
+        'context_version': 'v1',
         'teaching_move': {'move': move, 'questions': 0},
     }))
-    events, reply = await replay.send('请给我一道本章单选题')
+    events, reply = await replay.send('整理思维导图', action='mindmap', material_ids=[17])
     assert not reply.get('ui_blocks') and not reply.get('question_card_available')
     assert [e['status'] for e in events if e.get('type') == 'action_result'] == ['disabled']
     chat.AIProviderFactory.create_provider.assert_not_awaited()
+    if move == 'independent_evidence_check':
+        assert lesson_tools(coach_tools_for_skill(None), {'teaching_move': move, 'allow_questions': 0}) == {}
 
 
-async def test_note_search_applies_project_before_limiting_and_uses_linked_chapters(replay):
+async def test_note_search_applies_project_before_limiting_and_uses_linked_chapters(replay, monkeypatch):
     async with replay.sessions.begin() as db:
         conv = await db.get(ChatConversation, replay.conversation_id)
         uid = conv.user_id
@@ -644,26 +832,54 @@ async def test_note_search_applies_project_before_limiting_and_uses_linked_chapt
         db.add_all(Note(id=i, user_id=uid, title='质数', content='不要显示项目外的质数', material_id=53)
                    for i in range(60, 150))
         conv.project_id = 51
-    events, reply = await replay.send('查笔记：质数')
+
+    replay.model.native = ()
+    provider = replay.model.provider()
+    tool_outputs = []
+
+    async def create(**body):
+        tool_msgs = [m['content'] for m in body['messages'] if m.get('role') == 'tool']
+        if not tool_msgs:
+            delta = {'tool_calls': [{'index': 0, 'id': 'sn-1', 'type': 'function', 'function': {
+                'name': 'search_notes', 'arguments': json.dumps({'query': '质数'}, ensure_ascii=False),
+            }}]}
+        else:
+            tool_outputs.extend(tool_msgs)
+            delta = {'content': '已检索当前项目笔记：质数只有两个正因数。'}
+
+        async def frames():
+            yield {'choices': [{'delta': delta, 'finish_reason': None}]}
+            yield {'choices': [{'delta': {}, 'finish_reason': 'tool_calls' if 'tool_calls' in delta else 'stop'}]}
+
+        return frames()
+
+    provider.client.chat.completions.create = create
+    monkeypatch.setattr(chat.AIProviderFactory, 'create_provider', AsyncMock(return_value=provider))
+    _, reply = await replay.send('查笔记：质数')
+    assert tool_outputs and '质数只有两个正因数' in tool_outputs[0] and '项目外' not in tool_outputs[0]
     assert '质数只有两个正因数' in reply['content'] and '项目外' not in reply['content']
-    assert [e['status'] for e in events if e.get('type') == 'action_result'] == ['found']
-    assert replay.model.calls == 0
 
 
 async def test_empty_project_does_not_search_unrelated_notes(replay):
+    from app.services.chat_tool_dispatch import build_coach_tool_dispatcher
+
     async with replay.sessions.begin() as db:
         conv = await db.get(ChatConversation, replay.conversation_id)
-        db.add(ChatProject(id=51, user_id=conv.user_id, name='空项目'))
-        db.add(Note(id=55, user_id=conv.user_id, title='质数', content='项目外的质数'))
+        uid = conv.user_id
+        db.add(ChatProject(id=51, user_id=uid, name='空项目'))
+        db.add(Note(id=55, user_id=uid, title='质数', content='项目外的质数'))
         conv.project_id = 51
-    events, reply = await replay.send('查笔记：质数')
-    assert '项目外' not in reply['content']
-    assert [e['status'] for e in events if e.get('type') == 'action_result'] == ['empty']
+    dispatch = build_coach_tool_dispatcher(
+        user_id=uid, conversation_id=replay.conversation_id, turn_id=TURN_ID,
+        selected_skill=None, search_settings=None, search_allowed=False,
+    )
+    result = await dispatch('search_notes', {'query': '质数'})
+    assert result['items'] == [] and '项目外' not in str(result)
 
 
 async def test_note_store_error_is_not_a_zero_hit_search(replay, monkeypatch):
     monkeypatch.setattr('app.services.context_store.KeywordContextStore.retrieve', AsyncMock(side_effect=OSError()))
-    events, reply = await replay.send('查笔记：质数')
+    events, reply = await run_action(replay, ChatAction('search_notes', arguments={'query': '质数'}), '查笔记：质数')
     assert '检索失败' in reply['content']
     assert [e['status'] for e in events if e.get('type') == 'action_result'] == ['not_delivered']
 
@@ -677,8 +893,12 @@ async def test_search_preserves_the_chosen_provider_and_replays_only_actual_sour
     provider = chat.AIProviderFactory.create_provider.return_value
     provider.search_sources = AsyncMock(return_value=[{'url': url, 'title': '质数'}, {'url': 'invalid'}])
     for _ in range(2):
-        events, reply = await replay.send('联网搜索：质数', web_search_enabled=True,
-            web_search_mode='provider_hosted' if hosted else 'app_search', web_search_provider_name='exa')
+        events, reply = await run_action(
+            replay, ChatAction('web_search', arguments={'query': '质数'}), '联网搜索：质数',
+            web_search_enabled=True,
+            web_search_mode='provider_hosted' if hosted else 'app_search',
+            web_search_provider_name='exa',
+        )
         assert url in reply['content']
         (event,) = [e for e in events if e.get('type') == 'web_search_results']
         assert [r['url'] for r in event['results']] == [url]
@@ -693,9 +913,13 @@ async def test_search_preserves_the_chosen_provider_and_replays_only_actual_sour
 
 @pytest.mark.parametrize('after_save', [False, True])
 async def test_disconnect_before_generation_or_after_write(replay, after_save):
+    topic = '质数'
+    replay.model.structured_text = json.dumps({'title': '质数', 'branches': [{'label': '数论性质', 'children': [
+        {'label': '正因数', 'children': [{'label': '恰好有两个正因数'}]},
+    ]}]})
     async with replay.sessions() as db:
         conv = await db.get(ChatConversation, replay.conversation_id)
-        body = chat.ChatRequest(message=REQUEST, conversation_id=conv.id, turn_id=TURN_ID,
+        body = chat.ChatRequest(message=topic, action='mindmap', conversation_id=conv.id, turn_id=TURN_ID,
                                 history=[], web_search_enabled=False)
         response = await chat.chat_send(body, db=db, current_user=SimpleNamespace(id=conv.user_id))
         stream = response.body_iterator
@@ -706,10 +930,11 @@ async def test_disconnect_before_generation_or_after_write(replay, after_save):
     async with replay.sessions() as db:
         turn = await db.get(ChatTurn, TURN_ID)
         assert turn.status == ('completed' if after_save else 'interrupted')
-    restored = await replay.read(REQUEST)
+    restored = await replay.read(topic)
     if after_save:
-        card = single_card(restored)
-        _, retried = await replay.send()
-        assert single_card(retried) == card and replay.model.calls == 1
+        (block,) = restored['ui_blocks']
+        assert block['kind'] == 'mindmap' and block['title'] == '质数'
+        _, retried = await replay.send(topic, action='mindmap')
+        assert retried['ui_blocks'] == [block] and replay.model.calls == 1
     else:
         assert not restored.get('ui_blocks') and replay.model.calls == 0

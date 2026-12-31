@@ -6,6 +6,10 @@ export const MAP_TOP = 100
 const STAGE_HEADER_PAD = 96
 const STAGE_BOTTOM_PAD = 68
 const STAGE_GAP = 32
+export const COMPACT_STAGE_HEADER_PAD = 128
+export const COMPACT_MAP_STEP_Y = 142
+export const COMPACT_STAGE_BOTTOM_PAD = 76
+export const COMPACT_STAGE_GAP = 40
 
 export interface MapPoint {
   key: string
@@ -86,6 +90,10 @@ function buildContourPath(y: number, height: number, insetX: number, insetY: num
 export function layoutRoadmap(stages: RoadmapStage[], options?: RoadmapLayoutOptions): RoadmapMapLayout {
   const compact = options?.compact === true
   const centerX = Math.round(MAP_WIDTH / 2)
+  const stageHeaderPad = compact ? COMPACT_STAGE_HEADER_PAD : STAGE_HEADER_PAD
+  const stepY = compact ? COMPACT_MAP_STEP_Y : MAP_STEP_Y
+  const stageBottomPad = compact ? COMPACT_STAGE_BOTTOM_PAD : STAGE_BOTTOM_PAD
+  const stageGap = compact ? COMPACT_STAGE_GAP : STAGE_GAP
   const points: MapPoint[] = []
   const bands: MapBand[] = []
   let cursorY = 20
@@ -104,12 +112,12 @@ export function layoutRoadmap(stages: RoadmapStage[], options?: RoadmapLayoutOpt
         stageIndex,
         globalIndex,
         x: compact ? centerX : curveX(globalIndex),
-        y: bandY + STAGE_HEADER_PAD + localIndex * MAP_STEP_Y,
+        y: bandY + stageHeaderPad + localIndex * stepY,
       })
     }
     const count = points.length - beginning
     if (count > 0) {
-      const bandHeight = STAGE_HEADER_PAD + (count - 1) * MAP_STEP_Y + STAGE_BOTTOM_PAD
+      const bandHeight = stageHeaderPad + (count - 1) * stepY + stageBottomPad
       const masteredCount = stage.nodes.filter(n => n.status === 'mastered').length
       const activeCount = stage.nodes.filter(n => n.status === 'learning' || n.status === 'needs_validation').length
       const territory: MapBandTerritory =
@@ -132,7 +140,7 @@ export function layoutRoadmap(stages: RoadmapStage[], options?: RoadmapLayoutOpt
         outerContour: buildContourPath(bandY, bandHeight, 0, 2, stageIndex + 1),
         innerContour: buildContourPath(bandY, bandHeight, 14, 10, stageIndex + 3.4),
       })
-      cursorY = bandY + bandHeight + STAGE_GAP
+      cursorY = bandY + bandHeight + stageGap
     }
   }
 
