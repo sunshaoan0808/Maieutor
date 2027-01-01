@@ -341,3 +341,44 @@ it('opens Pomodoro mini-timer popover with countdown, presets, Start/Pause/Resum
   const resumeBtn = [...dialog.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent?.includes('继续'))!
   expect(resumeBtn).not.toBeNull()
 })
+
+it('focuses the task input on open, restores focus to its trigger on Escape, and ignores IME Escape', async () => {
+  await mount()
+  const trigger = railButton('今日任务')!
+  await act(async () => { trigger.click() })
+  const dialog = host.querySelector('[role="dialog"][aria-label="今日任务"]')!
+  const input = dialog.querySelector<HTMLInputElement>('input[type="text"]')!
+  expect(document.activeElement).toBe(input)
+
+  // 输入法组词时的 Escape 只取消候选框，不应收起面板。
+  input.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }))
+  await act(async () => { document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })) })
+  expect(host.querySelector('[role="dialog"][aria-label="今日任务"]')).not.toBeNull()
+  input.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true }))
+
+  await act(async () => { document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })) })
+  expect(host.querySelector('[role="dialog"]')).toBeNull()
+  expect(document.activeElement).toBe(trigger)
+
+  // 键盘可达：打开后可用按钮关闭，并回到触发按钮。
+  await act(async () => { trigger.click() })
+  const close = host.querySelector<HTMLButtonElement>('[role="dialog"] button[aria-label="收起面板"]')!
+  await act(async () => { close.click() })
+  expect(host.querySelector('[role="dialog"]')).toBeNull()
+  expect(document.activeElement).toBe(trigger)
+})
+
+it('auto-collapses the popover on outside pointerdown without stealing focus', async () => {
+  await mount()
+  await act(async () => { railButton('学习进度')!.click() })
+  expect(host.querySelector('[role="dialog"][aria-label="学习进度"]')).not.toBeNull()
+  const outside = document.createElement('button')
+  document.body.append(outside)
+  outside.focus()
+  await act(async () => {
+    outside.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }))
+  })
+  expect(host.querySelector('[role="dialog"]')).toBeNull()
+  expect(document.activeElement).toBe(outside)
+  outside.remove()
+})

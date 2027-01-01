@@ -8,6 +8,7 @@ import { Button } from '../../ui'
 import { matchPage, normalizeSearchText, SEARCH_HIT_LIMIT, type PdfSearchHit } from './pdfSearch'
 import { normalizeRects } from './readerLocator'
 import { useSpeech } from './useSpeech'
+import { ReadingRuler } from './ReadingRuler'
 import s from './pdfViewer.module.css'
 
 export interface PdfPageMark {
@@ -57,6 +58,194 @@ async function loadPdfjs(): Promise<PdfModule> {
   return pdfjsPromise
 }
 
+
+interface PdfPageSlotProps {
+  doc: PdfDocumentProxy
+  materialId: number
+  pageNum: number
+  numPages: number
+  scale: number
+  stageWidth: number
+  shouldRender: boolean
+  defaultWidth: number
+  defaultHeight: number
+  cropBox: PageCropBox | null
+  cropEnabled: boolean
+  marks: PdfPageMark[]
+  onRegisterFrame: (page: number, el: HTMLDivElement | null) => void
+  onRegisterCanvas: (page: number, el: HTMLCanvasElement | null) => void
+  onMeasureBase: (w: number, h: number) => void
+  onRenderingChange: (page: number, busy: boolean) => void
+  onBlankPage: (page: number) => void
+  onPick: (page: number, layer: HTMLDivElement) => void
+}
+
+/** 连续滚动中的一页：只有当前页和视口附近的页真正渲染。 */
+function PdfPageSlot({
+  doc, materialId, pageNum, numPages, scale, stageWidth, shouldRender,
+  defaultWidth, defaultHeight, cropBox, cropEnabled, marks,
+  onRegisterFrame, onRegisterCanvas, onMeasureBase, onRenderingChange, onBlankPage, onPick,
+}: PdfPageSlotProps) {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null)
+  const textLayerRef = useRef<HTMLDivElement | null>(null)
+  const marksLayerRef = useRef<HTMLDivElement | null>(null)
+  const renderSettledRef = useRef<Promise<void>>(Promise.resolve())
+  const [pageSize, setPageSize] = useState<{ w: number; h: number } | null>(null)
+  const [slotRendering, setSlotRendering] = useState(false)
+
+  const setFrameNode = useCallback((el: HTMLDivElement | null) => { onRegisterFrame(pageNum, el) }, [onRegisterFrame, pageNum])
+  const setCanvasNode = useCallback((el: HTMLCanvasElement | null) => {
+    canvasRef.current = el
+    onRegisterCanvas(pageNum, el)
+  }, [onRegisterCanvas, pageNum])
+
+  useEffect(() => {
+    if (!shouldRender || stageWidth <= 28 || !canvasRef.current || !textLayerRef.current) return
+    let cancelled = false
+    let renderTask: { cancel: () => void; promise: Promise<void> } | null = null
+    let textLayerCancel: (() => void) | null = null
+    setSlotRendering(true)
+    onRenderingChange(pageNum, true)
+
+    const previousRender = renderSettledRef.current
+    const work = doc.getPage(pageNum).then(async pdfPage => {
+      await previousRender
+      if (cancelled || !canvasRef.current || !textLayerRef.current) return
+      const pdfjs = await loadPdfjs()
+      if (cancelled || !canvasRef.current || !textLayerRef.current) return
+
+      const baseViewport = pdfPage.getViewport({ scale: 1 })
+      if (pageNum === 1) onMeasureBase(baseViewport.width, baseViewport.height)
+      const fitScale = (stageWidth - 28) / baseViewport.width
+      const effectiveScale = Math.min(3, fitScale * scale)
+      const viewport = pdfPage.getViewport({ scale: effectiveScale })
+      const cssWidth = Math.max(1, Math.floor(viewport.width))
+      const cssHeight = Math.max(1, Math.floor(viewport.height))
+
+      const dpr = Math.min(window.devicePixelRatio || 1, 2)
+      const canvas = canvasRef.current
+      canvas.width = Math.floor(viewport.width * dpr)
+      canvas.height = Math.floor(viewport.height * dpr)
+      canvas.style.width = `${cssWidth}px`
+      canvas.style.height = `${cssHeight}px`
+
+      const ctx = canvas.getContext('2d')
+      if (!ctx) return
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
+
+      renderTask = pdfPage.render({ canvasContext: ctx, viewport })
+      await renderTask.promise
+      if (cancelled || !textLayerRef.current) return
+
+      const layerEl = textLayerRef.current
+      layerEl.innerHTML = ''
+      layerEl.style.width = `${cssWidth}px`
+      layerEl.style.height = `${cssHeight}px`
+      layerEl.style.setProperty('--scale-factor', String(viewport.scale))
+
+      const textContent = await pdfPage.getTextContent()
+      if (cancelled) return
+      const textLayer = new pdfjs.TextLayer({
+        textContentSource: textContent,
+        container: layerEl,
+        viewport,
+      })
+      textLayerCancel = () => textLayer.cancel()
+      await textLayer.render()
+      if (cancelled) return
+      setPageSize(prev => (prev && prev.w === cssWidth && prev.h === cssHeight ? prev : { w: cssWidth, h: cssHeight }))
+
+      // 首页空白封面自动跳过（最多两页），与旧版单页阅读器行为一致。
+      if (pageNum <= 2 && textContent.items.length === 0) {
+        let ink = 0
+        try {
+          const data = ctx.getImageData(0, 0, canvas.width, canvas.height).data
+          for (let i = 0; i < data.length; i += 64) {
+            if (data[i] < 245 || data[i + 1] < 245 || data[i + 2] < 245) ink++
+          }
+        } catch {
+          ink = 999
+        }
+        if (ink < 20 && pageNum < doc.numPages && !cancelled) onBlankPage(pageNum)
+      }
+    }).catch(() => {
+      // 取消翻页或瞬时渲染中断，保留占位页。
+    }).finally(() => {
+      setSlotRendering(false)
+      onRenderingChange(pageNum, false)
+    })
+    renderSettledRef.current = work
+
+    return () => {
+      cancelled = true
+      try { renderTask?.cancel() } catch { /* ignore */ }
+      try { textLayerCancel?.() } catch { /* ignore */ }
+      setSlotRendering(false)
+      onRenderingChange(pageNum, false)
+    }
+  }, [doc, materialId, pageNum, scale, stageWidth, shouldRender, onMeasureBase, onRenderingChange, onBlankPage])
+
+  useEffect(() => {
+    const overlay = marksLayerRef.current
+    if (!overlay || !pageSize) return
+    overlay.style.width = `${pageSize.w}px`
+    overlay.style.height = `${pageSize.h}px`
+    overlay.replaceChildren()
+    for (const mark of marks) {
+      for (const [x, y, rectW, rectH] of mark.rects) {
+        const tile = document.createElement('div')
+        tile.className = `pdfMark pdfMark-${/^[a-z]{2,16}$/i.test(mark.color) ? mark.color.toLowerCase() : 'amber'}`
+        tile.style.left = `${x * 100}%`
+        tile.style.top = `${y * 100}%`
+        tile.style.width = `${rectW * 100}%`
+        tile.style.height = `${rectH * 100}%`
+        overlay.appendChild(tile)
+      }
+    }
+  }, [marks, pageSize])
+
+  const slotW = pageSize?.w ?? defaultWidth
+  const slotH = pageSize?.h ?? defaultHeight
+  const activeCrop = cropEnabled ? cropBox : null
+
+  return (
+    <div
+      ref={setFrameNode}
+      className={s.cropViewport}
+      data-page={pageNum}
+      data-cropped={activeCrop ? 'true' : undefined}
+      style={{ width: activeCrop ? slotW : undefined, height: activeCrop ? slotH : undefined }}
+    >
+      <div
+        className={s.pageFrame}
+        style={{
+          width: slotW,
+          minHeight: slotH,
+          ...(activeCrop ? {
+            width: undefined,
+            transform: `scale(${1 / activeCrop[2]}) translate(${-activeCrop[0] * 100}%, ${-activeCrop[1] * 100}%)`,
+            transformOrigin: '0 0',
+          } : {}),
+        }}
+      >
+        {shouldRender ? (
+          <>
+            <canvas ref={setCanvasNode} className={s.canvas} />
+            <div ref={textLayerRef} className={s.textLayer} data-pdf-text-layer="true" onMouseUp={() => {
+              if (textLayerRef.current) onPick(pageNum, textLayerRef.current)
+            }} />
+            <div ref={marksLayerRef} className={s.marksLayer} aria-hidden />
+            {slotRendering && <div className={s.loadingOverlay}>{trf('正在加载第 {0} 页…', [pageNum])}</div>}
+          </>
+        ) : (
+          <div className={s.pagePlaceholder}>{trf('第 {0} 页', [pageNum])}</div>
+        )}
+        {numPages > 1 && <span className={s.pageBadge}>{pageNum} / {numPages}</span>}
+      </div>
+    </div>
+  )
+}
+
 export function PdfCanvasViewer({ materialId, sourceUrl, autoFallbackOn404 = false, targetPage, targetPageKey, onPageChange, onFallbackText, onSelection, marks, onSelectRange, onAskCurrentPage, embedded = false }: PdfViewerProps) {
   const [doc, setDoc] = useState<PdfDocumentProxy | null>(null)
   const [numPages, setNumPages] = useState(0)
@@ -64,14 +253,15 @@ export function PdfCanvasViewer({ materialId, sourceUrl, autoFallbackOn404 = fal
   const [pageInput, setPageInput] = useState('1')
   const [scale, setScale] = useState(1.1)
   const [loading, setLoading] = useState(true)
-  const [rendering, setRendering] = useState(false)
+  const [renderingPages, setRenderingPages] = useState<Set<number>>(() => new Set())
   const [capturing, setCapturing] = useState(false)
   const [error, setError] = useState('')
   const [stageWidth, setStageWidth] = useState(0)
-  const [frameSize, setFrameSize] = useState({ w: 0, h: 0 })
+  const [baseSize, setBaseSize] = useState({ w: 0, h: 0 })
   const [pageCrops, setPageCrops] = useState<Record<string, PageCropBox>>({})
   const [cropEnabled, setCropEnabled] = useState(true)
   const [blankSkipped, setBlankSkipped] = useState(0)
+  const [nearPages, setNearPages] = useState<Set<number>>(() => new Set())
   const [immersive, setImmersive] = useState(false)
   const [searchOpen, setSearchOpen] = useState(false)
   const [searchQuery, setSearchQuery] = useState('')
@@ -103,13 +293,14 @@ export function PdfCanvasViewer({ materialId, sourceUrl, autoFallbackOn404 = fal
   }, [page, materialId, stopSpeech])
 
   const stageRef = useRef<HTMLDivElement | null>(null)
-  const canvasRef = useRef<HTMLCanvasElement | null>(null)
-  const textLayerRef = useRef<HTMLDivElement | null>(null)
-  const marksLayerRef = useRef<HTMLDivElement | null>(null)
+  const frameRefs = useRef(new Map<number, HTMLDivElement>())
+  const canvasRefs = useRef(new Map<number, HTMLCanvasElement>())
   const docMaterialRef = useRef<number | null>(null)
-  const renderSettledRef = useRef<Promise<void>>(Promise.resolve())
   const autoSkipRef = useRef(0)
-  const viewportSizeRef = useRef<{ w: number; h: number }>({ w: 0, h: 0 })
+  const activePageRef = useRef(1)
+  const programmaticUntilRef = useRef(0)
+  const rendering = renderingPages.has(page)
+  activePageRef.current = page
 
   // 全屏沉浸时锁住背后的页面滚动，退出时还原（手机上尤其重要，否则滑动会带动整页）。
   useEffect(() => {
@@ -138,7 +329,8 @@ export function PdfCanvasViewer({ materialId, sourceUrl, autoFallbackOn404 = fal
     setNumPages(0)
     setScale(1.1)
     setStageWidth(0)
-    setRendering(false)
+    setRenderingPages(new Set())
+    setNearPages(new Set())
 
     const headers: Record<string, string> = {}
     if (session.userId !== null) headers['X-Mnemox-User-Id'] = String(session.userId)
@@ -219,8 +411,11 @@ export function PdfCanvasViewer({ materialId, sourceUrl, autoFallbackOn404 = fal
   useEffect(() => {
     if (!doc || !targetPage || targetPage < 1) return
     const clamped = Math.max(1, Math.min(doc.numPages, Math.floor(targetPage)))
+    programmaticUntilRef.current = Date.now() + 200
     setPage(clamped)
     setPageInput(String(clamped))
+    const timer = setTimeout(() => scrollToPage(clamped, 'auto'), 40)
+    return () => clearTimeout(timer)
   }, [doc, targetPage, targetPageKey])
 
   useEffect(() => {
@@ -244,148 +439,142 @@ export function PdfCanvasViewer({ materialId, sourceUrl, autoFallbackOn404 = fal
     }
   }, [loading, error, materialId])
 
-  useEffect(() => {
-    if (!doc || docMaterialRef.current !== materialId || stageWidth <= 28 || !canvasRef.current || !textLayerRef.current) return
-    let cancelled = false
-    let renderTask: { cancel: () => void; promise: Promise<void> } | null = null
-    let textLayerCancel: (() => void) | null = null
+  const registerFrame = useCallback((n: number, el: HTMLDivElement | null) => {
+    if (el) frameRefs.current.set(n, el)
+    else frameRefs.current.delete(n)
+  }, [])
 
-    setRendering(true)
-    onPageChange?.(page, doc.numPages)
+  const registerCanvas = useCallback((n: number, el: HTMLCanvasElement | null) => {
+    if (el) canvasRefs.current.set(n, el)
+    else canvasRefs.current.delete(n)
+  }, [])
 
-    const previousRender = renderSettledRef.current
-    const work = doc.getPage(page).then(async pdfPage => {
-      // Cancellation is asynchronous in pdf.js. Do not reuse the canvas until
-      // the preceding render has actually settled.
-      await previousRender
-      if (cancelled || !canvasRef.current || !textLayerRef.current) return
-      const pdfjs = await loadPdfjs()
-      if (cancelled || !canvasRef.current || !textLayerRef.current) return
+  const handleMeasureBase = useCallback((w: number, h: number) => {
+    setBaseSize(prev => (Math.abs(prev.w - w) < 1 && Math.abs(prev.h - h) < 1 ? prev : { w, h }))
+  }, [])
 
-      const baseViewport = pdfPage.getViewport({ scale: 1 })
-      const fitScale = (stageWidth - 28) / baseViewport.width
-      const effectiveScale = Math.min(3, fitScale * scale)
-      const viewport = pdfPage.getViewport({ scale: effectiveScale })
-
-      const dpr = Math.min(window.devicePixelRatio || 1, 2)
-      const canvas = canvasRef.current
-      canvas.width = Math.floor(viewport.width * dpr)
-      canvas.height = Math.floor(viewport.height * dpr)
-      canvas.style.width = `${Math.floor(viewport.width)}px`
-      canvas.style.height = `${Math.floor(viewport.height)}px`
-
-      const ctx = canvas.getContext('2d')
-      if (!ctx) return
-      ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
-
-      renderTask = pdfPage.render({ canvasContext: ctx, viewport })
-      await renderTask.promise
-      if (cancelled || !textLayerRef.current) return
-
-      const layerEl = textLayerRef.current
-      layerEl.innerHTML = ''
-      layerEl.style.width = `${Math.floor(viewport.width)}px`
-      layerEl.style.height = `${Math.floor(viewport.height)}px`
-      layerEl.style.setProperty('--scale-factor', String(viewport.scale))
-
-      const textContent = await pdfPage.getTextContent()
-      if (cancelled) return
-      const textLayer = new pdfjs.TextLayer({
-        textContentSource: textContent,
-        container: layerEl,
-        viewport,
-      })
-      textLayerCancel = () => textLayer.cancel()
-      await textLayer.render()
-      if (cancelled) return
-
-      // 高亮覆盖层交给 paintMarks：marks 变化不重渲染 canvas，只重画这些小块。
-      viewportSizeRef.current = {
-        w: Math.floor(viewport.width),
-        h: Math.floor(viewport.height),
-      }
-      setFrameSize({ w: Math.floor(viewport.width), h: Math.floor(viewport.height) })
-      paintMarksRef.current()
-
-      // 很多扫描版教材第 1 页是空白封面（SMT 那本 460 页，第 1 页就是白页）。
-      // 停在纯白页会让人以为「加载失败」，所以首屏若既没文字也没墨迹，
-      // 自动往后跳，最多跳两页。
-      if (autoSkipRef.current < 2 && page <= 2 && textContent.items.length === 0 && !cancelled) {
-        const w = canvas.width
-        const h = canvas.height
-        let ink = 0
-        try {
-          const data = ctx.getImageData(0, 0, w, h).data
-          for (let i = 0; i < data.length; i += 64) {
-            if (data[i] < 245 || data[i + 1] < 245 || data[i + 2] < 245) ink++
-          }
-        } catch {
-          // 读不到像素（画布被污染 / 环境不支持）时不能当成「白页」去跳，
-          // 否则会把正常页面白白跳过。
-          ink = 999
-        }
-        if (ink < 20 && page < doc.numPages) {
-          autoSkipRef.current += 1
-          setBlankSkipped(page)
-          setPage(page + 1)
-          setPageInput(String(page + 1))
-          onPageChange?.(page + 1, doc.numPages)
-          return
-        }
-      }
-    }).catch(() => {
-      // Cancelled page switch or transient render abort
-    }).finally(() => {
-      if (!cancelled) setRendering(false)
+  const handleRenderingChange = useCallback((n: number, busy: boolean) => {
+    setRenderingPages(prev => {
+      if (busy === prev.has(n)) return prev
+      const next = new Set(prev)
+      if (busy) next.add(n)
+      else next.delete(n)
+      return next
     })
-    renderSettledRef.current = work
+  }, [])
 
-    return () => {
-      cancelled = true
-      try { renderTask?.cancel() } catch { /* ignore */ }
-      try { textLayerCancel?.() } catch { /* ignore */ }
+  const scrollToPage = (nextPage: number, behavior: ScrollBehavior) => {
+    const frame = frameRefs.current.get(nextPage)
+    const stage = stageRef.current
+    if (!frame || !stage) return
+    if (behavior === 'smooth' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
+      behavior = 'auto'
     }
-  }, [doc, page, scale, stageWidth, materialId])
+    const top = Math.max(0, frame.offsetTop - 12)
+    if (typeof stage.scrollTo === 'function') stage.scrollTo({ top, behavior })
+    else stage.scrollTop = top
+  }
 
-  /**
-   * 归一化矩形 × 本页渲染尺寸 = 绝对定位小块。只操作覆盖层，不动 textLayer，
-   * 所以字符位置与命中测试都不受影响；marks 变化时独立重画，不必重渲染 canvas。
-   */
-  const paintMarks = useCallback(() => {
-    const overlay = marksLayerRef.current
-    const { w, h } = viewportSizeRef.current
-    if (!overlay || !w || !h) return
-    overlay.style.width = `${w}px`
-    overlay.style.height = `${h}px`
-    overlay.replaceChildren()
-    for (const mark of (marks ?? []).filter(m => m.page === page)) {
-      for (const [x, y, rectW, rectH] of mark.rects) {
-        const tile = document.createElement('div')
-        tile.className = `pdfMark pdfMark-${/^[a-z]{2,16}$/i.test(mark.color) ? mark.color.toLowerCase() : 'amber'}`
-        tile.style.left = `${x * 100}%`
-        tile.style.top = `${y * 100}%`
-        tile.style.width = `${rectW * 100}%`
-        tile.style.height = `${rectH * 100}%`
-        overlay.appendChild(tile)
+  // 预加载窗口 + 滚动监听：视口附近 ±1 页才挂载 canvas，长文档滚动不炸内存。
+  useEffect(() => {
+    if (!doc || numPages === 0) return
+    const stage = stageRef.current
+    if (!stage || typeof IntersectionObserver !== 'function') return
+    const observer = new IntersectionObserver(entries => {
+      let changed = false
+      const next = new Set(nearPagesRef.current)
+      for (const entry of entries) {
+        const el = entry.target as HTMLElement
+        const n = Number(el.dataset.page)
+        if (!n) continue
+        if (entry.isIntersecting) {
+          if (!next.has(n)) { next.add(n); changed = true }
+        } else if (n !== activePageRef.current && next.delete(n)) {
+          changed = true
+        }
+      }
+      if (changed) {
+        nearPagesRef.current = next
+        setNearPages(next)
+      }
+    }, { root: stage, rootMargin: '600px 0px' })
+    for (const frame of frameRefs.current.values()) observer.observe(frame)
+    return () => observer.disconnect()
+  }, [doc, numPages, materialId, stageWidth, immersive])
+
+  const nearPagesRef = useRef<Set<number>>(new Set())
+  useEffect(() => { nearPagesRef.current = nearPages }, [nearPages])
+
+  // 滚动位置回写页码，保证“让教练看当前页/朗读/检索”始终对准视口里的那一页。
+  useEffect(() => {
+    if (!doc || numPages === 0) return
+    const stage = stageRef.current
+    if (!stage) return
+    let frame = 0
+    const sync = () => {
+      if (Date.now() < programmaticUntilRef.current) return
+      const stageRect = stage.getBoundingClientRect()
+      const anchor = stageRect.top + Math.min(stageRect.height * 0.35, 260)
+      let best = activePageRef.current
+      let bestDistance = Infinity
+      for (const [n, el] of frameRefs.current) {
+        const rect = el.getBoundingClientRect()
+        if (rect.bottom < stageRect.top || rect.top > stageRect.bottom) continue
+        const distance = Math.abs(rect.top - anchor)
+        if (distance < bestDistance) {
+          bestDistance = distance
+          best = n
+        }
+      }
+      if (best !== activePageRef.current) {
+        const next = new Set(nearPagesRef.current)
+        next.add(best)
+        nearPagesRef.current = next
+        setNearPages(next)
+        setPage(best)
+        setPageInput(String(best))
       }
     }
-  }, [marks, page])
+    const onScroll = () => {
+      window.cancelAnimationFrame(frame)
+      frame = window.requestAnimationFrame(sync)
+    }
+    stage.addEventListener('scroll', onScroll, { passive: true })
+    return () => {
+      window.cancelAnimationFrame(frame)
+      stage.removeEventListener('scroll', onScroll)
+    }
+  }, [doc, numPages, materialId, stageWidth, immersive])
 
-  const paintMarksRef = useRef(paintMarks)
   useEffect(() => {
-    paintMarksRef.current = paintMarks
-  }, [paintMarks])
+    if (!doc || docMaterialRef.current !== materialId) return
+    onPageChange?.(page, doc.numPages)
+  }, [doc, page, numPages, materialId, onPageChange])
 
+  // 当前页预渲染状态变化时，清掉上一页的空白跳过计数。
   useEffect(() => {
-    paintMarks()
-  }, [paintMarks])
+    if (!doc || page > 2) autoSkipRef.current = 0
+  }, [doc, page])
 
   const goTo = (nextPage: number) => {
     if (!numPages) return
     const clamped = Math.max(1, Math.min(numPages, Math.floor(nextPage)))
+    autoSkipRef.current = 0
+    programmaticUntilRef.current = Date.now() + 700
     setPage(clamped)
     setPageInput(String(clamped))
+    scrollToPage(clamped, 'smooth')
   }
+
+  const handleBlankPage = useCallback((pageNum: number) => {
+    if (autoSkipRef.current >= 2 || pageNum >= numPages) return
+    autoSkipRef.current += 1
+    setBlankSkipped(pageNum)
+    programmaticUntilRef.current = Date.now() + 200
+    setPage(pageNum + 1)
+    setPageInput(String(pageNum + 1))
+    scrollToPage(pageNum + 1, 'auto')
+  }, [numPages])
 
   /** Text of one page, cached: searching a 400-page book must not re-parse pages. */
   const pageText = async (target: PdfDocumentProxy, pageNumber: number): Promise<string> => {
@@ -453,9 +642,8 @@ export function PdfCanvasViewer({ materialId, sourceUrl, autoFallbackOn404 = fal
     setSearchCursor(0)
   }
 
-  const reportSelection = () => {
-    const layer = textLayerRef.current
-    if (!layer || (!onSelection && !onSelectRange)) return
+  const reportSelection = (pageNum: number, layer: HTMLDivElement) => {
+    if (!onSelection && !onSelectRange) return
     const sel = window.getSelection()
     if (!sel || sel.isCollapsed) return
     const anchor = sel.anchorNode
@@ -470,18 +658,18 @@ export function PdfCanvasViewer({ materialId, sourceUrl, autoFallbackOn404 = fal
         top: box.top,
       })
       if (rects.length > 0) {
-        onSelectRange({ page, text: picked.slice(0, 1200), rects: rects.map(r => [r[0], r[1], r[2], r[3]]) })
+        onSelectRange({ page: pageNum, text: picked.slice(0, 1200), rects: rects.map(r => [r[0], r[1], r[2], r[3]]) })
         return
       }
     }
-    onSelection?.(picked.slice(0, 1200), page)
+    onSelection?.(picked.slice(0, 1200), pageNum)
   }
 
   const handleAskCurrentPage = async () => {
-    if (!onAskCurrentPage || capturing || loading || rendering || !canvasRef.current) return
+    const canvas = canvasRefs.current.get(page)
+    if (!onAskCurrentPage || capturing || loading || rendering || !canvas) return
     setCapturing(true)
     try {
-      const canvas = canvasRef.current
       const blob = await new Promise<Blob | null>(resolve => {
         if (typeof canvas.toBlob === 'function') {
           canvas.toBlob(resolve, 'image/jpeg', 0.88)
@@ -513,7 +701,6 @@ export function PdfCanvasViewer({ materialId, sourceUrl, autoFallbackOn404 = fal
     )
   }
 
-  const activeCrop = cropEnabled ? (pageCrops[String(page)] ?? null) : null
   const hasCrops = Object.keys(pageCrops).length > 0
 
   return (
@@ -719,30 +906,32 @@ export function PdfCanvasViewer({ materialId, sourceUrl, autoFallbackOn404 = fal
         </div>
       )}
 
-      <div className={s.stage} ref={stageRef} onMouseUp={reportSelection}>
-        <div
-          className={s.cropViewport}
-          data-cropped={activeCrop ? 'true' : undefined}
-          style={activeCrop ? { width: frameSize.w, height: frameSize.h } : undefined}
-        >
-        <div
-          className={s.pageFrame}
-          style={activeCrop ? {
-            transform: `scale(${1 / activeCrop[2]}) translate(${-activeCrop[0] * 100}%, ${-activeCrop[1] * 100}%)`,
-            transformOrigin: '0 0',
-          } : undefined}
-        >
-          <canvas ref={canvasRef} className={s.canvas} />
-          <div ref={textLayerRef} className={s.textLayer} data-pdf-text-layer="true" />
-          <div ref={marksLayerRef} className={s.marksLayer} aria-hidden />
-          {/* 扫描版教材首页常常是白页，加上弱网，纯白画布会被当成“加载失败”。
-              渲染期间给一层明确的进度遮罩，白页不再等于坏掉。 */}
-          {rendering && (
-            <div className={s.loadingOverlay}>{trf('正在加载第 {0} 页…', [page])}</div>
-          )}
-        </div>
-        </div>
+      <div className={s.stage} ref={stageRef} data-multipage="true">
+        {Array.from({ length: numPages }, (_, i) => i + 1).map(n => (
+          <PdfPageSlot
+            key={n}
+            doc={doc!}
+            materialId={materialId}
+            pageNum={n}
+            numPages={numPages}
+            scale={scale}
+            stageWidth={stageWidth}
+            shouldRender={n === page || nearPages.has(n)}
+            defaultWidth={Math.max(1, Math.floor((stageWidth - 28) * scale))}
+            defaultHeight={Math.max(1, Math.floor((stageWidth - 28) * scale * (baseSize.h || baseSize.w * 1.3333) / Math.max(1, baseSize.w)))}
+            cropBox={pageCrops[String(n)] ?? null}
+            cropEnabled={cropEnabled}
+            marks={(marks ?? []).filter(m => m.page === n)}
+            onRegisterFrame={registerFrame}
+            onRegisterCanvas={registerCanvas}
+            onMeasureBase={handleMeasureBase}
+            onRenderingChange={handleRenderingChange}
+            onBlankPage={handleBlankPage}
+            onPick={reportSelection}
+          />
+        ))}
       </div>
+      <ReadingRuler key={materialId} page={page} pages={numPages} goTo={goTo} />
     </div>
   )
 }

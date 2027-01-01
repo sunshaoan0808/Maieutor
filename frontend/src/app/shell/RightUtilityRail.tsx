@@ -1,6 +1,8 @@
 import {
   useCallback,
   useEffect,
+  useId,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -41,6 +43,7 @@ import { getDueReviewCount } from '../../services/reviewApi'
 import { getDailyStats } from '../../services/pomodoroApi'
 import { getLearningRoadmap } from '../../services/learningRoadmapApi'
 import { ApiRequestError } from '../../services/apiClient'
+import { skipTimedMotion } from '../../ui/motion'
 import { appendTasks, checklistOf, toggleLine } from '../../features/plans/planModel'
 import { tr } from '../../i18n'
 import { useChrome, useRightRailObstruction, useShell } from './shellStore'
@@ -139,8 +142,38 @@ export function RightUtilityRail({ ready }: { ready: boolean }) {
   useRightRailObstruction(quickNotePinned)
 
   const [activeTool, setActiveTool] = useState<RailTool | null>(null)
+  const [renderedTool, setRenderedTool] = useState<RailTool | null>(null)
+  const [closing, setClosing] = useState(false)
   const railRef = useRef<HTMLElement | null>(null)
   const popoverRef = useRef<HTMLDivElement | null>(null)
+  const closeTimerRef = useRef<number | null>(null)
+  const taskInputRef = useRef<HTMLInputElement | null>(null)
+  const composing = useRef(false)
+  const panelId = useId()
+
+  useEffect(() => {
+    if (closeTimerRef.current !== null) {
+      window.clearTimeout(closeTimerRef.current)
+      closeTimerRef.current = null
+    }
+    if (activeTool) {
+      setRenderedTool(activeTool)
+      setClosing(false)
+      return
+    }
+    if (!renderedTool) return
+    if (skipTimedMotion()) {
+      setRenderedTool(null)
+      setClosing(false)
+      return
+    }
+    setClosing(true)
+    closeTimerRef.current = window.setTimeout(() => {
+      closeTimerRef.current = null
+      setRenderedTool(null)
+      setClosing(false)
+    }, 140)
+  }, [activeTool, renderedTool])
 
   const today = localDay()
   const queryEnabled = Boolean(ready && user?.id)
@@ -384,28 +417,80 @@ export function RightUtilityRail({ ready }: { ready: boolean }) {
     return { minutes, sessions }
   }, [pomodoroDailyQuery.data, pomodoroRecords, today])
 
-  // ---------- Outside click & Escape dismissal for floating popovers ----------
+  // ---------- Outside click, Escape & focus management for floating popovers ----------
+  const dismissPanel = useCallback((options?: { restoreFocus?: boolean }) => {
+    const restoreFocus = options?.restoreFocus ?? true
+    if (restoreFocus && popoverRef.current?.contains(document.activeElement)) {
+      const triggers = railRef.current
+        ? Array.from(railRef.current.querySelectorAll<HTMLButtonElement>('[aria-controls]'))
+        : []
+      const trigger = triggers.find(el => el.getAttribute('aria-controls') === panelId) ?? triggers[0]
+      trigger?.focus({ preventScroll: true })
+    }
+    setActiveTool(null)
+  }, [])
+
+  const closePanel = useCallback(() => dismissPanel(), [dismissPanel])
+
+  useLayoutEffect(() => {
+    if (!activeTool) return
+    const pane = popoverRef.current
+    if (!pane) return
+    const triggers = railRef.current
+      ? Array.from(railRef.current.querySelectorAll<HTMLButtonElement>('[aria-controls]'))
+      : []
+    const trigger = triggers.find(el => el.getAttribute('aria-controls') === panelId) ?? triggers[0]
+    if (trigger) {
+      const box = trigger.getBoundingClientRect()
+      const paneRect = pane.getBoundingClientRect()
+      pane.style.setProperty('--rail-origin', `${Math.round(box.top + box.height / 2 - paneRect.top)}px`)
+      if (activeTool === 'tasks') {
+        taskInputRef.current?.focus({ preventScroll: true })
+      } else if (trigger.matches(':focus-visible')) {
+        pane.querySelector<HTMLElement>('[aria-checked="true"], button:not([aria-label])')?.focus({ preventScroll: true })
+      }
+    }
+  }, [activeTool, panelId])
+
+  // Escape only dismisses the topmost interaction, never an IME candidate list.
+  useEffect(() => {
+    if (!activeTool) return
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.isComposing || composing.current) return
+      if (event.defaultPrevented && !popoverRef.current?.contains(event.target as Node)) return
+      event.preventDefault()
+      dismissPanel()
+    }
+    document.addEventListener('keydown', onKeyDown)
+    return () => {
+      document.removeEventListener('keydown', onKeyDown)
+    }
+  }, [activeTool, dismissPanel])
+
+  // Auto-collapse the floating drawer on outside pointerdown without blocking
+  // the user's target interaction or stealing focus back to the rail trigger.
   useEffect(() => {
     if (!activeTool) return
     const onPointerDown = (event: PointerEvent) => {
-      const target = event.target as Node | null
-      if (!target) return
+      if (composing.current) return
+      const target = event.target
+      if (!(target instanceof Node)) return
       if (popoverRef.current?.contains(target) || railRef.current?.contains(target)) return
-      setActiveTool(null)
-    }
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        event.preventDefault()
-        setActiveTool(null)
+      const targetEl = target instanceof Element ? target : target.parentElement
+      if (
+        targetEl?.closest(
+          '[data-radix-popper-content-wrapper], [role="menu"], [role="listbox"], [role="alertdialog"], [data-mx-keep-rail-open]',
+        )
+      ) {
+        return
       }
+      dismissPanel({ restoreFocus: false })
     }
-    document.addEventListener('pointerdown', onPointerDown)
-    document.addEventListener('keydown', onKeyDown)
+    document.addEventListener('pointerdown', onPointerDown, true)
     return () => {
-      document.removeEventListener('pointerdown', onPointerDown)
-      document.removeEventListener('keydown', onKeyDown)
+      document.removeEventListener('pointerdown', onPointerDown, true)
     }
-  }, [activeTool])
+  }, [activeTool, dismissPanel])
 
   const handleToggleTool = (tool: RailTool) => {
     if (tool === 'notes' && quickNotePinned) {
@@ -426,6 +511,7 @@ export function RightUtilityRail({ ready }: { ready: boolean }) {
   const title = '当前学习路线'
   const roadmapTitle = roadmapQuery.data?.goal?.title || roadmapQuery.data?.direction?.title || title
   const asideTitle = chrome.asideLabel ?? tr('上下文面板')
+  const displayedTool = activeTool ?? renderedTool
 
   const renderQuickNoteInner = (pinned: boolean) => (
     <>
@@ -565,6 +651,7 @@ export function RightUtilityRail({ ready }: { ready: boolean }) {
               type="button"
               className={s.railBtn}
               aria-label="今日任务"
+              aria-controls={panelId}
               aria-expanded={activeTool === 'tasks'}
               data-active={activeTool === 'tasks' || undefined}
               onClick={() => handleToggleTool('tasks')}
@@ -583,6 +670,7 @@ export function RightUtilityRail({ ready }: { ready: boolean }) {
               type="button"
               className={s.railBtn}
               aria-label="随手笔记"
+              aria-controls={panelId}
               aria-expanded={activeTool === 'notes' || quickNotePinned}
               data-active={activeTool === 'notes' || quickNotePinned || undefined}
               onClick={() => handleToggleTool('notes')}
@@ -599,6 +687,7 @@ export function RightUtilityRail({ ready }: { ready: boolean }) {
               type="button"
               className={s.railBtn}
               aria-label="学习进度"
+              aria-controls={panelId}
               aria-expanded={activeTool === 'progress'}
               data-active={activeTool === 'progress' || undefined}
               onClick={() => handleToggleTool('progress')}
@@ -612,6 +701,7 @@ export function RightUtilityRail({ ready }: { ready: boolean }) {
               type="button"
               className={s.railBtn}
               aria-label="番茄钟"
+              aria-controls={panelId}
               aria-expanded={activeTool === 'pomodoro'}
               data-active={activeTool === 'pomodoro' || undefined}
               data-running={isRunning || undefined}
@@ -643,16 +733,20 @@ export function RightUtilityRail({ ready }: { ready: boolean }) {
         </div>
       </aside>
 
-      {activeTool && !(activeTool === 'notes' && quickNotePinned) && (
+      {displayedTool && !(displayedTool === 'notes' && quickNotePinned) && (
         <div
           ref={popoverRef}
+          id={panelId}
           className={s.popover}
           role="dialog"
-          aria-label={toolDialogLabel(activeTool)}
-          data-tool={activeTool}
+          aria-label={toolDialogLabel(displayedTool)}
+          data-tool={displayedTool}
+          data-closing={closing || undefined}
           data-shifted={quickNotePinned || undefined}
+          onCompositionStart={() => { composing.current = true }}
+          onCompositionEnd={() => { composing.current = false }}
         >
-          {activeTool === 'tasks' && (
+          {displayedTool === 'tasks' && (
             <>
               <header className={s.cardHead}>
                 <div className={s.cardHeadLeft}>
@@ -672,11 +766,22 @@ export function RightUtilityRail({ ready }: { ready: boolean }) {
                     <span>打开今天</span>
                     <ArrowUpRight aria-hidden />
                   </button>
+                  <Tooltip label="收起面板" side="bottom">
+                    <button
+                      type="button"
+                      className={s.miniIconBtn}
+                      aria-label="收起面板"
+                      onClick={closePanel}
+                    >
+                      <X aria-hidden />
+                    </button>
+                  </Tooltip>
                 </div>
               </header>
 
               <form className={s.quickAddForm} onSubmit={e => void handleAddTask(e)}>
                 <input
+                  ref={taskInputRef}
                   type="text"
                   className={s.fieldInput}
                   value={newTaskText}
@@ -780,9 +885,9 @@ export function RightUtilityRail({ ready }: { ready: boolean }) {
             </>
           )}
 
-          {activeTool === 'notes' && !quickNotePinned && renderQuickNoteInner(false)}
+          {displayedTool === 'notes' && !quickNotePinned && renderQuickNoteInner(false)}
 
-          {activeTool === 'progress' && (
+          {displayedTool === 'progress' && (
             <>
               <header className={s.cardHead}>
                 <div className={s.cardHeadLeft}>
@@ -797,6 +902,16 @@ export function RightUtilityRail({ ready }: { ready: boolean }) {
                     <span>学习路线</span>
                     <ArrowUpRight aria-hidden />
                   </button>
+                  <Tooltip label="收起面板" side="bottom">
+                    <button
+                      type="button"
+                      className={s.miniIconBtn}
+                      aria-label="收起面板"
+                      onClick={closePanel}
+                    >
+                      <X aria-hidden />
+                    </button>
+                  </Tooltip>
                 </div>
               </header>
 
@@ -870,7 +985,7 @@ export function RightUtilityRail({ ready }: { ready: boolean }) {
             </>
           )}
 
-          {activeTool === 'pomodoro' && (
+          {displayedTool === 'pomodoro' && (
             <>
               <header className={s.cardHead}>
                 <div className={s.cardHeadLeft}>
@@ -890,6 +1005,16 @@ export function RightUtilityRail({ ready }: { ready: boolean }) {
                     <span>专注页</span>
                     <ArrowUpRight aria-hidden />
                   </button>
+                  <Tooltip label="收起面板" side="bottom">
+                    <button
+                      type="button"
+                      className={s.miniIconBtn}
+                      aria-label="收起面板"
+                      onClick={closePanel}
+                    >
+                      <X aria-hidden />
+                    </button>
+                  </Tooltip>
                 </div>
               </header>
 
