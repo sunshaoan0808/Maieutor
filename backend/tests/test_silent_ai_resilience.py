@@ -423,23 +423,23 @@ async def test_silent_output_budget_preserves_provider_max_tokens():
     effective, effort = silent_output_budget(provider_no_limit, 1200, reasoning_max_tokens=2400)
     assert effective == 2400  # Uses reasoning_max_tokens
 
-    # Non-reasoning model with provider limit: base_max_tokens=1200 低于上限 1500，取 base
+    # Non-reasoning model with provider limit: 升到 4096 但不超过上限 1500
     provider_normal = SimpleNamespace(
         max_output_tokens=1500,
         model="normal-model",
         api_protocol="chat",
     )
     effective, effort = silent_output_budget(provider_normal, 1200, reasoning_max_tokens=2400)
-    assert effective == 1200
+    assert effective == 1500
 
-    # Non-reasoning model without provider limit
+    # Non-reasoning model without provider limit: 升至 4096 下限，避免 JSON 被截断
     provider_normal_no_limit = SimpleNamespace(
         max_output_tokens=None,
         model="normal-model",
         api_protocol="chat",
     )
     effective, effort = silent_output_budget(provider_normal_no_limit, 1200, reasoning_max_tokens=2400)
-    assert effective == 1200  # Uses base_max_tokens (max of base and 900)
+    assert effective == 4096
 
 
 if __name__ == "__main__":

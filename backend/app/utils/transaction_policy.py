@@ -618,4 +618,68 @@ TRANSACTION_OWNERS: dict[str, TransactionOwner] = {
         TransactionOwnerKind.INDEPENDENT_WORKER,
         'H5P 预生成 worker 的每章失败冷却记账，使用独立会话提交，失败只记 warning 日志，绝不回滚调用方。',
     ),
+    "app.services.chat_tool_dispatch.build_coach_tool_dispatcher.dispatch_coach_tool": TransactionOwner(
+        TransactionOwnerKind.DURABLE_WORKFLOW,
+        "Commits the detached coach tool invocation audit before returning, keeping tool execution isolated from the caller's request transaction.",
+    ),
+    "app.services.coach_extended_tools.execute_start_pomodoro_tool": TransactionOwner(
+        TransactionOwnerKind.DURABLE_WORKFLOW,
+        "Commits the timer session checkpoint in an isolated tool transaction before returning the receipt to the conversation.",
+    ),
+    "app.services.coach_idle_digest_worker.CoachIdleDigestWorker._execute_cycle": TransactionOwner(
+        TransactionOwnerKind.INDEPENDENT_WORKER,
+        "Background idle-digest worker commits each user's digest cycle in its own session so failures never affect another user or request.",
+    ),
+    "app.services.concept_ai_triage_service.triage_pending_concepts_manual": TransactionOwner(
+        TransactionOwnerKind.DURABLE_WORKFLOW,
+        "Commits explicit manual concept triage decisions in short isolated transactions before external AI review so partial results remain auditable.",
+    ),
+    "app.services.concept_graph_service.batch_review_concepts": TransactionOwner(
+        TransactionOwnerKind.DURABLE_WORKFLOW,
+        "Commits review decisions over multiple concept links in isolated user-scoped transactions without holding locks across external calls.",
+    ),
+    "app.services.material_auto_translation_service.MaterialAutoTranslationWorker._claim_next": TransactionOwner(
+        TransactionOwnerKind.INDEPENDENT_WORKER,
+        "Owns the short lease-claim transaction for one background material-translation job, independent of all request transactions.",
+    ),
+    "app.services.material_auto_translation_service.MaterialAutoTranslationWorker._finish_job": TransactionOwner(
+        TransactionOwnerKind.INDEPENDENT_WORKER,
+        "Owns the terminal status and lease-release commit for one background translation job in its own worker session.",
+    ),
+    "app.services.material_auto_translation_service._translate_and_cache": TransactionOwner(
+        TransactionOwnerKind.INDEPENDENT_WORKER,
+        "Commits reusable translated material units to the shared cache in an isolated session so cache hits survive caller rollback.",
+    ),
+    "app.services.material_auto_translation_service.backfill_small_english_materials": TransactionOwner(
+        TransactionOwnerKind.INDEPENDENT_WORKER,
+        "Background backfill commits each small English material's translation result independently, one isolated transaction per material.",
+    ),
+    "app.services.material_sort_service.remap_material_sort_preferences": TransactionOwner(
+        TransactionOwnerKind.DURABLE_WORKFLOW,
+        "Commits remapped user material sort preferences as one durable migration, restricted to the authenticated owner's rows.",
+    ),
+    "app.services.material_sort_service.update_material_sort_preference": TransactionOwner(
+        TransactionOwnerKind.DURABLE_WORKFLOW,
+        "Commits one explicit user material sort-preference update under its ownership check so the new ordering survives the request.",
+    ),
+    "app.services.mcp_client_service.create_server": TransactionOwner(
+        TransactionOwnerKind.DURABLE_WORKFLOW,
+        "Commits a user-created MCP server configuration and its credential metadata as one durable owned record before tool discovery.",
+    ),
+    "app.services.mcp_client_service.delete_server": TransactionOwner(
+        TransactionOwnerKind.DURABLE_WORKFLOW,
+        "Commits removal of one owned MCP server and its derived tool registrations without changing any other server or caller state.",
+    ),
+    "app.services.mcp_client_service.sync_server_tools": TransactionOwner(
+        TransactionOwnerKind.DURABLE_WORKFLOW,
+        "Commits a version-checked MCP tool catalog refresh for one owned server so stale or duplicate tool rows are replaced atomically.",
+    ),
+    "app.services.mcp_client_service.update_server": TransactionOwner(
+        TransactionOwnerKind.DURABLE_WORKFLOW,
+        "Commits explicit validated edits to one owned MCP server configuration and invalidates its derived tools as a single durable update.",
+    ),
+    "app.services.web_material_importer._ingest_markdown_with_localized_images": TransactionOwner(
+        TransactionOwnerKind.INDEPENDENT_WORKER,
+        "Imports markdown material text and localized image assets in isolated checkpoints so remote fetch failures never roll back saved content.",
+    ),
 }

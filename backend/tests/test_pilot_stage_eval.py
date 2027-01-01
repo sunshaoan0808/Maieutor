@@ -173,10 +173,19 @@ class PilotStageEvalTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(pilot_stage_prompt("solder-fem", locale="en-US"))
 
     # ===== 接口级测试 =====
-    async def _assert_eval_response(self, task_id: int, expected_prompt_version: str, expected_pilot_stage: str | None, should_contain_criteria: bool):
+    def case_elements(self):
+        return [
+            {"key": "conditions", "answer": "真实工况：温度循环与机械振动共同作用。"},
+            {"key": "basis", "answer": "选型依据：依据焊点疲劳寿命模型与标准试验数据。"},
+            {"key": "inputs", "answer": "量化输入：应力幅与应变范围按有限元结果取值。"},
+            {"key": "validation", "answer": "验证对照：与加速寿命试验结果逐项比对。"},
+            {"key": "risks", "answer": "失效风险与缓解：界面脆性断裂，需优化工艺窗口。"},
+        ]
+
+    async def _assert_eval_response(self, task_id: int, expected_prompt_version: str, expected_pilot_stage: str | None, should_contain_criteria: bool, **changes):
         """发起评估并断言响应。"""
         self.calls = 0
-        resp = await self.post(self.body(task_id))
+        resp = await self.post(self.body(task_id, **changes))
         self.assertEqual(resp.status_code, 200, resp.text)
         data = resp.json()
         self.assertEqual(data["evaluator"]["prompt_version"], expected_prompt_version)
@@ -199,9 +208,15 @@ class PilotStageEvalTests(unittest.IsolatedAsyncioTestCase):
             expected_prompt_version="task-eval-v3",
             expected_pilot_stage="solder-case",
             should_contain_criteria=True,
+            case_elements=self.case_elements(),
         )
         self.assertTrue(data["passed"])
         self.assertGreaterEqual(data["score"], 80)
+        async with self.factory() as db:
+            row = (await db.execute(select(OutputEvaluation).where(
+                OutputEvaluation.task_id == self.task_case.id
+            ).order_by(OutputEvaluation.created_at.desc()).limit(1))).scalar_one()
+            self.assertEqual(len(row.assessment_meta.get("pilot_case")), 5)
 
     async def test_solder_defense_pilot_task(self):
         """solder-defense 试点任务：必须提交三边界作答，prompt_version=v3。"""
@@ -261,7 +276,7 @@ class PilotStageEvalTests(unittest.IsolatedAsyncioTestCase):
                 barrier.set()
             await __import__('asyncio').wait_for(barrier.wait(), 5)
         self.model_hook = hook
-        body = self.body(self.task_case.id)
+        body = self.body(self.task_case.id, case_elements=self.case_elements())
         responses = await __import__('asyncio').gather(self.post(body), self.post(body))
         self.assertEqual([r.status_code for r in responses], [200, 200])
         self.assertEqual(responses[0].json(), responses[1].json())
