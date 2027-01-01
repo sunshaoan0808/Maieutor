@@ -241,26 +241,37 @@ async def lifespan(app: FastAPI):
     async with async_session_maker() as _restore_guard_db:
         await assert_no_restored_accounts(_restore_guard_db)
 
+    # 同一数据库上只允许一个进程启动后台调度/worker（PostgreSQL advisory
+    # lock，见 app/services/scheduler_leader.py）。SQLite 桌面端为 no-op。
+    from app.services.scheduler_leader import acquire_scheduler_leader
+    scheduler_leader, _scheduler_leader_lock = await acquire_scheduler_leader()
+    app.state.scheduler_leader = scheduler_leader
+    app.state.scheduler_leader_lock = _scheduler_leader_lock
+    if not scheduler_leader:
+        logger.warning("本进程未取得调度主锁，仅提供 API，不启动后台调度与 worker")
+
     # Restart-safe export jobs: only truly stale jobs are marked failed.
     # The main data export lifecycle is never started inside a GET request.
     from app.services.account_export import cleanup_exports
-    try:
-        await cleanup_exports(restart_recovery=True)
-    except Exception as exc:
-        logger.warning("账号导出清理启动检查失败: %s", safe_exception_summary(exc))
+    if scheduler_leader:
+        try:
+            await cleanup_exports(restart_recovery=True)
+        except Exception as exc:
+            logger.warning("账号导出清理启动检查失败: %s", safe_exception_summary(exc))
 
     # Startup recovery for chapter generation attempts orphaned by a previous
     # process (quiz / challenge / progressive draw). The nightly draw-pregen
     # scheduler below starts with last_day=None and therefore performs the
     # startup catch-up itself once the process is past DRAW_PREGEN_HOUR.
-    try:
-        from app.services.chapter_generation_recovery import recover_abandoned_generations
+    if scheduler_leader:
+        try:
+            from app.services.chapter_generation_recovery import recover_abandoned_generations
 
-        recovered = await recover_abandoned_generations()
-        if recovered:
-            logger.info("章节生成启动恢复完成: %d 个任务", recovered)
-    except Exception as exc:
-        logger.warning("章节生成启动恢复异常: %s", safe_exception_summary(exc))
+            recovered = await recover_abandoned_generations()
+            if recovered:
+                logger.info("章节生成启动恢复完成: %d 个任务", recovered)
+        except Exception as exc:
+            logger.warning("章节生成启动恢复异常: %s", safe_exception_summary(exc))
 
     async def _export_retention_loop():
         import asyncio
@@ -272,7 +283,9 @@ async def lifespan(app: FastAPI):
                 logger.warning("账号导出文件清理失败: %s", safe_exception_summary(exc))
 
     import asyncio
-    export_cleanup_task = asyncio.create_task(_export_retention_loop())
+    export_cleanup_task = (
+        asyncio.create_task(_export_retention_loop()) if scheduler_leader else None
+    )
 
     # Pending D4 cleanup survives process crashes and dropped HTTP clients.
     # Never claim completion until SQL/files/all external projections verify.
@@ -298,14 +311,17 @@ async def lifespan(app: FastAPI):
                 uid, lambda did=did: resume_deletion(did)
             )
 
-    _schedule_deletion_retries()
+    if scheduler_leader:
+        _schedule_deletion_retries()
 
     async def _deletion_retry_loop():
         while True:
             await asyncio.sleep(900)
             _schedule_deletion_retries()
 
-    deletion_retry_task = asyncio.create_task(_deletion_retry_loop())
+    deletion_retry_task = (
+        asyncio.create_task(_deletion_retry_loop()) if scheduler_leader else None
+    )
 
     outbox_worker = None
     note_diagnosis_task = None
@@ -537,11 +553,12 @@ async def lifespan(app: FastAPI):
 
         parse_queue = configure_parse_queue(async_session_maker)
         app.state.material_parse_queue = parse_queue
-        try:
-            await parse_queue.start()
-        except Exception as exc:
-            logger.warning("资料解析队列启动失败: %s", safe_exception_summary(exc))
-        if _material_auto_translation_worker_allowed():
+        if scheduler_leader:
+            try:
+                await parse_queue.start()
+            except Exception as exc:
+                logger.warning("资料解析队列启动失败: %s", safe_exception_summary(exc))
+        if scheduler_leader and _material_auto_translation_worker_allowed():
             try:
                 from app.services.material_auto_translation_service import (
                     MaterialAutoTranslationWorker,
@@ -565,7 +582,7 @@ async def lifespan(app: FastAPI):
                 logger.warning(
                     "自动翻译 worker 启动失败: %s", safe_exception_summary(exc)
                 )
-        if settings.CHAPTER_PREP_WORKER_ENABLED and settings.ENVIRONMENT.lower() not in {"test", "testing"}:
+        if scheduler_leader and settings.CHAPTER_PREP_WORKER_ENABLED and settings.ENVIRONMENT.lower() not in {"test", "testing"}:
             from app.services.chapter_prep_worker import ChapterPrepWorker
             chapter_prep_worker = ChapterPrepWorker(
                 async_session_maker, poll_interval_seconds=settings.CHAPTER_PREP_POLL_SECONDS,
@@ -586,16 +603,17 @@ async def lifespan(app: FastAPI):
                     logger.info("Recovered %d orphaned desktop distillation job(s) on startup", boot_recovered)
             except Exception as _boot_exc:
                 logger.warning("Startup distillation orphan recovery skipped: %s", safe_exception_summary(_boot_exc))
-        agent_job_recovery_worker = create_agent_job_recovery_worker(async_session_maker)
-        app.state.agent_job_recovery_worker = agent_job_recovery_worker
-        agent_job_recovery_worker.start()
-        if settings.MEMORY_SEMANTIC_ENABLED and settings.ENVIRONMENT.lower() not in {"test", "testing"}:
+        if scheduler_leader:
+            agent_job_recovery_worker = create_agent_job_recovery_worker(async_session_maker)
+            app.state.agent_job_recovery_worker = agent_job_recovery_worker
+            agent_job_recovery_worker.start()
+        if scheduler_leader and settings.MEMORY_SEMANTIC_ENABLED and settings.ENVIRONMENT.lower() not in {"test", "testing"}:
             from app.services.memory_index_worker import MemoryIndexWorker
             memory_index_worker = MemoryIndexWorker(async_session_maker)
             app.state.memory_index_worker = memory_index_worker
             memory_index_worker.start()
         scan_idle_digests = _coach_idle_digest_worker_allowed()
-        if settings.COACH_IDLE_DIGEST_ENABLED:
+        if scheduler_leader and settings.COACH_IDLE_DIGEST_ENABLED:
             from app.services.coach_idle_digest_worker import (
                 CoachIdleDigestWorker,
                 register_idle_digest_worker,
@@ -612,26 +630,26 @@ async def lifespan(app: FastAPI):
             logger.info('Conversation digest scheduler started retry_only=%s', not scan_idle_digests)
         else:
             app.state.trigger_recovery_wakeup = lambda reason="wakeup": False
-        if _outbox_worker_allowed():
+        if scheduler_leader and _outbox_worker_allowed():
             outbox_worker = create_projection_outbox_worker(async_session_maker)
             app.state.projection_outbox_worker = outbox_worker
             outbox_worker.start()
             logger.info("projection outbox worker started worker_id=%s", outbox_worker.worker_id)
-        if settings.EXTERNAL_CONNECTOR_WORKER_ENABLED:
+        if scheduler_leader and settings.EXTERNAL_CONNECTOR_WORKER_ENABLED:
             external_connector_worker = create_external_connector_worker(async_session_maker)
             app.state.external_connector_worker = external_connector_worker
             external_connector_worker.start()
             logger.info("external connector inbox worker started")
-        if settings.OBSIDIAN_SCHEDULE_ENABLED and settings.OBSIDIAN_SCHEDULE_ROOT.strip():
+        if scheduler_leader and settings.OBSIDIAN_SCHEDULE_ENABLED and settings.OBSIDIAN_SCHEDULE_ROOT.strip():
             from app.services.obsidian_schedule_service import run_scheduler
 
             vault_scheduler_task = asyncio.create_task(run_scheduler(async_session_maker))
-        if settings.DRAW_PREGEN_ENABLED and settings.ENVIRONMENT.lower() not in {"test", "testing"}:
+        if scheduler_leader and settings.DRAW_PREGEN_ENABLED and settings.ENVIRONMENT.lower() not in {"test", "testing"}:
             from app.services.draw_pregen_worker import run_scheduler as run_draw_pregen_scheduler
 
             draw_pregen_task = asyncio.create_task(run_draw_pregen_scheduler(async_session_maker))
             logger.info("draw pregen scheduler started hour=%s cards=%s", settings.DRAW_PREGEN_HOUR, settings.DRAW_PREGEN_CARDS)
-        if settings.H5P_PREGEN_ENABLED and settings.ENVIRONMENT.lower() not in {"test", "testing"}:
+        if scheduler_leader and settings.H5P_PREGEN_ENABLED and settings.ENVIRONMENT.lower() not in {"test", "testing"}:
             from app.services.h5p_pregen_worker import run_scheduler as run_h5p_pregen_scheduler
 
             h5p_pregen_task = asyncio.create_task(run_h5p_pregen_scheduler(async_session_maker))
@@ -642,17 +660,17 @@ async def lifespan(app: FastAPI):
                 settings.H5P_PREGEN_DAILY_MAX_TOKENS,
             )
 
-        if settings.ENVIRONMENT.lower() not in {"test", "testing"}:
+        if scheduler_leader and settings.ENVIRONMENT.lower() not in {"test", "testing"}:
             from app.services.upload_image_gc_service import run_upload_image_gc_scheduler
 
             upload_image_gc_task = asyncio.create_task(run_upload_image_gc_scheduler(async_session_maker))
             logger.info("upload image orphan GC scheduler started")
-        if settings.ENVIRONMENT.lower() not in {"test", "testing"}:
+        if scheduler_leader and settings.ENVIRONMENT.lower() not in {"test", "testing"}:
             from app.services.note_diagnosis_service import run_note_diagnosis_scheduler
 
             note_diagnosis_task = asyncio.create_task(run_note_diagnosis_scheduler(async_session_maker))
             logger.info("note diagnosis scheduler started")
-        if _agent_runtime_worker_allowed():
+        if scheduler_leader and _agent_runtime_worker_allowed():
             from app.services.agent_runtime_worker import AgentRuntimeWorker
 
             agent_runtime_worker = AgentRuntimeWorker(
@@ -666,12 +684,12 @@ async def lifespan(app: FastAPI):
             app.state.agent_runtime_worker = agent_runtime_worker
             agent_runtime_worker.start()
             logger.info("agent runtime worker started")
-        if _knowledge_extraction_worker_allowed():
+        if scheduler_leader and _knowledge_extraction_worker_allowed():
             knowledge_extraction_worker = create_knowledge_extraction_worker(async_session_maker)
             app.state.knowledge_extraction_worker = knowledge_extraction_worker
             knowledge_extraction_worker.start()
             logger.info("knowledge extraction worker started")
-        if _knowledge_projection_worker_allowed():
+        if scheduler_leader and _knowledge_projection_worker_allowed():
             knowledge_projection_worker = create_knowledge_projection_worker(async_session_maker)
             app.state.knowledge_projection_worker = knowledge_projection_worker
             knowledge_projection_worker.start()
@@ -704,9 +722,12 @@ async def lifespan(app: FastAPI):
         if note_diagnosis_task is not None:
             note_diagnosis_task.cancel()
             await asyncio.gather(note_diagnosis_task, return_exceptions=True)
-        deletion_retry_task.cancel()
-        export_cleanup_task.cancel()
-        await asyncio.gather(deletion_retry_task, export_cleanup_task, return_exceptions=True)
+        _scheduler_only_tasks = [
+            task for task in (deletion_retry_task, export_cleanup_task) if task is not None
+        ]
+        for _task in _scheduler_only_tasks:
+            _task.cancel()
+        await asyncio.gather(*_scheduler_only_tasks, return_exceptions=True)
         # Request-detached work (chat enrichment, material vectorization) uses
         # the database; let it finish briefly before workers and the engine stop.
         try:
@@ -789,6 +810,12 @@ async def lifespan(app: FastAPI):
             await close_shared_neo4j_executor()
         except Exception as exc:
             logger.warning("neo4j graph runtime shutdown failed: %s", safe_exception_summary(exc))
+        # 释放调度领导者锁（关闭持有锁的连接）后再关闭数据库
+        try:
+            from app.services.scheduler_leader import release_scheduler_leader
+            await release_scheduler_leader(_scheduler_leader_lock)
+        except Exception as exc:
+            logger.warning("调度领导者锁释放异常: %s", type(exc).__name__)
         # 关闭时清理资源
         await close_db()
         logger.info("应用关闭，数据库连接已关闭")
@@ -902,11 +929,33 @@ async def health_live():
     return {"status": "ok"}
 
 
+async def _database_ready(timeout: float = 2.5) -> bool:
+    """Readiness probe: SELECT 1 against the main DB with a short timeout."""
+    import asyncio
+
+    from sqlalchemy import text
+
+    from app.database import engine
+
+    async def _ping() -> None:
+        async with engine.connect() as conn:
+            await conn.execute(text("SELECT 1"))
+
+    try:
+        await asyncio.wait_for(_ping(), timeout=timeout)
+        return True
+    except Exception:
+        return False
+
+
 @app.get("/health/ready")
 async def health_ready():
     from fastapi.responses import JSONResponse
-    state = await health()
-    return JSONResponse(state, status_code=200 if state["status"] == "ok" else 503)
+    state = dict(await health())
+    db_ok = await _database_ready()
+    state["database"] = "ok" if db_ok else "unreachable"
+    ok = state["status"] == "ok" and db_ok
+    return JSONResponse(state, status_code=200 if ok else 503)
 
 
 # 引入路由

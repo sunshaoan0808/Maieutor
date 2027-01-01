@@ -333,6 +333,9 @@ class Settings(BaseSettings):
     EXTERNAL_CONNECTOR_WORKER_LEASE_SECONDS: int = Field(default=30, ge=5, le=600)
     EXTERNAL_CONNECTOR_WORKER_MAX_ATTEMPTS: int = Field(default=5, ge=1, le=20)
     EXTERNAL_CONNECTOR_WORKER_RETRY_BASE_SECONDS: int = Field(default=5, ge=1, le=300)
+    # 单一调度领导者选举：PostgreSQL 下用 advisory lock 保证多进程只有一个
+    # 进程启动后台调度循环。设为 false 可恢复旧的“每进程一份”行为。
+    SCHEDULER_LEADER_ELECTION: bool = True
     # Server-side proactive Coach scan. It is safe to keep enabled because no
     # user is evaluated until that user explicitly turns on proactive Coach.
     AGENT_RUNTIME_SCHEDULER_ENABLED: bool = True
