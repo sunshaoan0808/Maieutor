@@ -108,13 +108,11 @@ class AgentEvalCasesTests(unittest.IsolatedAsyncioTestCase):
             user_id, key_maps = await self._seed_case(session, case["id"], case.get("seed") or {})
             evaluator = case["evaluator"]
             if evaluator == "write_draft":
-                with patch("app.services.agent_service.utc_today", return_value=_today()), \
-                        patch("app.services.agent_service.user_today", new_callable=AsyncMock, return_value=_today()):
+                with patch("app.services.agent_write_flow.user_today", new_callable=AsyncMock, return_value=_today()):
                     result = await build_agent_write_draft(session, user_id, case["message"])
                 self._assert_write_draft(case, result)
             elif evaluator == "write_execute":
-                with patch("app.services.agent_service.utc_today", return_value=_today()), \
-                        patch("app.services.agent_service.user_today", new_callable=AsyncMock, return_value=_today()):
+                with patch("app.services.agent_write_flow.user_today", new_callable=AsyncMock, return_value=_today()):
                     draft = await build_agent_write_draft(session, user_id, case["message"])
                     result = await execute_agent_write_draft(session, user_id, draft["intent"], draft["draft"])
                 await session.commit()

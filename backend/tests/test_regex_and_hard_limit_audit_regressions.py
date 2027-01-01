@@ -427,7 +427,7 @@ async def test_batch_update_task_reschedules_across_days_and_syncs_daily_plans(t
             ]
         )
         # Seed 10 tasks on 2026-12-31 via add_daily_plan_items
-        with patch("app.services.agent_service.user_today", new_callable=AsyncMock, return_value=date(2026, 12, 31)):
+        with patch("app.services.agent_write_flow.user_today", new_callable=AsyncMock, return_value=date(2026, 12, 31)):
             created = await execute_agent_write_draft(
                 db,
                 int(user.id),

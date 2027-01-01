@@ -40,8 +40,8 @@ async def test_empty_image_asset_error_uses_request_locale_and_never_writes(loca
     app.include_router(router, prefix="/api/materials")
     app.dependency_overrides[get_current_user] = lambda: SimpleNamespace(id=1)
     app.dependency_overrides[get_db] = lambda: AsyncMock()
-    with patch("app.routers.materials.get_owned_row", new=AsyncMock()) as owned, patch(
-        "app.routers.materials._save_material_asset_bytes",
+    with patch("app.routers.materials_assets.get_owned_row", new=AsyncMock()) as owned, patch(
+        "app.routers.materials_assets._save_material_asset_bytes",
     ) as save:
         async with httpx.AsyncClient(
             transport=httpx.ASGITransport(app=app), base_url="http://testserver",

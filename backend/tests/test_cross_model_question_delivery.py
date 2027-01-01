@@ -29,6 +29,7 @@ from app.models.chat_ui_block import ChatUIBlock
 from app.models.progress import OutputEvaluation
 from app.models.question import QuizRecord, ReviewSchedule
 from app.routers import chat, conversations, coach
+from app.services import chat_prompt_assembly
 from app.services.background_runner import chat_turn_enrichment_runner
 from app.services.chat_delivery import ChatAction, action_response
 from app.services.question_action import question_intent
@@ -176,7 +177,7 @@ async def replay(monkeypatch):
         monkeypatch.setattr(settings, "CHAT_QUESTION_SETS_ENABLED", True)
         monkeypatch.setattr(settings, "RAG_ENABLED", False)
         monkeypatch.setattr(settings, "MEMORY_SEMANTIC_ENABLED", False)
-        monkeypatch.setattr(chat, "request_for_user", partial(chat.request_for_user, now=now))
+        monkeypatch.setattr(chat_prompt_assembly, "request_for_user", partial(chat.request_for_user, now=now))
         monkeypatch.setattr("app.services.learning_session_context.utc_now_db", lambda: now)
         monkeypatch.setattr(chat, "_coach_current_time_line", AsyncMock(return_value=f"当前时间：{now} UTC"))
         monkeypatch.setattr(chat, "detect_progress_feedback", AsyncMock(return_value=None))
@@ -652,7 +653,7 @@ async def test_unreadable_image_does_not_supply_learning_context(replay, monkeyp
         uid = (await db.get(ChatConversation, replay.conversation_id)).user_id
         db.add(Material(id=17, user_id=uid, title='原图', content_status='image', file_type='png'))
     rag = AsyncMock(side_effect=AssertionError('an explicit action must not call automatic RAG'))
-    monkeypatch.setattr(chat, '_build_system_prompt_with_rag', rag)
+    monkeypatch.setattr(chat_prompt_assembly, '_build_system_prompt_with_rag', rag)
     if action == 'mindmap':
         events, reply = await replay.send(message, action=action, material_ids=[17])
     else:
@@ -807,7 +808,7 @@ async def test_explicit_action_cannot_replace_a_protected_step(replay, monkeypat
     from app.services.tool_registry import coach_tools_for_skill
 
     await bind_chapter(replay)
-    monkeypatch.setattr(chat, 'build_learning_session_context', AsyncMock(return_value={
+    monkeypatch.setattr(chat_prompt_assembly, 'build_learning_session_context', AsyncMock(return_value={
         'context_version': 'v1',
         'teaching_move': {'move': move, 'questions': 0},
     }))

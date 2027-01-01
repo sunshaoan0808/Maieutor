@@ -3,6 +3,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 from app.routers import chat
+from app.services import chat_prompt_assembly
 from app.services.retrieval_router import RetrievalHit
 
 
@@ -24,8 +25,8 @@ class ChatMaterialRouterIntegrationTests(unittest.IsolatedAsyncioTestCase):
         )
         router = SimpleNamespace(search=AsyncMock(return_value=[hit]))
 
-        with patch.object(chat, "_load_materials", AsyncMock(return_value=[material])), patch.object(
-            chat, "RetrievalRouter", return_value=router
+        with patch.object(chat_prompt_assembly, "_load_materials", AsyncMock(return_value=[material])), patch.object(
+            chat_prompt_assembly, "RetrievalRouter", return_value=router
         ), patch.object(chat.settings, "SMALL_MATERIAL_THRESHOLD", 50), patch.object(
             chat.settings, "RAG_ENABLED", True
         ):

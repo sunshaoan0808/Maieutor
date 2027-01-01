@@ -7,17 +7,18 @@ from dataclasses import dataclass, replace
 import json
 import logging
 import re
-from typing import Any, Iterable, Optional, Sequence
+from typing import Any, Iterable, List, Optional, Sequence
 
 from fastapi import HTTPException, Request
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.i18n import t
+from app.i18n import t, user_locale
 from app.services.context_builder import (
     CONTEXT_INSTRUCTION,
     ContextBuilder,
     ContextBundle,
+    add_personal_context,
     estimate_tokens,
 )
 from app.services.explanation_scope import (
@@ -27,7 +28,7 @@ from app.services.explanation_scope import (
     requests_visual,
     visual_worth_considering,
 )
-from app.services.g7_chat_service import ChatTeachingTurn, turn_metadata
+from app.services.g7_chat_service import ChatTeachingTurn, prepare_feedback, turn_metadata
 from app.services.learning_intent import TurnIntent, parse_turn_constraints
 from app.services.prompt_assembler import (
     DEFAULT_SESSION_CONTEXT_BYTE_BUDGET,
@@ -42,6 +43,29 @@ from app.services.prompt_assembler import (
 from app.services.question_action import QuestionAction, question_guidance
 from app.services.teaching_policy_service import COACH_SYSTEM_PROMPT, resolve_policy_tool_modules
 from app.utils.prompt_safety import wrap_untrusted_context
+from app.config import settings
+from app.models.chat import (
+    ChatConversation,
+    ChatMessage as ChatMessageModel,
+    ChatProject,
+    ChatProjectMaterial,
+)
+from app.models.material import Material
+from app.services.chat_material_scope import (
+    BASE_SYSTEM_PROMPT,
+    MAX_TOTAL_CHARS,
+    MAX_FALLBACK_PER_MATERIAL_CHARS,
+    _looks_like_read_materials_intent,
+    _get_material_briefs,
+    _lesson_source_hint,
+    _get_recent_material_ids,
+)
+from app.services.context_policy import request_for_user
+from app.services.learning_session_context import build_learning_session_context
+from app.services.material_image_service import list_material_images, rewrite_material_image_links
+from app.services.memory_service import get_conversation_summary_text
+from app.services.retrieval_router import RetrievalRouter
+from app.utils.error_safety import safe_exception_summary
 
 # 保持与原 app.routers.chat 相同的 logger 身份（诊断日志可被测试/采集按原名捕获）
 logger = logging.getLogger("app.routers.chat")
@@ -1413,3 +1437,618 @@ def _trim_messages_for_context_budget(messages: list[dict], max_context_tokens: 
 
     selected_reversed.reverse()
     return _starting_with_user(selected_reversed) or [messages[-1]]
+
+
+# === 切片 3：资料自动检测 / 加载 / 系统提示装配（自 app.routers.chat 263–873 搬入） ===
+
+async def _detect_materials_from_message(message: str, db: AsyncSession, *, user_id: int) -> List[dict]:
+    """从用户消息中自动检测提到的资料名称。
+
+    返回 [{"id": int, "title": str}, ...] 按标题长度降序排列。
+    """
+    query = select(Material.id, Material.title).where(Material.user_id == user_id)
+    result = await db.execute(query)
+    rows = result.all()
+
+    msg_lower = message.lower()
+    matched = []
+    for row in rows:
+        title = row.title or ""
+        if len(title) < 2:
+            continue
+        if title.lower() in msg_lower:
+            matched.append({"id": row.id, "title": title})
+
+    # 按标题长度降序（优先更具体的匹配）
+    matched.sort(key=lambda x: len(x["title"]), reverse=True)
+    return matched
+
+
+async def _load_materials(ids: List[int], db: AsyncSession, user_id: int) -> List[dict]:
+    """根据 ID 列表加载当前用户的资料内容，返回 [{"title": str, "content": str}, ...]"""
+    if not ids:
+        return []
+    result = await db.execute(
+        select(Material).where(Material.id.in_(ids), Material.user_id == user_id)
+    )
+    materials = result.scalars().all()
+    # 保持传入 ids 的顺序
+    mat_map = {m.id: m for m in materials}
+    out = []
+    for mid in ids:
+        m = mat_map.get(mid)
+        if m and (m.content or m.content_status in ("image", "partial") or
+                  (m.file_type or "").lower() in {"png", "jpg", "jpeg", "gif", "webp", "svg"}):
+            out.append({"id": m.id, "title": m.title, "content": m.content or "",
+                        "file_type": m.file_type, "content_status": m.content_status})
+    return out
+
+
+async def _build_system_prompt_with_rag(
+    message: str,
+    material_ids: List[int],
+    db: AsyncSession,
+    user_id: int,
+    *,
+    context_builder: ContextBuilder | None = None,
+    material_pages: dict[int, list[int]] | None = None,
+) -> str:
+    """构建 RAG 感知的系统提示词。
+
+    小资料（< SMALL_MATERIAL_THRESHOLD 字符）全文注入；
+    大资料使用 RAG 语义检索 top-k chunk。
+    如果 RAG 不可用，回退到全文截断注入。
+    """
+    from app.utils.file_extract import extract_page_numbers
+
+    if not material_ids:
+        return BASE_SYSTEM_PROMPT
+
+    materials_data = await _load_materials(material_ids, db, user_id=user_id)
+    if not materials_data:
+        return BASE_SYSTEM_PROMPT
+
+    def record_pages(mat_id: Any, text: str | None) -> None:
+        if material_pages is None or mat_id is None:
+            return
+        pages = extract_page_numbers(text, limit=5)
+        if not pages:
+            return
+        try:
+            key = int(mat_id)
+        except (TypeError, ValueError):
+            return
+        bucket = material_pages.setdefault(key, [])
+        for p in pages:
+            if p not in bucket and len(bucket) < 5:
+                bucket.append(p)
+
+    threshold = settings.SMALL_MATERIAL_THRESHOLD
+
+    small_materials = [m for m in materials_data if m.get("content_status") != "partial" and len(m["content"]) <= threshold]
+    large_materials = [m for m in materials_data if m.get("content_status") == "partial" or len(m["content"]) > threshold]
+
+    builder = context_builder if context_builder is not None else ContextBuilder()
+
+    def add_fallback():
+        remaining = MAX_TOTAL_CHARS
+        for mat in large_materials:
+            if remaining <= 0:
+                break
+            excerpt = mat["content"][:min(remaining, MAX_FALLBACK_PER_MATERIAL_CHARS)]
+            remaining -= len(excerpt)
+            record_pages(mat["id"], excerpt)
+            builder.add(f"material:{mat['id']}", "material", {"title": mat["title"],
+                "text": rewrite_material_image_links(int(mat["id"]), excerpt),
+                "truncated": mat.get("content_status") == "partial" or len(excerpt) < len(mat["content"]),
+                "content_status": mat.get("content_status"),
+                "retrieval_mode": "fallback_excerpt"}, priority=85, truncatable=True)
+
+    # 小资料：全文注入，但明确标记为不可信资料上下文，防止资料内 prompt injection 越权。
+    for i, mat in enumerate(small_materials):
+        record_pages(mat["id"], mat["content"])
+        text = rewrite_material_image_links(int(mat["id"]), mat["content"])
+        if not text and (mat.get("content_status") == "image" or
+                         (mat.get("file_type") or "").lower() in {"png", "jpg", "jpeg", "gif", "webp", "svg"}):
+            text = (f"资料标题：{mat['title']}\n类型：图片资料\n"
+                    f"原图链接：/api/materials/{mat['id']}/file\n"
+                    f"提示：可调用 inspect_material_image(material_id={mat['id']}) 查看图片内容，"
+                    "或直接用 Markdown 引用该链接讲解。")
+        builder.add(f"material:{mat['id']}", "material", {"title": mat["title"], "text": text},
+            priority=85, truncatable=True)
+
+    # 大资料：RAG 检索
+    if large_materials and settings.RAG_ENABLED:
+        try:
+            retrieval_router = RetrievalRouter(db)
+            large_ids = [m["id"] for m in large_materials]
+            material_hits = await retrieval_router.search(
+                message,
+                user_id=user_id,
+                source_types=("material",),
+                material_ids=large_ids,
+                top_k=max(1, int(getattr(settings, "RAG_TOP_K", 5))),
+                load_level=1,
+            )
+            chunks = [hit.to_material_chunk() for hit in material_hits]
+            if chunks:
+                for index, chunk in enumerate(chunks):
+                    chunk = dict(chunk)
+                    record_pages(chunk.get("material_id"), chunk.get("text"))
+                    if chunk.get("material_id") is not None:
+                        chunk["text"] = rewrite_material_image_links(
+                            int(chunk["material_id"]), chunk.get("text") or "")
+                    source = chunk.get("chunk_id") or f"material:{chunk.get('material_id')}#chunk:{chunk.get('chunk_index', index)}"
+                    builder.add(source, "material", chunk, version=chunk.get("source_version"), priority=85)
+            else:
+                # RAG 未命中，回退到截断注入
+                add_fallback()
+        except Exception as e:
+            # RAG 失败，回退
+            logger.warning("RAG 检索失败，回退到截断注入: %s", safe_exception_summary(e))
+            add_fallback()
+    elif large_materials:
+        # RAG 未启用，回退
+        add_fallback()
+
+    # A small bounded inventory also exposes PDF figures and companion images
+    # outside the retrieved excerpt. Discovery verifies files and ownership.
+    image_budget = 12
+    visible_material_text = "\n".join(
+        str(item.content.get("text", "")) for item in builder.items
+        if item.kind == "material" and isinstance(item.content, dict))
+    for mat in materials_data:
+        if image_budget <= 0:
+            break
+        if not mat["content"]:
+            continue
+        try:
+            images = (await list_material_images(
+                db, user_id=user_id, material_id=int(mat["id"]), include_dimensions=False))[:6]
+        except Exception as exc:
+            logger.debug("Optional material image inventory unavailable: %s", safe_exception_summary(exc))
+            continue
+        images = [item for item in images if item["url"] not in visible_material_text][:image_budget]
+        if images:
+            inventory = "可用原图清单：\n" + "\n".join(
+                f"- {item.get('alt') or item.get('filename') or '配图'} -> {item['url']} "
+                f"(material_id={mat['id']}, asset_path={item['asset_path']})"
+                for item in images)
+            builder.add(f"material:{mat['id']}:images", "material",
+                        {"title": mat["title"], "text": inventory}, priority=85, truncatable=True)
+            image_budget -= len(images)
+
+    page_hint = ""
+    if material_pages and any(material_pages.values()):
+        page_hint = "\n资料片段中若包含 [第 N 页] 页码标记，引用具体内容时可用 [P.N] 标注出处页码，方便用户核对原文。"
+
+    from app.services.material_image_prompt import MATERIAL_IMAGE_REFERENCE_RULE
+
+    return (BASE_SYSTEM_PROMPT + page_hint + "\n" + MATERIAL_IMAGE_REFERENCE_RULE
+            + ("\n" + builder.build().render() if context_builder is None else ""))
+
+
+
+
+
+
+async def _resolve_materials_and_build_prompt(
+    message: str,
+    manual_ids: List[int],
+    conversation_id: Optional[int],
+    db: AsyncSession,
+    user_id: int,
+    chat_mode: str = "normal",
+    context_builder: ContextBuilder | None = None,
+    browser_time_zone: str | None = None,
+    learning_task_id: int | None = None,
+    selected_skill: dict | None = None,
+    include_practice_tools: bool = True,
+    stream_lesson: bool = False,
+    explicit_action: bool = False,
+    block_questions: bool = False,
+    requested_practice: QuestionAction | None = None,
+    constraints: TurnIntent | None = None,
+) -> tuple[str, List[dict], List[dict]]:
+    """解析资料 ID 并构建系统提示词
+
+    Returns:
+        (system_prompt, detected_materials, auto_selected_materials)
+    """
+    project_id: Optional[int] = None
+    project_material_ids: List[int] = []
+    thread_id = None
+    thread_material_id = None
+    can_read_session_state = False
+    if conversation_id:
+        conv_result = await db.execute(
+            select(ChatConversation).where(
+                ChatConversation.id == conversation_id,
+                ChatConversation.user_id == user_id,
+            )
+        )
+        conv = conv_result.scalar_one_or_none()
+        can_read_session_state = bool(conv and not conv.is_archived and not conv.project_id and not selected_skill
+                                      and settings.COACH_POST_LESSON_ENABLED)
+        # Empty windows may ask to resume the account's current lesson. An
+        # existing conversation has its own scope, even without a formal goal.
+        if conv and not conv.project_id and not learning_task_id:
+            thread_material_id = conv.material_id
+            if conv.material_id or conv.chapter_id or await db.scalar(select(ChatMessageModel.id).where(
+                    ChatMessageModel.conversation_id == conversation_id,
+                    ChatMessageModel.role == "assistant", ChatMessageModel.status == "completed",
+                    ChatMessageModel.is_active_variant.is_(True)).limit(1)):
+                thread_id = conversation_id
+        if conv and conv.project_id:
+            project_id = conv.project_id
+            assoc_result = await db.execute(
+                select(ChatProjectMaterial.material_id)
+                .join(Material, ChatProjectMaterial.material_id == Material.id)
+                .where(
+                    ChatProjectMaterial.project_id == conv.project_id,
+                    Material.user_id == user_id,
+                )
+            )
+            project_material_ids = [row[0] for row in assoc_result.all()]
+
+    # 自动检测消息中提到的资料
+    detected = [] if explicit_action and manual_ids else await _detect_materials_from_message(message, db, user_id=user_id)
+    detected_ids = [d["id"] for d in detected]
+
+    if project_id is not None:
+        allowed_ids = set(project_material_ids)
+        manual_ids = [mid for mid in manual_ids if mid in allowed_ids]
+        detected_ids = [did for did in detected_ids if did in allowed_ids]
+
+    # 合并去重
+    all_ids = list(manual_ids)
+    for did in detected_ids:
+        if did not in all_ids:
+            all_ids.append(did)
+
+    # 自动注入：项目绑定资料
+    auto_selected: List[dict] = []
+    if not all_ids and project_id is not None:
+        for pid in project_material_ids:
+            if pid not in all_ids:
+                all_ids.append(pid)
+        if project_material_ids:
+            auto_selected.extend(await _get_material_briefs(project_material_ids, db, user_id=user_id))
+
+    # 自动注入：读取资料库意图
+    if not explicit_action and not all_ids and _looks_like_read_materials_intent(message):
+        recent_ids = await _get_recent_material_ids(db, user_id=user_id, project_id=project_id)
+        for rid in recent_ids:
+            if rid not in all_ids:
+                all_ids.append(rid)
+        if recent_ids:
+            auto_selected.extend(await _get_material_briefs(recent_ids, db, user_id=user_id))
+
+    # 构建 RAG 感知的系统提示
+    shared_context = context_builder is not None
+    context_builder = context_builder if context_builder is not None else ContextBuilder()
+    material_pages: dict[int, list[int]] = {}
+    system_prompt = BASE_SYSTEM_PROMPT if explicit_action else await _build_system_prompt_with_rag(
+        message, all_ids, db, user_id=user_id,
+        context_builder=context_builder, material_pages=material_pages,
+    )
+    if manual_ids:
+        existing_brief_ids = {item["id"] for item in detected} | {item["id"] for item in auto_selected}
+        missing_manual = [mid for mid in manual_ids if mid not in existing_brief_ids]
+        if missing_manual:
+            auto_selected.extend(await _get_material_briefs(missing_manual, db, user_id=user_id))
+    for item in detected + auto_selected:
+        pages = material_pages.get(int(item["id"]))
+        if pages:
+            item["pages"] = pages
+
+    from app.services.material_image_prompt import MATERIAL_IMAGE_REFERENCE_RULE
+
+    prompt_parts = _ChatPromptParts(
+        chat_mode=chat_mode,
+        project_id=project_id,
+        message=message,
+        base_prompt=BASE_SYSTEM_PROMPT,
+        has_materials=bool(all_ids),
+        page_hint=(
+            "资料片段中若包含 [第 N 页] 页码标记，引用具体内容时可用 [P.N] 标注出处页码，方便用户核对原文。"
+            if (material_pages and any(material_pages.values()))
+            else ""
+        ),
+        material_image_rule=MATERIAL_IMAGE_REFERENCE_RULE if all_ids else "",
+        include_practice_tools=include_practice_tools,
+        block_questions=block_questions,
+        requested_practice=requested_practice,
+        constraints=constraints or parse_turn_constraints(message),
+    )
+    if explicit_action:
+        # Resolve the same teaching restrictions, without adding personalization,
+        # optional prep or another model call to an already selected product action.
+        if project_id is None and chat_mode in ('normal', 'coach'):
+            try:
+                async with db.begin_nested():
+                    prompt_parts.session_context = await build_learning_session_context(
+                        db, user_id, task_id=learning_task_id, topic=message, skill=selected_skill,
+                        conversation_id=thread_id)
+            except Exception as exc:
+                raise HTTPException(503, '学习上下文暂不可用，请稍后重试。') from exc
+        setattr(context_builder, '_prompt_parts', prompt_parts)
+        return system_prompt, detected, auto_selected
+
+    # 根据 chat_mode 注入对应的用户自定义或默认 prompt
+    try:
+        from app.routers.prompt_templates import get_user_prompt, DEFAULT_PROMPTS
+        mode_prompt = ""
+        effective_mode_key = ""
+        if chat_mode == "coach":
+            effective_mode_key = "coach"
+            mode_prompt = await get_user_prompt(db, user_id, "coach")
+            system_prompt = mode_prompt + "\n" + system_prompt
+        elif chat_mode in DEFAULT_PROMPTS:
+            effective_mode_key = chat_mode
+            mode_prompt = await get_user_prompt(db, user_id, chat_mode)
+            system_prompt = mode_prompt + "\n" + system_prompt
+        elif chat_mode == "normal":
+            # normal 模式用 coach prompt 作为基础人格
+            effective_mode_key = "coach"
+            mode_prompt = await get_user_prompt(db, user_id, "coach")
+            system_prompt = mode_prompt + "\n" + system_prompt
+        if mode_prompt:
+            prompt_parts.mode_prompt = mode_prompt
+            prompt_parts.is_custom_mode_prompt = bool(
+                effective_mode_key and mode_prompt != DEFAULT_PROMPTS.get(effective_mode_key, "")
+            )
+    except Exception as _mpe:
+        logger.warning("模式 prompt 注入失败: %s", safe_exception_summary(_mpe))
+
+    # 无感自动激活设置里的教学法模板（如用户在主对话自然说出费曼/苏格拉底/出题/复盘/计划等）
+    if chat_mode in ("normal", "coach"):
+        try:
+            from app.services.prompt_intent_service import build_auto_activated_prompt_appendix
+            explicit_skill_id = str(selected_skill.get("id") or "") if isinstance(selected_skill, dict) else None
+            async with db.begin_nested():
+                auto_appendix, activated_modes = await build_auto_activated_prompt_appendix(
+                    db,
+                    user_id=user_id,
+                    message=message,
+                    chat_mode=chat_mode,
+                    conversation_id=conversation_id,
+                    explicit_skill_id=explicit_skill_id or None,
+                    constraints=prompt_parts.constraints,
+                )
+            if auto_appendix:
+                prompt_parts.auto_appendix = auto_appendix
+                system_prompt = system_prompt + auto_appendix
+                logger.info(
+                    "主对话已自动激活设置提示词模板 user=%s conv=%s modes=%s",
+                    user_id,
+                    conversation_id,
+                    activated_modes,
+                )
+        except Exception as _ape:
+            logger.warning("无感方法模板自动激活失败: %s", safe_exception_summary(_ape))
+
+    # Structural retrieval and GROW continuation share the real main-chat path.
+    if chat_mode in ("normal", "coach") and project_id is None:
+        try:
+            from app.services.coach_preference_service import get_or_create_coach_preferences
+            from app.services.cross_domain_transfer_service import (
+                find_cross_domain_transfer_bridges, build_transfer_prompt,
+            )
+            from app.services.metacognitive_synthesis_service import grow_conversation_context
+            async with db.begin_nested():
+                transfer_prefs = await get_or_create_coach_preferences(db, user_id)
+                if transfer_prefs["cross_domain_transfer_enabled"]:
+                    bridges = await find_cross_domain_transfer_bridges(
+                        db, user_id, message=message, material_ids=all_ids,
+                    )
+                    transfer_block = build_transfer_prompt(bridges)
+                    if transfer_block:
+                        prompt_parts.transfer_prompt = transfer_block
+                        system_prompt += transfer_block
+                grow_block = await grow_conversation_context(db, user_id, conversation_id)
+                if grow_block:
+                    prompt_parts.grow_prompt = grow_block
+                    system_prompt += grow_block
+        except Exception as exc:
+            logger.warning("结构迁移或觉察上下文暂不可用 error_type=%s", type(exc).__name__)
+
+    # 记忆和摘要
+    if chat_mode in ("normal", "coach") and project_id is None:
+        try:
+            from app.services.coach_action_service import silent_prep_context
+            async with db.begin_nested():
+                silent_context = await silent_prep_context(db, user_id)
+            if silent_context:
+                context_builder.add("coach:silent_prep", "state", silent_context, priority=62)
+        except Exception as exc:
+            logger.warning("静默备课上下文不可用 error_type=%s", type(exc).__name__)
+
+    from app.services.coach_persona_service import COACH_SAFETY_RULES
+    teaching = COACH_SYSTEM_PROMPT if chat_mode in ("normal", "coach") else ""
+    system_prompt = COACH_SAFETY_RULES + "\n" + teaching + "\n" + system_prompt
+    if teaching and project_id is None and chat_mode != "project":
+        if can_read_session_state:
+            try:
+                from app.services.coach_session_state import read_session_state, session_state_short_view
+                async with db.begin_nested():
+                    state = await read_session_state(db, user_id, conversation_id)
+                prompt_parts.session_state_revision = state['revision']
+                if state.get('focus') or state.get('observations'):
+                    prompt_parts.session_state_view = session_state_short_view(state)
+                focus = state.get('focus') or {}
+                prompt_parts.has_session_focus = bool(focus.get('scope'))
+                prompt_parts.session_focus_query = focus.get('point') or focus.get('stop_point') or ''
+                prompt_parts.session_switched = bool(focus.get('away_from_bound_scope'))
+                if thread_id and not thread_material_id and not prompt_parts.has_session_focus:
+                    async with db.begin_nested():
+                        source_hint = await _lesson_source_hint(db, user_id, thread_id)
+                    if source_hint:
+                        prompt_parts.session_state_view = '\n'.join(filter(None, [source_hint, prompt_parts.session_state_view]))[:550]
+            except Exception as exc:
+                # Keep teaching from the transcript, but don't offer writes
+                # against an unknown revision when a snapshot read failed.
+                logger.warning('会话状态不可用 error_type=%s', type(exc).__name__)
+        try:
+            async with db.begin_nested():
+                session_context = await build_learning_session_context(
+                    db, user_id, task_id=learning_task_id, topic=message, skill=selected_skill,
+                    conversation_id=thread_id, classroom_conversation_id=conversation_id if stream_lesson else None,
+                    chat_constraints=prompt_parts.constraints if not selected_skill else None,
+                    has_session_focus=prompt_parts.has_session_focus,
+                )
+            # Server-only binding for persistence; never a prompt or SSE source.
+            session_context = dict(session_context)
+            review = session_context.pop('classroom_review', None)
+            prompt_parts.classroom_review = review if stream_lesson else None
+            prompt_parts.session_context = session_context
+            context_builder.add("learning_session:shared", "state", session_context,
+                                version=session_context["context_version"], priority=86)
+        except Exception as exc:
+            logger.warning("学习会话上下文暂不可用 error_type=%s", type(exc).__name__)
+        if prompt_parts.session_context:
+            try:
+                turn = turn_metadata(prompt_parts.session_context, prompt_parts.constraints.cleaned_text,
+                                     conversation_id=conversation_id,
+                                     material_id=thread_material_id)
+                prompt_parts.g7_turn = turn
+                inferred = _lesson_turn_policy(message, prompt_parts)
+                if inferred['teaching_move'] == 'independent_check':
+                    prompt_parts.mode_prompt = ''
+                can_read_classroom = (
+                    not selected_skill
+                    and inferred['teaching_move'] not in ('pause', 'independent_check')
+                    and not inferred['self_directed']
+                )
+                if can_read_classroom:
+                    from app.services.practice_coaching import classroom_continuation, task_continuation
+                    step = (session_context.get('recommended_next_step') or {}).get('kind')
+                    active_task = (session_context.get('active_task') or {}).get('id')
+                    async with db.begin_nested():
+                        if thread_id:
+                            prompt_parts.classroom_continuation = await classroom_continuation(
+                                db,
+                                user_id,
+                                thread_id,
+                                review_only=not inferred['allow_questions'],
+                            )
+                        if (inferred['allow_questions'] and not prompt_parts.classroom_continuation and active_task
+                                and step in ('resume_handoff', 'continue_task') and not session_context.get('retest')):
+                            prompt_parts.classroom_continuation = await task_continuation(db, user_id, active_task)
+                if (not selected_skill and not inferred['self_directed']
+                        and inferred['teaching_move'] not in ('pause', 'independent_check')
+                        and session_context.get('scope_status') != 'choose_goal'):
+                    async with db.begin_nested():
+                        await prepare_feedback(db, user_id, turn, move=inferred['teaching_move'], message=message,
+                                               corrections_only=not inferred['allow_questions'])
+            except Exception as exc:
+                logger.warning('教学观察暂不可用 error_type=%s', type(exc).__name__)
+
+    # Other conversations' review prompts are optional background, not
+    # evidence of the current lesson. A live stop point takes precedence.
+    if conversation_id and not prompt_parts.has_session_focus and project_id is None:
+        try:
+            summary = await get_conversation_summary_text(
+                conversation_id, db, user_id=user_id, include_current_summary=False
+            )
+            context_builder.add(f"conversation:{conversation_id}:summary", "history", summary, priority=75)
+        except Exception as e:
+            logger.warning("构建记忆/摘要提示失败: %s", safe_exception_summary(e))
+
+    # 项目默认指令
+    if conversation_id:
+        conv_result = await db.execute(
+            select(ChatConversation).where(
+                ChatConversation.id == conversation_id,
+                ChatConversation.user_id == user_id,
+            )
+        )
+        conv = conv_result.scalar_one_or_none()
+        if conv and conv.project_id:
+            proj_result = await db.execute(
+                select(ChatProject).where(
+                    ChatProject.id == conv.project_id,
+                    ChatProject.user_id == user_id,
+                )
+            )
+            proj = proj_result.scalar_one_or_none()
+            if proj and proj.default_instructions:
+                wrapped_proj = wrap_untrusted_context(
+                    "项目自定义指令",
+                    str(proj.default_instructions),
+                    source=f"project:{proj.id}",
+                    max_chars=2000,
+                )
+                prompt_parts.project_instructions = wrapped_proj
+                prompt_parts.project_source = f"project:{proj.id}"
+                system_prompt += "\n\n" + wrapped_proj
+
+    # 注入用户学习画像（个性化建议上下文）
+    try:
+        from app.services.profile_service import get_or_compute_profile, build_profile_prompt_snippet
+        _profile = await get_or_compute_profile(db, user_id)
+        _snippet = build_profile_prompt_snippet(_profile)
+        if _snippet:
+            context_builder.add("profile:current", "state", _snippet, priority=80)
+    except Exception as _pe:
+        logger.warning("用户画像注入失败: %s", safe_exception_summary(_pe))
+
+    # 注入自主 Agent 简报：让对话具备主动规划、风险提醒和下一步建议意识
+    try:
+        from app.services.agent_service import build_agent_brief, build_agent_prompt_snippet
+        _agent_brief = await build_agent_brief(db, user_id)
+        _agent_snippet = build_agent_prompt_snippet(_agent_brief)
+        if _agent_snippet:
+            context_builder.add("agent:brief", "state", _agent_snippet, priority=80)
+    except Exception as _ae:
+        logger.warning("自主 Agent 简报注入失败: %s", safe_exception_summary(_ae))
+
+    try:
+        request = await request_for_user(db, user_id, message, material_ids=all_ids,
+                                         target_scope={"task_id": learning_task_id} if learning_task_id else None,
+                                         browser_time_zone=browser_time_zone)
+        request = replace(request, conversation_id=conversation_id)
+        await add_personal_context(context_builder, db, user_id, request)
+    except Exception as exc:
+        logger.warning("阶段性理解上下文暂不可用: %s", safe_exception_summary(exc))
+
+    # 跨章长期记忆：翻这本书已学章节的结课记录（无记录时提示词要求直说还没细讲）
+    if teaching:
+        from app.services.lesson_memory_service import (
+            LESSON_MEMORY_INSTRUCTION, lesson_memory_item,
+        )
+        system_prompt += "\n\n" + LESSON_MEMORY_INSTRUCTION
+        try:
+            async with db.begin_nested():
+                memory_item = await lesson_memory_item(
+                    db, user_id, message, material_ids=all_ids or None,
+                )
+            if memory_item:
+                source, content, version = memory_item
+                context_builder.add(source, "lesson_memory", content,
+                                    version=version, priority=74)
+        except Exception as exc:
+            logger.warning("本书课时记录上下文暂不可用: %s", safe_exception_summary(exc))
+
+    if not shared_context:
+        bundle = context_builder.build()
+        system_prompt += "\n\n" + bundle.render()
+        logger.info("context assembled policy=%s tokens=%s selected=%s", bundle.diagnostics["policy_version"],
+            bundle.diagnostics["estimated_tokens"], len(bundle.items))
+    # One F8 entry point covers defaults, custom prompts, streaming and sync.
+    from app.services.coach_answer_feedback import (
+        COACH_PRACTICE_INSTRUCTIONS,
+        COACH_PRACTICE_INSTRUCTIONS_NO_TOOLS,
+    )
+    practice_block = (
+        COACH_PRACTICE_INSTRUCTIONS if include_practice_tools
+        else COACH_PRACTICE_INSTRUCTIONS_NO_TOOLS
+    )
+    prompt_parts.practice_instructions = practice_block
+    setattr(context_builder, "_prompt_parts", prompt_parts)
+    system_prompt += "\n" + practice_block
+    if not shared_context:
+        from app.services.coach_persona_service import build_coach_persona_prompt
+        system_prompt += await build_coach_persona_prompt(db, user_id,
+            locale=await user_locale(db, user_id), chat_mode=chat_mode)
+    return system_prompt, detected, auto_selected

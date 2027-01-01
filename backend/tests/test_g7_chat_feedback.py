@@ -66,7 +66,7 @@ async def test_terminal_chat_receipt_and_budget_are_content_free(mode):
         with (
             patch('app.database.async_session_maker', async_sessionmaker(db.bind, expire_on_commit=False)),
             patch('app.routers.chat.AIProviderFactory.create_provider', AsyncMock(return_value=provider)),
-            patch('app.routers.chat.build_learning_session_context', AsyncMock(return_value=ctx)),
+            patch('app.services.chat_prompt_assembly.build_learning_session_context', AsyncMock(return_value=ctx)),
             patch('app.routers.chat.detect_progress_feedback', AsyncMock(return_value=None)),
         ):
             if mode == 'sync':
@@ -111,7 +111,7 @@ async def test_genuine_output_difference_reaches_model_once_and_only_in_scope():
         await db.commit()
         provider = _make_sync_provider()
         with (patch('app.routers.chat.AIProviderFactory.create_provider', AsyncMock(return_value=provider)),
-              patch('app.routers.chat.build_learning_session_context', AsyncMock(return_value=ctx))):
+              patch('app.services.chat_prompt_assembly.build_learning_session_context', AsyncMock(return_value=ctx))):
             for first in [True, False]:
                 await chat_send_sync(ChatRequest(message='继续学', chat_mode='coach'), db, SimpleNamespace(id=uid))
                 prompt = provider.chat.call_args.kwargs['system_prompt']

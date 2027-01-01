@@ -471,9 +471,10 @@ async def test_discuss_reuses_conversation_and_injects_grow_into_main_chat(env, 
         assert all(word in context for word in ("Goal", "Reality", "Options", "Will", "habit/preference"))
         assert not await grow_conversation_context(db, env.other, data["conversation_id"])
         from app.routers import chat
+        from app.services import chat_prompt_assembly
         async def rag(*args, **kwargs):
             return "教学"
-        monkeypatch.setattr(chat, "_build_system_prompt_with_rag", rag)
+        monkeypatch.setattr(chat_prompt_assembly, "_build_system_prompt_with_rag", rag)
         prompt, _, _ = await chat._resolve_materials_and_build_prompt(
             "我想先尝试自己解释", [], data["conversation_id"], db, env.owner,
         )
@@ -533,9 +534,10 @@ async def test_transfer_never_invents_unlearned_or_other_users_old_knowledge(env
 async def test_real_chat_transfer_prompt_and_switch(env, monkeypatch):
     await transfer_data(env)
     from app.routers import chat
+    from app.services import chat_prompt_assembly
     async def rag(*args, **kwargs):
         return "教学"
-    monkeypatch.setattr(chat, "_build_system_prompt_with_rag", rag)
+    monkeypatch.setattr(chat_prompt_assembly, "_build_system_prompt_with_rag", rag)
     async with env.factory() as db:
         prompt, _, _ = await chat._resolve_materials_and_build_prompt("神经网络权重更新", [], None, db, env.owner)
         assert "【跨学科结构迁移线索（仅限用户真实学过的旧知）】" in prompt

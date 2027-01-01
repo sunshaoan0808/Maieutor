@@ -12,6 +12,7 @@ from app.database import Base
 from app.models.material import Material
 from app.models.user import User
 from app.routers import materials
+from app.routers import materials_assets
 from app.services import pdf_figures
 
 
@@ -60,7 +61,7 @@ async def test_lesson_figure_negotiates_webp(isolated, monkeypatch):
     folder = materials._material_assets_dir(10, create=True) / "lesson_figures"
     folder.mkdir(parents=True, exist_ok=True)
     rendered = patterned_jpeg(folder / "fig1_1_test.jpg")
-    monkeypatch.setattr(materials, "_WEBP_MIN_BYTES", 0)
+    monkeypatch.setattr(materials_assets, "_WEBP_MIN_BYTES", 0)
     monkeypatch.setattr(pdf_figures, "ensure_figure_file", lambda *a, **k: rendered)
 
     async with factory() as db:

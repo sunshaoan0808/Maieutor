@@ -16,6 +16,7 @@ from app.database import Base
 from app.models.agent import AgentJob
 from app.models.material import Material
 from app.models.user import User
+from app.routers import materials_assets
 from app.routers import auth, materials
 from app.services import account_deletion, account_export, material_service
 from app.services.account_data_graph import OwnershipError
@@ -83,7 +84,7 @@ async def test_asset_negotiates_cached_webp_and_vary(isolated, monkeypatch):
             pixels[x, y] = ((x * 7 + y * 3) % 256, (x * 5 + y * 11) % 256, (x * 13 + y) % 256)
     source = folder / "figure.png"
     image.save(source, format="PNG")
-    monkeypatch.setattr(materials, "_WEBP_MIN_BYTES", 0)
+    monkeypatch.setattr(materials_assets, "_WEBP_MIN_BYTES", 0)
     async with factory() as db:
         plain = await materials.get_material_asset(10, "figure.png", db, SimpleNamespace(id=1))
         assert plain.media_type == "image/png"
@@ -104,7 +105,7 @@ async def test_asset_negotiates_cached_webp_and_vary(isolated, monkeypatch):
 @pytest.mark.asyncio
 async def test_upload_validates_magic_pixels_and_svg(isolated, monkeypatch):
     _, uploads = isolated
-    monkeypatch.setattr(materials, "get_owned_row", AsyncMock())
+    monkeypatch.setattr(materials_assets, "get_owned_row", AsyncMock())
     async def upload(data, path):
         return await materials.upload_material_asset(
             10, path, UploadFile(io.BytesIO(data), filename=path), None, SimpleNamespace(id=1))

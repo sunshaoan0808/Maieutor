@@ -167,18 +167,18 @@ async def test_alias_preserves_default_and_disabled_connection_behavior(db, rout
 async def test_prompt_only_builds_bundle_when_it_owns_context(db, shared):
     builder = ContextBuilder()
     with (
-        patch("app.routers.chat.ContextBuilder", return_value=builder),
+        patch("app.services.chat_prompt_assembly.ContextBuilder", return_value=builder),
         patch.object(builder, "build", wraps=builder.build) as build,
-        patch("app.routers.chat._detect_materials_from_message", AsyncMock(return_value=[])),
-        patch("app.routers.chat._build_system_prompt_with_rag", AsyncMock(return_value="base")),
+        patch("app.services.chat_prompt_assembly._detect_materials_from_message", AsyncMock(return_value=[])),
+        patch("app.services.chat_prompt_assembly._build_system_prompt_with_rag", AsyncMock(return_value="base")),
         patch("app.services.coach_action_service.silent_prep_context", AsyncMock(return_value="")),
         patch("app.services.profile_service.get_or_compute_profile", AsyncMock(return_value={})),
         patch("app.services.profile_service.build_profile_prompt_snippet", return_value=""),
         patch("app.services.agent_service.build_agent_brief", AsyncMock(return_value={})),
         patch("app.services.agent_service.build_agent_prompt_snippet", return_value=""),
-        patch("app.routers.chat.build_learning_session_context", AsyncMock(return_value={"context_version": 1})),
-        patch("app.routers.chat.request_for_user", AsyncMock(return_value=ContextRequest.from_query("hello"))),
-        patch("app.routers.chat.add_personal_context", AsyncMock()),
+        patch("app.services.chat_prompt_assembly.build_learning_session_context", AsyncMock(return_value={"context_version": 1})),
+        patch("app.services.chat_prompt_assembly.request_for_user", AsyncMock(return_value=ContextRequest.from_query("hello"))),
+        patch("app.services.chat_prompt_assembly.add_personal_context", AsyncMock()),
         patch("app.services.coach_persona_service.build_coach_persona_prompt", AsyncMock(return_value="")),
     ):
         await _resolve_materials_and_build_prompt(message="hello", manual_ids=[], conversation_id=None,

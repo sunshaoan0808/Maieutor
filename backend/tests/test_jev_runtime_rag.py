@@ -167,13 +167,14 @@ class RuntimeTwoAxisRoutingTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_explicit_material_titles_and_attached_ids_are_still_honored(self):
         from app.routers import chat
+        from app.services import chat_prompt_assembly
         from app.services.context_builder import ContextBuilder
-        with patch.object(chat, '_detect_materials_from_message', new=AsyncMock(return_value=[])) as detect, \
-             patch.object(chat, '_build_system_prompt_with_rag', new=AsyncMock(return_value='prompt')) as rag, \
+        with patch.object(chat_prompt_assembly, '_detect_materials_from_message', new=AsyncMock(return_value=[])) as detect, \
+             patch.object(chat_prompt_assembly, '_build_system_prompt_with_rag', new=AsyncMock(return_value='prompt')) as rag, \
              patch('app.routers.prompt_templates.get_user_prompt', new=AsyncMock(return_value='')), \
              patch('app.services.profile_service.get_or_compute_profile', new=AsyncMock(side_effect=ValueError('offline'))), \
              patch('app.services.agent_service.build_agent_brief', new=AsyncMock(side_effect=ValueError('offline'))), \
-             patch.object(chat, 'request_for_user', new=AsyncMock(side_effect=ValueError('offline'))):
+             patch.object(chat_prompt_assembly, 'request_for_user', new=AsyncMock(side_effect=ValueError('offline'))):
             await chat._resolve_materials_and_build_prompt(
                 message='解释 Python 装饰器与闭包的区别', manual_ids=[7],
                 conversation_id=None, db=SimpleNamespace(), user_id=18,

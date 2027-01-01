@@ -9,6 +9,7 @@ from sqlalchemy import select
 from app.models.chat import ChatConversation, ChatTurn
 from app.models.learning_event import LearningEvent
 from app.routers import chat
+from app.services import chat_prompt_assembly
 from app.services.chat_delivery import offer_candidate
 from app.services.chat_tool_dispatch import build_coach_tool_dispatcher, learner_turn_used
 from app.services.context_builder import ContextBuilder
@@ -95,7 +96,7 @@ async def test_sync_continuation_uses_source_without_old_opening_or_probe(replay
     provider = replay.model.provider()
     provider.chat = AsyncMock(return_value='原题是“哪个数是质数？”二是最小的质数。')
     monkeypatch.setattr(chat.AIProviderFactory, 'create_provider', AsyncMock(return_value=provider))
-    monkeypatch.setattr(chat, 'build_learning_session_context', AsyncMock(return_value={
+    monkeypatch.setattr(chat_prompt_assembly, 'build_learning_session_context', AsyncMock(return_value={
         'context_version': 'v1', 'teaching_move': {'move': 'active_recall', 'questions': 1},
         'optional_counterexample': {'question': '旧备问'},
     }))
@@ -112,7 +113,7 @@ async def test_review_reservation_cannot_override_demo_or_enable_conversion(repl
     replay.model.text = '比如二只有两个正因数。'
     snapshot = {'context_version': 'v1', 'teaching_move': {'move': 'active_recall', 'questions': 0,
                 'followup': 'pending'}, 'classroom_review': {'candidate': {'id': 77}}}
-    monkeypatch.setattr(chat, 'build_learning_session_context', AsyncMock(return_value=snapshot))
+    monkeypatch.setattr(chat_prompt_assembly, 'build_learning_session_context', AsyncMock(return_value=snapshot))
     attach = AsyncMock()
     monkeypatch.setattr('app.services.classroom_interleaving_service.attach_natural_interleave_question_set', attach)
     await replay.send('请先给示范。')
@@ -163,7 +164,7 @@ async def test_requested_card_is_not_an_extra_followup(replay, monkeypatch, mess
 async def test_bound_stop_or_retest_never_sends_lesson_to_reply_model(replay, monkeypatch, pause):
     await chapter(replay, 'diagnostic')
     route = '/practice/22?evaluation=3&retest_id=5'
-    monkeypatch.setattr(chat, 'build_learning_session_context', AsyncMock(return_value={
+    monkeypatch.setattr(chat_prompt_assembly, 'build_learning_session_context', AsyncMock(return_value={
         'context_version': 'v1', 'teaching_move': {'move': 'independent_check', 'questions': 1},
         'recommended_next_step': {'kind': 'take_retest'}, 'action_route': route,
     }))
@@ -286,7 +287,7 @@ async def test_self_directed_debugging_keeps_observations_not_prepared_diagnosis
     await chapter(replay, 'guided')
     prep = AsyncMock(return_value='旧教案：高亮答案。')
     monkeypatch.setattr('app.services.chapter_lesson.lesson_context', prep)
-    monkeypatch.setattr(chat, 'build_learning_session_context', AsyncMock(return_value={
+    monkeypatch.setattr(chat_prompt_assembly, 'build_learning_session_context', AsyncMock(return_value={
         'context_version': 'v1', 'teaching_move': {'move': 'contrastive_examples', 'questions': 1},
         'teaching_resume': {'checkpoint_summary': '旧诊断'}, 'optional_counterexample': {'question': '旧备问'},
     }))

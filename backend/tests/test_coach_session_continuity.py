@@ -11,6 +11,7 @@ from test_cross_model_question_delivery import TURN_ID, replay
 from app.models.chat import ChatMessage, ChatToolCall, ChatTurn
 from app.models.material import Material
 from app.routers import chat
+from app.services import chat_prompt_assembly
 from app.services.context_builder import ContextBuilder
 from app.services.learning_intent import parse_turn_constraints
 from app.services.memory_retention_service import project_experience
@@ -150,7 +151,7 @@ async def test_fallback_removes_actual_runtime_tools(replay, monkeypatch):
     replay.model.text = '直接答复。'
     monkeypatch.setattr('app.ai.turn_runtime.plan_runtime_route', AsyncMock(return_value=SimpleNamespace(
         use_tools=True, auto_retrieve=True, source='test', attempts=1)))
-    monkeypatch.setattr(chat, 'build_learning_session_context', AsyncMock(return_value={
+    monkeypatch.setattr(chat_prompt_assembly, 'build_learning_session_context', AsyncMock(return_value={
         'context_version': 'v', 'goal_summary': {'title': 'policy_version=private'},
         'teaching_move': {'move': 'worked_example', 'questions': 1},
     }))

@@ -324,7 +324,7 @@ async def test_d09_direct_answer_streaming_and_sync_only_applicable_rules_zero_f
     async with evaluation_account("zh-CN", "kind-mentor", "普通学习记录") as (db, user_id):
         with (
             patch("app.routers.chat.AIProviderFactory.create_provider", AsyncMock(return_value=sync_provider)),
-            patch("app.routers.chat.build_learning_session_context", AsyncMock(return_value=session_ctx)),
+            patch("app.services.chat_prompt_assembly.build_learning_session_context", AsyncMock(return_value=session_ctx)),
             patch("app.services.anchor_case_service.build_anchor_case_hot_card", AsyncMock(return_value=anchor_stub)),
         ):
             res = await chat_send_sync(
@@ -340,7 +340,7 @@ async def test_d09_direct_answer_streaming_and_sync_only_applicable_rules_zero_f
     async with evaluation_account("zh-CN", "kind-mentor", "普通学习记录") as (db, user_id):
         with (
             patch("app.routers.chat.AIProviderFactory.create_provider", AsyncMock(return_value=stream_provider)),
-            patch("app.routers.chat.build_learning_session_context", AsyncMock(return_value=session_ctx)),
+            patch("app.services.chat_prompt_assembly.build_learning_session_context", AsyncMock(return_value=session_ctx)),
             patch("app.services.anchor_case_service.build_anchor_case_hot_card", AsyncMock(return_value=anchor_stub)),
             patch("app.routers.chat.get_search_settings_dict", AsyncMock(return_value={"coach_web_search_enabled": False})),
             patch("app.routers.chat._persist_streamed_chat_turn", AsyncMock()),
@@ -385,7 +385,7 @@ async def test_d09_short_lesson_mounts_short_example_without_bloat_or_leaks():
     async with evaluation_account("zh-CN", "kind-mentor", "普通学习记录") as (db, user_id):
         with (
             patch("app.routers.chat.AIProviderFactory.create_provider", AsyncMock(return_value=provider)),
-            patch("app.routers.chat.build_learning_session_context", AsyncMock(return_value=session_ctx)),
+            patch("app.services.chat_prompt_assembly.build_learning_session_context", AsyncMock(return_value=session_ctx)),
         ):
             await chat_send_sync(
                 ChatRequest(message="今天只有十分钟，接着学", chat_mode="coach"),
@@ -411,7 +411,7 @@ async def test_d09_deep_dive_tool_gating_and_custom_prompt_preserved():
         await db.commit()
         with (
             patch("app.routers.chat.AIProviderFactory.create_provider", AsyncMock(return_value=sync_provider)),
-            patch("app.routers.chat.build_learning_session_context", AsyncMock(return_value=session_ctx)),
+            patch("app.services.chat_prompt_assembly.build_learning_session_context", AsyncMock(return_value=session_ctx)),
         ):
             await chat_send_sync(
                 ChatRequest(message="深入对比点积和余弦相似度的差异", chat_mode="coach"),
@@ -481,7 +481,7 @@ async def test_d09_independent_check_zero_hints_spoilers_and_fallback_on_leak(ca
     async with evaluation_account("zh-CN", "kind-mentor", "普通学习记录") as (db, user_id):
         with (
             patch("app.routers.chat.AIProviderFactory.create_provider", AsyncMock(return_value=provider)),
-            patch("app.routers.chat.build_learning_session_context", AsyncMock(return_value=session_ctx)),
+            patch("app.services.chat_prompt_assembly.build_learning_session_context", AsyncMock(return_value=session_ctx)),
             patch("app.routers.chat.search_note_context", AsyncMock(return_value=[note_hit])),
         ):
             await chat_send_sync(
@@ -537,7 +537,7 @@ async def test_d09_exploratory_discussion_allows_open_tradeoffs():
     async with evaluation_account("zh-CN", "kind-mentor", "普通学习记录") as (db, user_id):
         with (
             patch("app.routers.chat.AIProviderFactory.create_provider", AsyncMock(return_value=provider)),
-            patch("app.routers.chat.build_learning_session_context", AsyncMock(return_value=session_ctx)),
+            patch("app.services.chat_prompt_assembly.build_learning_session_context", AsyncMock(return_value=session_ctx)),
         ):
             await chat_send_sync(
                 ChatRequest(message="聊聊分布式缓存一致性的架构选型和工程取舍", chat_mode="coach"),
@@ -570,7 +570,7 @@ async def test_d09_project_isolation_blocks_account_session_context():
 
         with (
             patch("app.routers.chat.AIProviderFactory.create_provider", AsyncMock(return_value=provider)),
-            patch("app.routers.chat.build_learning_session_context", session_spy),
+            patch("app.services.chat_prompt_assembly.build_learning_session_context", session_spy),
         ):
             await chat_send_sync(
                 ChatRequest(message="直接告诉我入口函数在哪里", conversation_id=conv_id, chat_mode="normal"),
@@ -817,7 +817,7 @@ async def test_d10_extreme_budget_triggers_explicit_safe_fallback_streaming_and_
         with (
             caplog.at_level(logging.INFO, logger="app.routers.chat"),
             patch("app.routers.chat.AIProviderFactory.create_provider", AsyncMock(return_value=tiny_sync_provider)),
-            patch("app.routers.chat.build_learning_session_context", AsyncMock(return_value=session_ctx)),
+            patch("app.services.chat_prompt_assembly.build_learning_session_context", AsyncMock(return_value=session_ctx)),
         ):
             res = await chat_send_sync(
                 ChatRequest(message="直接告诉我点积定义", chat_mode="coach"),
@@ -837,7 +837,7 @@ async def test_d10_extreme_budget_triggers_explicit_safe_fallback_streaming_and_
     async with evaluation_account("zh-CN", "kind-mentor", "普通学习记录") as (db, user_id):
         with (
             patch("app.routers.chat.AIProviderFactory.create_provider", AsyncMock(return_value=tiny_stream_provider)),
-            patch("app.routers.chat.build_learning_session_context", AsyncMock(return_value=session_ctx)),
+            patch("app.services.chat_prompt_assembly.build_learning_session_context", AsyncMock(return_value=session_ctx)),
             patch("app.routers.chat.get_search_settings_dict", AsyncMock(return_value={"coach_web_search_enabled": False})),
             patch("app.routers.chat._persist_streamed_chat_turn", AsyncMock()),
             patch("app.routers.chat.detect_progress_feedback", AsyncMock(return_value=None)),
@@ -913,7 +913,7 @@ async def test_d10_g7_decision_id_and_trim_diagnostics_persisted_in_chat_turn():
 
         with (
             patch("app.routers.chat.AIProviderFactory.create_provider", AsyncMock(return_value=stream_provider)),
-            patch("app.routers.chat.build_learning_session_context", AsyncMock(return_value=session_ctx)),
+            patch("app.services.chat_prompt_assembly.build_learning_session_context", AsyncMock(return_value=session_ctx)),
             patch("app.routers.chat.get_search_settings_dict", AsyncMock(return_value={"coach_web_search_enabled": False})),
             patch("app.routers.chat.save_chat_progress", AsyncMock(side_effect=_capture_save_progress)),
             patch("app.routers.chat._persist_streamed_chat_turn", AsyncMock()),
@@ -980,7 +980,7 @@ async def test_d09_streaming_run_turn_tool_gating_and_direct_answer_restriction(
         async with evaluation_account("zh-CN", "kind-mentor", "普通学习记录") as (db, user_id):
             with (
                 patch("app.routers.chat.AIProviderFactory.create_provider", AsyncMock(return_value=stream_provider)),
-                patch("app.routers.chat.build_learning_session_context", AsyncMock(return_value=session_ctx)),
+                patch("app.services.chat_prompt_assembly.build_learning_session_context", AsyncMock(return_value=session_ctx)),
                 patch("app.routers.chat.get_search_settings_dict", AsyncMock(return_value={"coach_web_search_enabled": False})),
                 patch("app.ai.turn_runtime.plan_runtime_route", AsyncMock(return_value=fake_route)),
                 patch("app.ai.turn_runtime.run_turn", side_effect=_fake_run_turn),
@@ -1073,7 +1073,7 @@ async def test_d10_conversation_digest_reassembles_as_tier2_and_blocks_retest_sp
                            conversation_id=conv.id, chat_mode='coach')
         with (
             patch("app.routers.chat.AIProviderFactory.create_provider", AsyncMock(return_value=provider)) as create,
-            patch("app.routers.chat.build_learning_session_context", AsyncMock(return_value=session_ctx)),
+            patch("app.services.chat_prompt_assembly.build_learning_session_context", AsyncMock(return_value=session_ctx)),
             patch("app.routers.chat.assemble_chat_prompt_with_budget", side_effect=assemble),
             patch("app.services.conversation_digest.digest_history_slice", compress),
             patch("app.routers.chat.get_search_settings_dict", AsyncMock(return_value={"coach_web_search_enabled": False})),
