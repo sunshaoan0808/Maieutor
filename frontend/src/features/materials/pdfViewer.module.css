@@ -418,6 +418,7 @@
 .cropViewport {
   position: relative;
   overflow: hidden;
+  flex: none;
   margin-inline: auto;
   border-radius: 4px;
 }

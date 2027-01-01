@@ -470,7 +470,7 @@ export function PdfCanvasViewer({ materialId, sourceUrl, autoFallbackOn404 = fal
     if (behavior === 'smooth' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
       behavior = 'auto'
     }
-    const top = Math.max(0, frame.offsetTop - 12)
+    const top = Math.max(0, frame.getBoundingClientRect().top - stage.getBoundingClientRect().top + stage.scrollTop - 12)
     if (typeof stage.scrollTo === 'function') stage.scrollTo({ top, behavior })
     else stage.scrollTop = top
   }
