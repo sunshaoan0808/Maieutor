@@ -79,6 +79,12 @@
 - **验证**：`chat.py` 2525→**1922**、`chat_prompt_assembly.py` 1415→**2054**（合计 -603/+639）；`import app.main` OK；`pyflakes` 新模块 0 条；`git diff --check` 通过。pytest 第一批（6 文件）先红 5 条假失败→改 patch 后第二批 9 文件 **256 passed, 1 skipped, 9 subtests**（17:27）；第三批 9 文件 **99 passed, 17 skipped**（5:41）；第四批 5 文件（`test_side_threads`/`test_growth12_classroom_entry`/`test_lesson_source_focus`/`test_model_availability_and_retry`/`test_p1_ai_mcp_obsidian_kernel`）**59 passed, 6 skipped**（3:39）。
 - **剩余**：`chat.py` 1922 里的 `chat_send`（约 1070 行，被 41 处 `AIProviderFactory` 等 patch 环绕，风险最高）与 `chat_send_sync`（约 323 行）未动；`materials.py` 1726、`agent_service.py` 1236 里的剩余端点/采集函数未动。
 
+
+### 部署记录（2027-01-01）
+
+- 提交：`6f44b96` 调度领导者、`bc9cde5` 巨型文件拆分切片 1-3、`1754375` 复测闭环/帮助证据/CSV 提示、`f988515` healthcheck/`issues.md`。
+- 部署：`pg_dump` 备份 `/root/backups/maieutor_pre_split_20270101_154137.sql.gz`（4.1MB）→ `docker compose build backend frontend` → `up -d --no-deps backend frontend`，`DEPLOY_EXIT=0`。
+- 验收：`scripts/deploy_smoke.sh` 6/6 PASS；容器内 `/health`、`/health/ready` 均 200 且 `database: ok`；alembic `20261231_118` 未变（本轮无迁移）；`pg_locks` advisory=1（单领导者生效）；容器内已有 `scheduler_leader.py`/`chat_prompt_assembly.py`/`materials_*.py` 等新模块，`chat.py` 1922 行；前端 chunk 含「题库里还没有知识点为」「任务独立练习」；近 3 分钟后端日志无 ERROR/Traceback。
 ## 未决 / 已知红（主控维护，2026-12-26 核对）
 
 > 下面这些是日志正文里出现过、且**没有**后续「已修」记录的开放项；修完请从这里删掉并在正文补一条记录。
