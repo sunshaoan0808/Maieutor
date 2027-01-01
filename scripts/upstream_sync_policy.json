@@ -1,0 +1,24 @@
+{
+  "allowed": [
+    {
+      "path": "backend/app/__init__.py",
+      "reason": "fork 版本线独立（当前 2.17.3），版本号由 scripts/version_bump.py 统一管理，不采用上游 2.5.x 版本号。"
+    },
+    {
+      "path": "desktop/package-lock.json",
+      "reason": "桌面端版本字段跟随 fork 版本线，合并时保留 fork 版本。"
+    },
+    {
+      "path": "release-manifest/latest.json",
+      "reason": "发布清单指向 fork 仓库、独立版本和下载地址，不由上游更新覆盖。"
+    },
+    {
+      "path": "frontend/src/features/settings/SettingsDialog.test.tsx",
+      "reason": "fork 设置弹窗使用单页返回式导航，测试按 fork 实际 UI 语义维护；上游分区切换断言不适用。"
+    },
+    {
+      "path": "frontend/src/ui/MarkdownLiveEditor.test.tsx",
+      "reason": "fork 已按本仓 jsdom 环境精简测试垫片；上游新增的 Range/ResizeObserver shim 不影响实现。"
+    }
+  ]
+}
