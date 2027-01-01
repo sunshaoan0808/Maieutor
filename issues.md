@@ -2,17 +2,105 @@
 
 修 bug 流程：先写现象/病根/修法，修完贴验证证据再标已修。
 
+## 2027-01-01 课堂整改（分项验收）
+
+- 本次回归：`.dispatch/logs/bridge-green` 完课并发、目标隔离、复习等 13 通过；`bridge-day` 8 通过，原跳过的 4 条日期用例在临时 PostgreSQL 16 补跑通过（`bridge-pg`）。覆盖上海跨年、UTC、洛杉矶夏令时切换。`display-red` 无效展示编号两次误判 100，`display-green` 修后 15 通过；`bridge-fe-green` 44 通过，`bridge-build` 构建通过。仅 HTTP、组件及数据库分层验证。
+- B3 真实浏览器全链路（2027-01-01，临时 SQLite 栈 `/tmp/qa-reform.db` + uvicorn 18812 + Vite 5184 + 桌面 headless Chromium；非生产、非安卓真机）：`/today` 主卡「选择复测题目」→ 点进 `/practice/1?evaluation=1` 显示「复测缺题」→ 页面内注入 CSV 点「导入本目标题库」得「已加入 1 题，跳过 0 道重复题」并自动刷新出可答新题 → 答 `ValueError` 提交得「已按题库答案核对 · 100/100 · 证据类型：题库答案核对」→ 出现「完成原任务」按钮，点击后显示「原任务已完成」。落库核对：`tasks#1` completed；`outcome_retests#1` passed/100/`answer_without_hints=1`/`evidence_kind=objective_exam`；`/api/today/primary-action?goal_id=1` 不再返回该复测。双账号：user2 复测列表为空、答 user1 的 retest 1 得 404、读 user1 任务评估 404；user1 仍见 1 条 passed。证据 `/root/qa_reform_browser_20270101/`（`reform_browser2.json`、`reform_final_state.png`）。未验安卓真机、未改生产。
+- B3 浏览器复验中的两个观察（未改代码，2027-01-01）：① CSV 导入的「知识点」若不是已确认概念名（填 `Python 异常处理`，目标已确认概念叫 `异常类型`），后端会新建未确认概念，页面提示「已加入 1 题」但复测仍停在「复测缺题」且无提示，用户会以为导入失败；**2027-01-01 已按「页面提示知识点名称」处理，见下方 2027-01-01 复测缺题提示条**（导入不按名称回退匹配）。② 首跑引导浮层「欢迎使用 1/6」与欢迎页会把整屏盖住，期间 `Page.captureScreenshot` 只拍到浮层（同尺寸多张），因此流程断言全部用 `innerText` 文本，截图只保留点掉浮层后的终态；另 snap Chromium 下 CDP `DOM.setFileInputFiles` 读 `/tmp` 文件报 “A requested file or directory could not be found”，改用页面内 `DataTransfer` 构造 `File` 注入 input 才成功（该坑已写入 skill headless-chromium-cdp-qa）。
+- B 入口措辞已修（LessonPage 24 通过、tsc --noEmit 通过）：独立题库可能跨章，任务同章不能保证题目同章；入口改称任务练习。
+
+- B 章节衔接已修（分层验证）：自测结果只提供重做，缺同目标同章练习入口。仅显式目标、唯一未结普通任务时引导，不把自测成绩写成掌握证据。
+- B3 复审已修（分层验证，以下为原问题）：无效展示编号伴随显式独立声明时仍可能得分；有编号必须验证展示，无编号保持旧客户端兼容。通过复测不等于完成原任务，成功页缺少原任务状态和显式完成操作，应读取真实状态、复用版本与门槛检查。
+
+- B3 已修（HTTP 与组件层）：到期缺题优先于继续任务；补题走 evaluation，不带只适用于有题直答的 retest_id；支持 CSV 导入刷新。显式无提示不能覆盖同用户同题同版本两小时内的帮助记录。`.dispatch/logs/b3-cross` 31 passed、21 skipped；最终跨层路由修正另跑 `b3-route-green` 1 passed；`b3-fe-cross` 72 passed、tsc 和 build 通过。未验真机，未自动完成原任务。
+- B3 原始问题：到期无题时继续任务遮住补题动作，目标页未覆盖已映射但题库耗尽；调整优先级并接通已有导入和刷新。复测通过后原任务状态须按门槛核对，不自动结算无关任务。显式无提示声明与服务端帮助记录冲突时，以已观测帮助为准。
+
+- 复审已修（隔离测试）：`.dispatch/logs/second-green` 24 passed, 53 warnings in 173.54s (0:02:53)；前端 40 passed，生产构建通过。A1 本人卡关联外人章节仍计数，统一卡片归属检查；A2 详情与缓存未携带目标，刷新串课，需透传并分键；文件夹目标缺直接 material_id，按真实任务归属校验，不能据单本末章完成整个文件夹。
+
+- 已修（组件级）：课程查询报错时，即便独立复测已经到期，主卡也提前返回 null。改为仅在没有独立主行动时隐藏。`keeps a due retest` 修复前得到 0 个按钮，修复后 TodayPage 和 LessonPage 共 40 项通过。未做真机验收。
+- 阶段证据：`qiwen-cross.log` 19 passed / 9 deselected；`day-green.log` 30 passed / 11 skipped。B 分流与剩余缺题恢复见 `docs/evaluation/qiwen-outcome-trace.md`。
+- D 对照复测（仅隔离测试）：全局指导会导致直接判定题变为反问；按显式意图分开后恢复。无膏与面积偏少仍有概念交叉，未准入。见 docs/evaluation/qiwen-teaching-r2-r3.md。
+- D 实际主路由抽测：提示 19、20 仅复述题面，续课 22 误跳面积比。独立比较强化提示的同例和新例，不改变生产提示。
+- D 第一轮中止：deepseek-v4.1-flash-free 首题返回 recursive/flint-v1.1:free，第二题 429；nemotron-3.5-lightning-free 首题 429。不可归因或切换默认模型。
+
+
+- A1：汇总可能包含撤回卡片、孤儿及不可执行排期；过滤分散，按列表可执行集合统一。
+- A2：末课重提可能进度归零或跨目标结算；活动目标与章节归属混用，按归属约束并幂等返回。试点双课程旧请求出现 409，测试现同时验证不指定目标时拒绝、指定目标仍不跳过能力门槛。`qiwen-pilot.log`：10 passed；前端 tsc 与 npm run build 通过。
+- A3：日期边界风险来自用户/目标时区及固定偏移混用，统一学习日。
+- B/C：复测记录为零不代表故障；沿触发条件和今日主卡追踪到期及返回状态，仅修复可复现断点。
+- F：调度循环随 API 启动，先验证重复调度再隔离；不改已有健康检查契约。
+
+## 2027-01-01 F 调度去重（advisory lock 单领导者，未提交未部署未改生产）
+
+**现象**：同一 PostgreSQL 上起两个 API 进程（uvicorn --workers / compose 多副本），每个进程都会启动全套后台调度与 worker。
+
+**复现**（红）：临时 PostgreSQL 16 + 两个 uvicorn 指向同一库，两进程日志都输出 digest/outbox/draw pregen/h5p pregen/upload GC/note diagnosis/agent runtime 7 类启动行，重复 7 类（`.dispatch/logs/scheduler-leader.txt`）。
+
+**病根**：lifespan 无跨进程互斥，每进程无条件 `create_task` / `.start()`。
+
+**修法**：新增 `backend/app/services/scheduler_leader.py`：PostgreSQL 上用独立 NullPool 连接 `SELECT pg_try_advisory_lock(0x4D414535)`；持锁进程才启动调度/worker，其余进程只提供 API 并打 WARNING；连接断开（含崩溃）锁自动释放，可被新进程接管。`SCHEDULER_LEADER_ELECTION=false` 关闭（默认开）；SQLite 桌面端 no-op；锁查询异常 fail-open（按领导者继续并 WARNING）。`main.py` lifespan 23 处把周期循环与 worker 启动收敛到 `scheduler_leader`，finally 对非领导者为 `None` 的任务安全取消，`close_db()` 前 `invalidate()` 释放锁连接（避免还回连接池导致会话级锁不释放）。不动 `/health` 契约、不改 compose、不改生产。
+
+**验证**：
+- `tests/test_scheduler_leader.py`（`MNEMOX_SCHEDULER_LEADER_PG_URL` 指向临时库）：**7 passed**（SQLite no-op、PG 第二进程非领导者且连接关闭、领导者保持连接、开关关闭不连库、异常 fail-open、真实 PG 互斥并释放后可再获取）。
+- 修复后同法起 18813/18814：仅 18813 输出 7 类启动行；18814 仅 WARNING「本进程未取得调度主锁，仅提供 API，不启动后台调度与 worker」；两进程 `/health` 均 200。
+- 杀 18813 后 18814 仍 200；新起 18815 取得锁并启动 7 类调度，`/health` 200；两进程 SIGTERM 关闭干净（`Application shutdown complete`）。日志中的 neo4j graph_store 关闭 warning 修复前已有，与本次无关。
+- `tests/test_wave3_demo_guard.py` 1 passed 1 skipped；`tests/test_account_u1.py` + `test_scheduler_leader.py` 全量 **16 passed, 1 skipped**（95.68s，PG 用例无环境变量时跳过）；`tests/test_security_boundary_hardening.py` 8 passed。
+
+**限制**：临时容器与 /tmp 日志已清理；未部署、未提交；非领导者进程不会热接管调度，需要重启（单副本 compose 重启即恢复）；真实多副本/`--workers N` 未在生产演练。
+
+## 2027-01-01 复测缺题提示所需知识点名（未提交未部署）
+
+**现象**：CSV「知识点」写成另一种写法（把已确认概念 `异常类型` 写成 `Python 异常处理`）时，导入新增题目挂在新建未确认概念上，复测仍缺题；页面只写「题库里暂时没有同一知识点的可用变式」，没说要哪个知识点，用户以为导入失败。
+
+**修法**：`_retest_view`（`app/routers/learning_outcomes.py`）在 first-party `needs_question` 且无候选变式时返回 `missing_concepts`（原评估 `concept_ids` 对应的 `Concept.name`，按 id 排序；一旦有候选变式就不再返回）。前端 `RetestForm` 缺题提示带出名称：「复测缺题：题库里还没有知识点为「异常类型」的可用变式。请导入标有同一知识点、带参考答案的新题（CSV 的「知识点」列填同一个名称）。」无名称时保持旧文案。导入行为不变（不按名称回退匹配，仍新建未确认概念）。
+
+**验证**：
+- 后端 `tests/test_reform_outcome.py -k missing_variant`：先红（`KeyError: 'missing_concepts'`）后绿 **1 passed**；覆盖「错名知识点导入后仍缺题且 `missing_concepts == ['Python conversion']`」「正确知识点导入后出现 `suggested_question` 且 `missing_concepts` 消失」。
+- 前端 `GoalOutcomePanel.test.tsx` + `RetestCompletion.test.tsx` **20 passed**，`tsc --noEmit` 通过；先红为类型缺字段 + 文案不存在。
+- `tests/test_reform_outcome.py` + `tests/test_first_party_outcome_loop.py` 全量 **28 passed, 21 skipped**（4:13）；`git diff --check` 通过。
+- 未重跑真实浏览器（仅文案与新增字段，B3 流程此前已走通）。
+
+## 2027-01-01 巨型文件拆分切片 2：materials / agent_service / chat（未提交未部署）
+
+- **现象**：`materials.py` 2816 行、`agent_service.py` 1775 行、`chat.py` 2615 行（切片 1 之后仍过大），路由与业务查询/写入/提示拼装混在单文件里。
+- **修法**（纯搬移，行为零变更，原模块全部重新导出）：
+  - `materials.py` → `materials_assets.py`（408 行，文件/资产/课程插图/裁图）、`materials_reading.py`（330 行，阅读进度/书签/批注）、`materials_distillation.py`（485 行，洞见/裁边/金句卡/蒸馏）；在**原位置** `router.include_router(...)` 挂载以保持路由注册顺序。
+  - `agent_service.py` → `agent_write_flow.py`（598 行：`has_explicit_write_veto/may_propose_write/_heuristic_write_intent/_detect_agent_write_intent/_annotate_write_draft_duplicates/build_agent_write_draft/execute_agent_write_draft`）。
+  - `chat.py` → `chat_material_scope.py`（129 行：`BASE_SYSTEM_PROMPT`、`MAX_*`、`AUTO_MATERIAL_LIMIT`、`_looks_like_read_materials_intent`、`_get_material_briefs`、`_lesson_source_hint`、`_get_recent_material_ids`）。
+  - 测试 patch 面随代码迁移：`test_agent_eval_cases.py`/`test_regex_and_hard_limit_audit_regressions.py` 的 `user_today` → `agent_write_flow`；`test_upload_error_i18n.py`/`test_p1_security_assets_auth.py` 的 `get_owned_row`/`_save_material_asset_bytes` → `materials_assets`；`test_p1_security_assets_auth.py`/`test_lesson_figure_webp_and_blanks.py` 的 `_WEBP_MIN_BYTES` → `materials_assets`。
+- **验证**：`wc -l` 后 materials 2816→**1726**、agent_service 1775→**1236**、chat 2615→**2525**；`app.openapi()` `/materials` 路径 **85 条**、方法与顺序与 HEAD 完全一致；`import app.main` OK；`git diff --check` 通过。pytest：agent 组 **98 passed + 13 subtests**（8:56）、materials 组 **77 passed** + 2 failed（其中 `test_upload_validates_magic_pixels_and_svg` 因 `materials.get_owned_row` patch 未迁移已修，p1 文件复跑 **14 passed、1 failed**）、chat 组 **58 passed + 17 subtests**（2:28）。遗留 failed：`test_p1_security_assets_auth.py::test_readiness_status_preserves_legacy_health`（`/health/ready` 本机返回 degraded，已在 HEAD 干净 worktree 复现同样失败，非本次拆分回归）。
+- **剩余**：`chat.py` 2525 里的 `_resolve_materials_and_build_prompt`(~420 行)/`chat_send`(~1070 行) 被 169 处 `app.routers.chat.*` 测试 patch 直挂，未搬；`materials.py` 1726 里的资料导入/列表/搜索端点与 `get_material` 等未搬；`agent_service.py` 1236 里的 `build_agent_brief` 采集函数与 `execute_agent_action` 未搬。
+
+## 2027-01-01 巨型文件拆分切片 3：chat.py 提示装配簇搬到 chat_prompt_assembly（未提交未部署）
+
+- **现象**：`chat.py` 切片 2 后仍 2525 行，其中 `_detect_materials_from_message`、`_load_materials`、`_build_system_prompt_with_rag`、`_resolve_materials_and_build_prompt` 四个函数占 611 行（263–873），且与既有 `app/services/chat_prompt_assembly.py` 同属提示词装配簇。
+- **修法**（纯搬移，行为零变更）：把 4 个函数整体追加到 `app/services/chat_prompt_assembly.py`（1415→2054 行），补其所需 import（settings/Material/chat 模型/chat_material_scope 常量/context_policy/learning_session_context/material_image_service/memory_service/retrieval_router/error_safety 等）；`chat.py` 原位置改为 `from app.services.chat_prompt_assembly import (...)` 重新导出，`chat_send` / `chat_send_sync` 的调用点不变。
+- **测试 patch 面迁移**（patch 目标随代码走）：新增 import `from app.services import chat_prompt_assembly` 并把 `chat.build_learning_session_context` / `request_for_user` / `add_personal_context` / `ContextBuilder` / `_detect_materials_from_message` / `_build_system_prompt_with_rag` / `_load_materials` / `RetrievalRouter` 的 patch 指向 `app.services.chat_prompt_assembly`（涉及 `test_stage4_backend_convergence.py`、`test_chat_retrieval_router_integration.py`、`test_jev_runtime_rag.py`、`test_coach_session_continuity.py`、`test_lesson_turn_policy.py`、`test_cross_model_question_delivery.py`、`test_proactive_metacognition_compaction_transfer.py`、`test_g7_chat_feedback.py`、`test_g2_prompt_assembler_chat.py`）；`chat._resolve_materials_and_build_prompt` 的 24 处 patch 仍有效（调用点还在 chat.py）。
+- **验证**：`chat.py` 2525→**1922**、`chat_prompt_assembly.py` 1415→**2054**（合计 -603/+639）；`import app.main` OK；`pyflakes` 新模块 0 条；`git diff --check` 通过。pytest 第一批（6 文件）先红 5 条假失败→改 patch 后第二批 9 文件 **256 passed, 1 skipped, 9 subtests**（17:27）；第三批 9 文件 **99 passed, 17 skipped**（5:41）；第四批 5 文件（`test_side_threads`/`test_growth12_classroom_entry`/`test_lesson_source_focus`/`test_model_availability_and_retry`/`test_p1_ai_mcp_obsidian_kernel`）**59 passed, 6 skipped**（3:39）。
+- **剩余**：`chat.py` 1922 里的 `chat_send`（约 1070 行，被 41 处 `AIProviderFactory` 等 patch 环绕，风险最高）与 `chat_send_sync`（约 323 行）未动；`materials.py` 1726、`agent_service.py` 1236 里的剩余端点/采集函数未动。
+
 ## 未决 / 已知红（主控维护，2026-12-26 核对）
 
 > 下面这些是日志正文里出现过、且**没有**后续「已修」记录的开放项；修完请从这里删掉并在正文补一条记录。
 
 | 项 | 状态 | 出处（issues.md） |
 | --- | --- | --- |
-| 巨型文件剩余拆分：`chat.py` 3938、`materials.py` 2895、`agent_service.py` 2629（`MaterialReader.tsx` 首刀已完成 2846→2116） | 待做 | 2026-12-26 条 |
+| 巨型文件剩余拆分（切片 3 后：`chat.py` 1922、`materials.py` 1726、`agent_service.py` 1236；`MaterialReader.tsx` 2846→2116） | 待做（切片 4：`chat_send` 等） | 2026-12-26 条 / 2027-01-01 条 |
 | Wave 2 跳过的学习统计/错题/笔记路由重构 + 4 个教练提交 | 待做 | 2026-12-15 条 |
 | `repair_with_map` 只对新上传生效（存量资料需手动 `fix_pdf_glyph_map.py N --apply`；资料 9 已手工修完） | 已知限制 | 2026-12-10 条 |
 | Chromium <105 的老 Android WebView 高亮不可用（仅提示） | 已知限制，未真机验 | 2026-12-11 条 |
 | 阅读位置 `reading_state` 后端已落（12-13），浏览器双端人工复核未做 | 待做（复核） | 2026-12-12/13 条 |
+
+## 2027-01-01 健康检查改造（已修，已部署）
+
+**现象**：Neo4j 正常也会报不健康；后端 worker 异常时仍可能显示健康；容器 unhealthy 无人消费；`/health/ready` 不看 DB。
+
+**病根**：Neo4j 误探前端 80 端口；后端 `/health/live` 恒回 ok；healthcheck 只写容器状态没有告警消费方；`/health/ready` 仅聚合 worker snapshot。
+
+**修法**：①Neo4j 用镜像自带 wget 探容器内 7474；②后端 healthcheck 改探 `/health/ready`（7 类 worker 启用项 200/503，保留 30s 宽限/3 次重试）；③`main.py:905` 增 `_database_ready()`：`SELECT 1` + 2.5s 超时，响应 `{"status","database"}`，DB 不可达 503；④告警消费：Hermes no_agent cron `d075ec1861d3`（每 30m）跑 `/root/.hermes-qianmm/scripts/qiwen_backend_health.py`，容器内探 `/health/ready`，连续 2 次失败才推送、12h 重提醒、恢复发一条（状态文件 `~/.hermes-qianmm/state/qiwen_backend_health.json`）。
+
+**验证**：`docker compose config -q` 退出 0；neo4j 探针隔离容器实测 0；`pytest tests/test_health_ready.py tests/test_wave2_hardening.py -k "health_ready or compose"` → **5 passed**；重新 build + `up -d` 后 `docker exec maieutor-backend-1 ... /health/ready` → **200 {"status":"ok","database":"ok"}**，容器 healthy，healthcheck 已是新命令；告警脚本 `--selftest` 6 项 PASS + 实跑静默。
+**未做**：P1 调度进程拆分仍待做（见上表）；改动未 commit。
 
 ## 2026-12-31 资料 9《SMT 表面贴装工艺》残字清零（已修，已落库，未提交未发版）
 
