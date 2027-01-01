@@ -25,7 +25,7 @@ from app.models.user import User
 from app.services.review_scheduler import apply_review
 from app.services.review_lineage_service import apply_recall_rating, assess_chapter_review, build_two_step_variant_review
 from app.services.review_schedule_identity import ensure_review_schedule
-from app.services.review_due_count import count_due_reviews
+from app.services.review_due_count import count_due_reviews, due_cards_where, due_reviews_where
 from app.services.chapter_mastery_service import get_chapter_mastery
 from app.services.learning_event_service import (
     CanonicalEventType,
@@ -158,18 +158,19 @@ async def list_review_tasks(
     task_id: Annotated[int | None, Query(ge=1, le=2147483647)] = None,
 ):
     now = utc_now_db()
-    query = select(ReviewSchedule).where(
-        ReviewSchedule.user_id == current_user.id,
-        ReviewSchedule.is_archived == False,
-        ReviewSchedule.status != "skipped",
-    )
+    query = select(ReviewSchedule)
+    if scope == "due":
+        query = query.where(*due_reviews_where(int(current_user.id), now))
+    else:
+        query = query.where(
+            ReviewSchedule.user_id == current_user.id,
+            ReviewSchedule.is_archived.is_(False),
+            ReviewSchedule.status != "skipped",
+        )
     if item_type != "all":
         query = query.where(ReviewSchedule.item_type == item_type)
     if task_id is not None:
         query = query.where(ReviewSchedule.id == task_id)
-    if scope == "due":
-        # Match the badge's canonical meaning: only pending and overdue.
-        query = query.where(ReviewSchedule.status == "pending", ReviewSchedule.scheduled_date <= now)
     query = query.order_by(ReviewSchedule.scheduled_date.asc(), ReviewSchedule.id).offset(skip).limit(limit)
 
     result = await db.execute(query)
@@ -656,114 +657,43 @@ async def get_review_summary(
     """今日页分项到期：cards、wrong、tasks 三类计数 + 合并前 8 条。"""
     user_id = int(current_user.id)
     now = utc_now_db()
-    
-    # 1) AnkiCard 到期数
-    cards_due_result = await db.execute(
-        select(func.count(AnkiCard.id)).where(
-            AnkiCard.user_id == user_id,
-            AnkiCard.due_at <= now,
-        )
+    cards = due_cards_where(user_id, now)
+    due = due_reviews_where(user_id, now)
+    cards_due = await db.scalar(select(func.count(AnkiCard.id)).where(*cards))
+    counts = dict((await db.execute(
+        select(ReviewSchedule.item_type, func.count(ReviewSchedule.id))
+        .where(*due).group_by(ReviewSchedule.item_type)
+    )).all())
+    wrong_due = counts.get("question", 0)
+    tasks_due = counts.get("chapter", 0)
+
+    # Keep the public IDs (card, wrong question, chapter schedule) distinct.
+    card_rows = select(
+        AnkiCard.id, AnkiCard.front, AnkiCard.due_at,
+    ).where(*cards).order_by(AnkiCard.due_at, AnkiCard.id).limit(8)
+    wrong_rows = (
+        select(WrongQuestion.id, Question.content, ReviewSchedule.scheduled_date)
+        .select_from(ReviewSchedule)
+        .join(WrongQuestion, WrongQuestion.id == ReviewSchedule.item_id)
+        .join(Question, Question.id == WrongQuestion.question_id)
+        .where(*due, ReviewSchedule.item_type == "question")
+        .order_by(ReviewSchedule.scheduled_date, ReviewSchedule.id).limit(8)
     )
-    cards_due = int(cards_due_result.scalar() or 0)
-    
-    # 2) WrongQuestion 到期数（未 mastered）
-    wrong_due_result = await db.execute(
-        select(func.count(WrongQuestion.id)).where(
-            WrongQuestion.user_id == user_id,
-            WrongQuestion.next_review_at <= now,
-            WrongQuestion.mastery_status != "mastered",
-        )
+    task_rows = (
+        select(ReviewSchedule.id, Chapter.title, ReviewSchedule.scheduled_date)
+        .join(Chapter, Chapter.id == ReviewSchedule.item_id)
+        .where(*due, ReviewSchedule.item_type == "chapter")
+        .order_by(ReviewSchedule.scheduled_date, ReviewSchedule.id).limit(8)
     )
-    wrong_due = int(wrong_due_result.scalar() or 0)
-    
-    # 3) ReviewSchedule 到期数（仅 chapter 任务，question 已计入 wrong_due）
-    tasks_due = int((await db.scalar(
-        select(func.count(ReviewSchedule.id)).where(
-            ReviewSchedule.user_id == user_id,
-            ReviewSchedule.is_archived.is_(False),
-            ReviewSchedule.status == "pending",
-            ReviewSchedule.scheduled_date <= now,
-            ReviewSchedule.item_type != "question",
-        )
-    )) or 0)
-    
-    # 4) 合并三类，按 due_at 升序取前 8 条
     items = []
-    
-    # AnkiCard
-    card_result = await db.execute(
-        select(AnkiCard).where(
-            AnkiCard.user_id == user_id,
-            AnkiCard.due_at <= now,
-        ).order_by(AnkiCard.due_at.asc()).limit(8)
-    )
-    for card in card_result.scalars().all():
-        items.append(ReviewSummaryItem(
-            kind="card",
-            id=card.id,
-            title=card.front[:60],
-            due_at=to_utc_iso(card.due_at) if card.due_at else None,
-        ))
-    
-    # WrongQuestion
-    wrong_result = await db.execute(
-        select(WrongQuestion)
-        .options(selectinload(WrongQuestion.question))
-        .where(
-            WrongQuestion.user_id == user_id,
-            WrongQuestion.next_review_at <= now,
-            WrongQuestion.mastery_status != "mastered",
-        ).order_by(WrongQuestion.next_review_at.asc()).limit(8)
-    )
-    for wq in wrong_result.scalars().all():
-        title = wq.question.content[:60] if wq.question else f"错题 #{wq.id}"
-        items.append(ReviewSummaryItem(
-            kind="wrong",
-            id=wq.id,
-            title=title,
-            due_at=to_utc_iso(wq.next_review_at) if wq.next_review_at else None,
-        ))
-    
-    # ReviewSchedule (tasks)
-    task_result = await db.execute(
-        select(ReviewSchedule)
-        .where(
-            ReviewSchedule.user_id == user_id,
-            ReviewSchedule.is_archived.is_(False),
-            ReviewSchedule.status == "pending",
-            ReviewSchedule.scheduled_date <= now,
-            ReviewSchedule.item_type != "question",
-        ).order_by(ReviewSchedule.scheduled_date.asc()).limit(8)
-    )
-    tasks = list(task_result.scalars().all())
-    # Batch load chapters for task items
-    chapter_item_ids = [t.item_id for t in tasks if t.item_type == "chapter"]
-    ch_map = {}
-    if chapter_item_ids:
-        ch_result = await db.execute(
-            select(Chapter)
-            .join(Material, Chapter.material_id == Material.id)
-            .where(Chapter.id.in_(chapter_item_ids), Material.user_id == user_id)
-        )
-        ch_map = {c.id: c for c in ch_result.scalars().all()}
-    
-    for task in tasks:
-        if task.item_type == "chapter":
-            chapter = ch_map.get(task.item_id)
-            title = chapter.title[:60] if chapter else f"章节复习 #{task.item_id}"
-        else:
-            title = f"复习任务 #{task.item_id}"
-        items.append(ReviewSummaryItem(
-            kind="task",
-            id=task.id,
-            title=title,
-            due_at=to_utc_iso(task.scheduled_date) if task.scheduled_date else None,
-        ))
-    
-    # 排序并截断
+    for kind, query in (("card", card_rows), ("wrong", wrong_rows), ("task", task_rows)):
+        for item_id, title, due_at in await db.execute(query):
+            items.append(ReviewSummaryItem(
+                kind=kind, id=item_id, title=(title or "")[:60], due_at=to_utc_iso(due_at),
+            ))
     items.sort(key=lambda x: x.due_at or "")
     items = items[:8]
-    
+
     return ReviewSummaryResponse(
         cards_due=cards_due,
         wrong_due=wrong_due,

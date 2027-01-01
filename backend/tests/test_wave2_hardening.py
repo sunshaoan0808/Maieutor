@@ -151,8 +151,8 @@ async def test_w2_2_obsidian_scheduler_idle_backoff_and_reset():
 
 def test_w2_4_docker_compose_defines_backend_and_frontend_healthchecks():
     compose_text = (REPO_ROOT / "docker-compose.yml").read_text(encoding="utf-8")
-    assert "/health/live" in compose_text
-    assert "http://127.0.0.1:80/index.html" in compose_text
+    assert "/health/ready" in compose_text
+    assert "http://127.0.0.1:7474" in compose_text
     assert compose_text.count("healthcheck:") >= 3
 
 

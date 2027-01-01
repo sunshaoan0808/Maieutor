@@ -219,6 +219,18 @@ afterEach(async () => {
 })
 
 describe('LessonPage', () => {
+  it.each([42, null])('自测后只使用服务端确认的本课练习任务 %s', async practice_task_id => {
+    setLesson({ ...detail, lesson, latest_attempt_id: 17, practice_task_id })
+    mocks.getChapterQuiz.mockResolvedValue({ id: 17, status: 'completed', score: 95 })
+    await renderPage()
+    await settle()
+    expect(host.textContent).toContain('上次得分')
+    expect(host.textContent).toContain('自测成绩不计入独立练习')
+    expect(host.textContent?.includes('去做任务独立练习')).toBe(practice_task_id != null)
+    expect(host.querySelector('a[href^="/practice/"]')?.getAttribute('href') ?? null)
+      .toBe(practice_task_id ? '/practice/42' : null)
+  })
+
   it('首屏只发一次 bundle 请求，并预填 wrapup / marks 缓存，不再单独拉列表', async () => {
     const withMaterial: LessonDetail = {
       ...detail,
@@ -250,7 +262,7 @@ describe('LessonPage', () => {
     await settle()
 
     expect(mocks.getLessonBundle).toHaveBeenCalledTimes(1)
-    expect(mocks.getLessonBundle).toHaveBeenCalledWith(10)
+    expect(mocks.getLessonBundle).toHaveBeenCalledWith(10, 7)
     expect(mocks.getLesson).not.toHaveBeenCalled()
     expect(mocks.listHighlights).not.toHaveBeenCalled()
     expect(mocks.listAnnotations).not.toHaveBeenCalled()
@@ -423,7 +435,7 @@ describe('LessonPage', () => {
     await act(async () => completeButton.click())
     await settle()
 
-    expect(mocks.completeLesson).toHaveBeenCalledWith(10)
+    expect(mocks.completeLesson).toHaveBeenCalledWith(10, 7)
     expect(host.textContent).toContain('下一课 · 第 3 章 回流')
   })
 
@@ -441,7 +453,7 @@ describe('LessonPage', () => {
     await act(async () => buttonWithText('完成本课').click())
     await settle()
 
-    expect(mocks.completeLesson).toHaveBeenCalledWith(10)
+    expect(mocks.completeLesson).toHaveBeenCalledWith(10, 7)
     expect(host.textContent).toContain('这一课学完了')
     expect(host.textContent).toContain(lesson.summary)
     expect(host.textContent).toContain('存为笔记')

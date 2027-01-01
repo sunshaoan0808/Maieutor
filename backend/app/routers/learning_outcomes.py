@@ -16,6 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth import get_current_user
 from app.database import get_db
+from app.models.concept import Concept
 from app.models.material import Material
 from app.models.outcome import GoalOutcomePolicy, OutcomeRetest
 from app.models.progress import OutputEvaluation
@@ -39,7 +40,7 @@ from app.services.outcome_service import (
 from app.services.projection_outbox_service import _lock_projection_users
 from app.services.transfer_verification_service import (
     ARTIFACT_CRITERIA, display_key, list_artifact_verifications, rebuild_artifact_projections,
-    observed_practice_help, record_transfer_exposure, review_task_artifact, revoke_artifact_verification, submit_task_artifact,
+    recent_question_help, observed_practice_help, record_transfer_exposure, review_task_artifact, revoke_artifact_verification, submit_task_artifact,
 )
 from app.utils.mutation_lock import lock_user_mutation
 from app.utils.sync import begin_idempotent_operation, complete_idempotent_operation
@@ -247,6 +248,7 @@ async def _retest_view(db: AsyncSession, row: OutcomeRetest) -> dict:
         task, goal = await owned_task(db, row.user_id, row.task_id)
         original = await _owned_attempt(db, row.user_id, row.evaluation_id)
         policy = await policy_for(db, row.user_id, goal.id)
+        candidate = None
         if policy and original.source_ref:
             candidate = await retest_question(
                 db, row.user_id, task, goal, policy, original.source_ref,
@@ -254,6 +256,16 @@ async def _retest_view(db: AsyncSession, row: OutcomeRetest) -> dict:
             )
             if candidate:
                 result["suggested_question"] = candidate[0].view()
+        # A learner importing a CSV with a differently named 知识点 silently
+        # misses the variant; name the concept the server can still accept.
+        concept_ids = [cid for cid in (original.assessment_meta or {}).get("concept_ids") or []
+                       if isinstance(cid, int) and not isinstance(cid, bool)]
+        if candidate is None and concept_ids:
+            names = (await db.scalars(select(Concept.name).where(
+                Concept.user_id == row.user_id, Concept.id.in_(concept_ids),
+            ).order_by(Concept.id))).all()
+            if names:
+                result["missing_concepts"] = list(names)
     return result
 
 
@@ -378,8 +390,10 @@ async def create_outcome_attempt(
             if exercise['revision'] != body.exercise_ref.revision:
                 raise HTTPException(409, '资料已更新，请重新打开本题')
         help_state = body.hint_exposure
-        if help_state == 'observed':
+        if help_state == 'observed' or (help_state == 'none' and body.display_id is not None):
             help_state = await observed_practice_help(db, uid, task_id, ref, body.display_id)
+        elif help_state == 'none' and ref:
+            help_state = await recent_question_help(db, uid, ref)
         result = await submit_attempt(
             db, uid, task, goal, attempt_id=str(body.attempt_id),
             question_ref=ref, answer_text=body.answer_text, hint_exposure=help_state,
@@ -519,6 +533,22 @@ async def answer_retest(
             without_hints = {'none': True, 'assisted': False, 'unknown': None}[help_state]
     if first_party:
         response.headers["Cache-Control"] = "no-store"
+    overridden = False
+    if body.without_hints is True and item.response_text is None:
+        ref = item.source_ref if item.question_id else (
+            body.question_ref.model_dump() if body.question_ref else None)
+        if not first_party and item.question_id:
+            ref = await live_retest_question(db, item)
+        if body.display_id is not None:
+            observed = await observed_practice_help(
+                db, uid, item.task_id, ref, body.display_id, retest_id=item.id)
+        else:
+            observed = await recent_question_help(db, uid, ref)
+        if observed != 'none':
+            without_hints = False if observed == 'assisted' else None
+            overridden = True
+    elif without_hints is True and (item.source_ref or {}).get('help_overrode_claim'):
+        without_hints = item.answer_without_hints
     if first_party and item.response_text is not None:
         matches_ref = body.question_ref is None or (
             body.question_ref.question_id == item.question_id
@@ -545,6 +575,8 @@ async def answer_retest(
             display_id=str(body.display_id) if body.display_id else None,
             question_ref=body.question_ref.model_dump() if body.question_ref else None,
         )
+        if overridden:
+            item.source_ref = {**(item.source_ref or {}), 'help_overrode_claim': True}
         await db.commit()
         return retest_data(item)
     if item.response_text is not None:
@@ -564,6 +596,8 @@ async def answer_retest(
     )) if item.question_id else None
     item.response_text = body.answer_text.strip()
     item.answer_without_hints = without_hints
+    if overridden:
+        item.source_ref = {**(item.source_ref or {}), 'help_overrode_claim': True}
     objective = question is not None and question.question_type in ("choice", "fill_blank")
     if objective and question.answer and without_hints:
         correct = objective_answer_matches(question, item.response_text)

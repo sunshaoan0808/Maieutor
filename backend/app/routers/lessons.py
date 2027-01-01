@@ -162,10 +162,16 @@ async def _lesson_detail(
     chapter_id: int,
     chapter: Chapter,
     material: Material,
+    goal_id: Optional[int] = None,
 ) -> LessonDetail:
     text, _derived, source_start = resolve_chapter_span(material.content, chapter)
     ordered = await _ordered_chapters(db, int(chapter.material_id))
-    goal = await _goal_for_chapter(db, user_id, int(chapter.material_id), chapter_id)
+    if goal_id is not None:
+        goal = await _completion_goal(db, user_id, int(material.id), goal_id)
+    else:
+        goal = await _goal_for_chapter(db, user_id, int(material.id), chapter_id)
+        if goal is None:
+            goal = await _completion_goal(db, user_id, int(material.id), None)
     latest_attempt_id = await db.scalar(
         select(ChapterQuizAttempt.id)
         .where(
@@ -198,7 +204,19 @@ async def _lesson_detail(
             )
         except Exception:
             figures = []
+    # Never use a guessed course or choose between several unfinished tasks.
+    practice_task_id = None
+    if goal_id is not None and goal is not None and goal.status == 'active':
+        matches = (await db.scalars(select(Task.id).where(
+            Task.goal_id == goal.id, Task.chapter_id == chapter_id,
+            Task.status.in_(['pending', 'in_progress']),
+            Task.task_type.in_(['learn', 'practice']),
+            or_(Task.planner_origin.is_(None), Task.planner_origin != 'remediation'),
+        ).limit(2))).all()
+        if len(matches) == 1:
+            practice_task_id = matches[0]
     return LessonDetail(
+        practice_task_id=practice_task_id,
         chapter=LessonChapter(
             id=chapter.id,
             material_id=int(chapter.material_id),
@@ -225,24 +243,26 @@ async def _lesson_detail(
 @router.get("/chapters/{chapter_id}", response_model=LessonDetail)
 async def get_lesson(
     chapter_id: int,
+    goal_id: Optional[int] = Query(None, ge=1),
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
     user_id = int(current_user.id)
     chapter, material = await _owned_chapter(db, user_id, chapter_id)
-    return await _lesson_detail(db, user_id, chapter_id, chapter, material)
+    return await _lesson_detail(db, user_id, chapter_id, chapter, material, goal_id)
 
 
 @router.get("/chapters/{chapter_id}/bundle", response_model=LessonBundleOut)
 async def get_lesson_bundle(
     chapter_id: int,
+    goal_id: Optional[int] = Query(None, ge=1),
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
     """课时页首屏聚合读：单章详情 + 结课（可为空）+ 当前资料下全部划线/批注/书签。"""
     user_id = int(current_user.id)
     chapter, material = await _owned_chapter(db, user_id, chapter_id)
-    lesson = await _lesson_detail(db, user_id, chapter_id, chapter, material)
+    lesson = await _lesson_detail(db, user_id, chapter_id, chapter, material, goal_id)
     material_id = int(chapter.material_id)
     wrapup = await lesson_wrapup_service.get_wrapup(db, user_id, chapter_id)
     highlights = await highlight_service.list_highlights(
@@ -304,49 +324,74 @@ async def generate_lesson(
     return LessonGenerateResult(lesson=pack, cached=False)
 
 
+async def _completion_goal(
+    db: AsyncSession, user_id: int, material_id: int, goal_id: Optional[int],
+) -> Optional[Goal]:
+    owned = select(Goal).where(Goal.user_id == user_id, Goal.material_id == material_id)
+    if goal_id is not None:
+        from app.services.learning_candidates import goal_material_ids
+
+        goal = await db.scalar(select(Goal).where(Goal.user_id == user_id, Goal.id == goal_id))
+        if goal is None or material_id not in await goal_material_ids(db, user_id, goal):
+            raise HTTPException(404, "Goal not found")
+        return goal
+
+    # A legacy retry must not switch to a different active course after completion.
+    goals = (await db.scalars(owned.where(Goal.status.in_(("active", "completed")))
+                              .order_by(Goal.updated_at.desc(), Goal.id.desc()))).all()
+    if len(goals) > 1 and any(goal.status == "active" for goal in goals):
+        raise HTTPException(409, "Multiple courses for this material; specify goal_id")
+    return goals[0] if goals else None
+
+
 @router.post("/chapters/{chapter_id}/complete", response_model=LessonCompleteResult)
 async def complete_lesson(
     chapter_id: int,
+    goal_id: Optional[int] = Query(None, ge=1),
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
     user_id = int(current_user.id)
+    await lock_user_mutation(db, user_id)
     chapter, _material = await _owned_chapter(db, user_id, chapter_id)
     ordered = await _ordered_chapters(db, int(chapter.material_id))
-    goal = await _goal_for_chapter(db, user_id, int(chapter.material_id), chapter_id)
+    goal = await _completion_goal(db, user_id, int(chapter.material_id), goal_id)
     neighbors = _neighbors(ordered, chapter_id)
 
-    if goal is not None:
+    pending_tasks: list[Task] = []
+    if goal is not None and goal.status == "active":
         current_id = int(goal.plan_current_chapter_id) if goal.plan_current_chapter_id else None
         is_start = current_id is None and bool(ordered) and int(ordered[0].id) == chapter_id
-        if current_id == chapter_id or is_start:
+        # A single book cannot advance or complete the entire folder.
+        if goal.material_id is not None and (current_id == chapter_id or is_start):
             if neighbors.next is not None:
                 goal.plan_current_chapter_id = neighbors.next.id
             else:
                 goal.status = "completed"
             await db.flush()
 
-    task_conditions = [
-        Goal.user_id == user_id,
-        Task.chapter_id == chapter_id,
-        Task.status.in_(("pending", "in_progress")),
-    ]
-    if goal is not None:
-        task_conditions.append(Task.goal_id == goal.id)
-    pending_tasks = list((await db.execute(
-        select(Task)
-        .join(Goal, Goal.id == Task.goal_id)
-        .where(*task_conditions)
-        .order_by(Task.id.asc())
-    )).scalars().all())
+        pending_tasks = list((await db.scalars(
+            select(Task).where(
+                Task.goal_id == goal.id,
+                Task.status.in_(("pending", "in_progress")),
+                or_(Task.chapter_id == chapter_id, Task.chapter_id.is_(None)),
+            ).order_by(Task.id.asc())
+        )).all())
+
     completed_task_ids: list[int] = []
     for task in pending_tasks:
+        if task.chapter_id is None:
+            ref = task.source_ref if isinstance(task.source_ref, dict) else {}
+            if str(ref.get("chapter_id")).strip() != str(chapter_id):
+                continue
         # Pilot tasks are completed only through the >=80 acceptance flow;
         # "finish lesson" may advance the lesson but must not bypass eval.
         if await is_pilot_task(db, task) and not await task_has_passed_evaluation(
             db, user_id, int(task.id),
         ):
             continue
+        # Preserve chapter attribution for the event and review schedule.
+        task.chapter_id = chapter_id
         result = await complete_task(db, user_id, task, source="lesson")
         if result.newly_completed:
             completed_task_ids.append(int(task.id))

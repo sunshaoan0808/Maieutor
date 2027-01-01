@@ -138,8 +138,12 @@ class PilotTaskGateTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(done.json()["status"], "completed")
 
     async def test_lesson_finish_does_not_bypass_pilot_gate(self):
+        url = f"/api/lessons/chapters/{self.chapter_id}/complete"
+        # Both courses share this material. An ambiguous legacy submit must not settle either.
+        ambiguous = await self.client.post(url, headers=self.headers)
+        self.assertEqual(ambiguous.status_code, 409)
         response = await self.client.post(
-            f"/api/lessons/chapters/{self.chapter_id}/complete", headers=self.headers
+            url, params={"goal_id": self.pilot_goal_id}, headers=self.headers
         )
         self.assertEqual(response.status_code, 200)
         self.assertNotIn(self.pilot_task_id, response.json()["completed_task_ids"])

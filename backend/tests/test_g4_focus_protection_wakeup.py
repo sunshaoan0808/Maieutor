@@ -26,6 +26,7 @@ from app.models.goal import Goal, Task
 from app.models.note_diagnosis import NoteDiagnosisRecord
 from app.models.notification import UserNotification
 from app.models.pomodoro import Pomodoro
+from app.models.material import Chapter, Material
 from app.models.question import ReviewSchedule
 from app.models.session import StudySession
 from app.models.side_thread import ChatSideThread
@@ -310,6 +311,8 @@ def test_c20_manual_duration_overrides_system_suggestion_and_never_alters_master
 async def test_c16_three_checkpoints_suppress_unrelated_but_preserve_obligations_and_exempts(sessions):
     evening = datetime(2026, 12, 12, 20, 15, 0)
     async with sessions.begin() as db:
+        db.add(Material(id=10, user_id=1, title="Book", content="Text"))
+        db.add(Chapter(id=10, material_id=10, title="Review", content="Text"))
         # Due review obligation that must NEVER be cancelled during focus protection
         db.add(ReviewSchedule(
             id=501,

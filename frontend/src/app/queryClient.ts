@@ -43,7 +43,7 @@ export const qk = {
   dailyTasks: (day: string) => ['goals', 'daily', day] as const,
   goals: ['goals'] as const,
   courses: ['courses'] as const,
-  lesson: (chapterId: number) => ['lesson', chapterId] as const,
+  lesson: (chapterId: number, goalId?: number) => ['lesson', chapterId, goalId ?? 0] as const,
   lessonTutor: (chapterId: number) => ['lesson', 'tutor', chapterId] as const,
   latestQuiz: (chapterId: number) => ['lesson', 'latest-quiz', chapterId] as const,
   nextAction: ['next-action'] as const,

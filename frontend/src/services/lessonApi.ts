@@ -73,6 +73,7 @@ export interface LessonDetail {
   neighbors: LessonNeighbors
   progress: LessonProgress
   latest_attempt_id?: number | null
+  practice_task_id?: number | null
   figures?: LessonFigure[]
   existing_cards?: number
 }
@@ -97,12 +98,12 @@ export interface LessonBundleResponse {
   bookmarks: BookmarkListResponse
 }
 
-export async function getLesson(chapterId: number): Promise<LessonDetail> {
-  return await apiFetch<LessonDetail>(`/api/lessons/chapters/${chapterId}`)
+export async function getLesson(chapterId: number, goalId?: number): Promise<LessonDetail> {
+  return await apiFetch<LessonDetail>(`/api/lessons/chapters/${chapterId}${goalId ? `?goal_id=${goalId}` : ''}`)
 }
 
-export async function getLessonBundle(chapterId: number): Promise<LessonBundleResponse> {
-  return await apiFetch<LessonBundleResponse>(`/api/lessons/chapters/${chapterId}/bundle`)
+export async function getLessonBundle(chapterId: number, goalId?: number): Promise<LessonBundleResponse> {
+  return await apiFetch<LessonBundleResponse>(`/api/lessons/chapters/${chapterId}/bundle${goalId ? `?goal_id=${goalId}` : ''}`)
 }
 
 export async function generateLesson(chapterId: number, force = false): Promise<LessonGenerateResult> {
@@ -112,9 +113,9 @@ export async function generateLesson(chapterId: number, force = false): Promise<
   )
 }
 
-export async function completeLesson(chapterId: number): Promise<LessonCompleteResult> {
+export async function completeLesson(chapterId: number, goalId?: number): Promise<LessonCompleteResult> {
   return await apiFetch<LessonCompleteResult>(
-    `/api/lessons/chapters/${chapterId}/complete`,
+    `/api/lessons/chapters/${chapterId}/complete${goalId ? `?goal_id=${goalId}` : ''}`,
     { method: 'POST' },
   )
 }

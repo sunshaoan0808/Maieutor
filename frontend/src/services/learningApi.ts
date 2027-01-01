@@ -9,6 +9,7 @@ export interface DashboardAction {
 
 export interface DashboardData {
   today: string
+  time_zone?: string
   today_task_count: number
   today_pending_count: number
   today_completed_count: number

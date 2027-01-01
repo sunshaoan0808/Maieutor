@@ -8,13 +8,15 @@ import {
 } from '../../services/outcomeApi'
 import { Button } from '../../ui'
 import { PracticeAnswer } from '../learning/PracticeAnswer'
+import { PracticeBankImport } from '../learning/PracticeBankImport'
 import { useQuestionDisplay } from '../learning/useQuestionDisplay'
 import { ArtifactReviewer } from '../learning/TaskArtifacts'
+import { RetestCompletion } from './RetestCompletion'
 import { updateGoalTask } from '../../services/goalApi'
 import { apiFetch, ApiRequestError, getApiErrorMessage } from '../../services/apiClient'
 import { listMaterials, type MaterialItem } from '../../services/materialApi'
 import { useAuthStore } from '../../stores/authStore'
-import { tr } from '../../i18n'
+import { tr, trf } from '../../i18n'
 import s from './goalOutcome.module.css'
 
 const choices: Array<{ value: GoalAssessmentMode; label: string; description: string }> = [
@@ -117,7 +119,7 @@ export function DirectRetest({ params, taskId }: { params: URLSearchParams; task
 
   return <div className={s.practice}><section className={s.panel} aria-label={tr('延迟复测')}>
     {loading ? <p role="status">{tr('正在读取练习…')}</p> : value ? (
-      <RetestItem value={value} onUnavailable={() => setReceipt(null)} onChange={result => {
+      <RetestItem value={value} allowCompletion={!!target?.task} onUnavailable={() => setReceipt(null)} onChange={result => {
         const questionId = value.question_id ?? value.suggested_question?.question_id
         setReceipt(result && isAnswered(result) && result.id === value.id && result.goal_id === value.goal_id
           && result.task_id === value.task_id && result.evaluation_id === value.evaluation_id
@@ -133,6 +135,7 @@ export function DirectRetest({ params, taskId }: { params: URLSearchParams; task
 
 type RetestProps = {
   value: OutcomeRetest
+  allowCompletion?: boolean
   onChange: (result?: OutcomeRetest) => void | Promise<unknown>
   onUnavailable?: () => void
 }
@@ -141,7 +144,12 @@ export function RetestItem(props: RetestProps) {
   const { value } = props
   if (!isPending(value) && !isAnswered(value)) return <p className={s.note}>{tr(unavailableMessage)}</p>
   const identity = [value.id, value.question_id, value.source_ref?.revision, value.suggested_question?.revision].join('/')
-  return <RetestForm key={identity} {...props} />
+  return <>
+    <RetestForm key={identity} {...props} />
+    {props.allowCompletion !== false && value.status === 'passed' && value.source_ref?.flow === firstParty
+      && Number.isSafeInteger(value.task_id) && value.task_id > 0 && Number.isSafeInteger(value.goal_id) && value.goal_id > 0
+      && <RetestCompletion key={`${value.goal_id}:${value.task_id}:${value.id}`} taskId={value.task_id} goalId={value.goal_id} />}
+  </>
 }
 
 function RetestForm({ value, onChange, onUnavailable }: RetestProps) {
@@ -220,6 +228,16 @@ function RetestForm({ value, onChange, onUnavailable }: RetestProps) {
       {!answered && value.status === 'needs_question' && !value.suggested_question && value.source_ref?.concept_alignment === 'unmapped' && (
         <p className={s.note}>{tr('原错题尚未匹配已确认知识点，题库中的其他题仍可普通练习核对答案，但不会自动作为原薄弱点的复测题。')}</p>
       )}
+      {value.status === 'needs_question' && !prompt && !value.suggested_question &&
+        value.source_ref?.flow === firstParty && value.source_ref.concept_alignment !== 'unmapped' && (
+        <>
+          <p className={s.note}>{value.missing_concepts?.length
+            ? trf('复测缺题：题库里还没有知识点为「{0}」的可用变式。请导入标有同一知识点、带参考答案的新题（CSV 的「知识点」列填同一个名称）。',
+              [value.missing_concepts.join('、')])
+            : tr('复测缺题：题库里暂时没有同一知识点的可用变式。请导入标有相同知识点、带参考答案的新题。')}</p>
+          <PracticeBankImport taskId={value.task_id} empty onImported={async () => { await onChange() }} />
+        </>
+      )}
       {(due || answered) && prompt && <p ref={display.ref}>{prompt}</p>}
       {!answered && due && (
         <>
@@ -269,11 +287,17 @@ export function GoalOutcomePanel({ goalId }: { goalId: number }) {
   const [success, setSuccess] = useState('')
   const [settingsExpanded, setSettingsExpanded] = useState(false)
 
-  const reloadRetests = async () => setRetests(await getGoalOutcomeRetests(goalId))
+  // Only the current submission may look up a task, never every historical pass.
+  const [submittedId, setSubmittedId] = useState<number>()
+  const reloadRetests = async (result?: OutcomeRetest) => {
+    setRetests(await getGoalOutcomeRetests(goalId))
+    setSubmittedId(result?.status === 'passed' && result.goal_id === goalId ? result.id : undefined)
+  }
   useEffect(() => {
     let live = true
     setPolicy(null)
     setRetests([])
+    setSubmittedId(undefined)
     setError('')
     Promise.all([getGoalOutcomePolicy(goalId), getGoalOutcomeRetests(goalId)]).then(([info, rows]) => {
       if (live) { setPolicy(info); setRetests(rows) }
@@ -367,7 +391,7 @@ export function GoalOutcomePanel({ goalId }: { goalId: number }) {
         {error && <span role="alert" className={s.error}>{tr(error)}</span>}
       </div>
       </>}
-      {retests.length > 0 && <details className={s.retests} open={retests.some(item =>
+      {retests.length > 0 && <details className={s.retests} open={submittedId != null || retests.some(item =>
         isPending(item) &&
         (item.readiness?.ready ?? item.due_date <= new Date().toISOString().slice(0, 10))
       )}>
@@ -375,7 +399,8 @@ export function GoalOutcomePanel({ goalId }: { goalId: number }) {
         <h4>{tr('复测记录')}</h4>
         <p className={s.note}>{tr('复测不等于机械重复同一道题。考研用已导入的另一道真题，实践类目标使用新的真实场景或任务。')}</p>
         {retests.length === 0 ? <p className={s.note}>{tr('尚无复测记录；评估发现错误后将依照当前设置安排。')}</p>
-          : retests.map(item => <RetestItem key={item.id} value={item} onChange={reloadRetests} />)}
+          : retests.map(item => <RetestItem key={item.id} value={item} onChange={reloadRetests}
+            allowCompletion={item.goal_id === goalId && item.id === submittedId} />)}
       </details>}
     </section>
   )

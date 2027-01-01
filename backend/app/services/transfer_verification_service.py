@@ -1151,6 +1151,14 @@ async def observed_practice_help(db, uid, task_id, ref, display_id, *, retest_id
     shown = await current_prompt_display(db, uid, task_id, ref, str(display_id), retest_id, now)
     if not shown:
         return 'unknown'
+    return await recent_question_help(db, uid, ref, now=now)
+
+
+async def recent_question_help(db, uid, ref, *, now=None):
+    """Check contradictory evidence even on legacy submissions without a display ID."""
+    if not ref or not ref.get('revision') or not ref.get('question_id'):
+        return 'none'
+    now = to_db_utc(now) if now is not None else utc_now_db()
     payload = LearningEvent.event_data
     assistance = await db.execute(select(payload['solution_exposed'].as_boolean(),
                                          payload['hint_exposure'].as_string()).where(

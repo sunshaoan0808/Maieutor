@@ -14,6 +14,7 @@ from app.models.coach import CoachPreference
 from app.models.goal import Goal, Task
 from app.models.material import Material
 from app.models.progress import MaterialProfile
+from app.models.material import Chapter, Material
 from app.models.question import ReviewSchedule
 from app.models.user import User
 from app.routers.learning import get_learning_dashboard, get_progress_engine
@@ -52,6 +53,9 @@ class AggregateReadBoundaryTests(unittest.IsolatedAsyncioTestCase):
             ])
             db.add_all([Task(goal_id=1, title=f"old {i}", planned_date=today-timedelta(days=30),
                              status="pending") for i in range(1000)])
+            db.add(Material(id=1, user_id=1, title="Book", content="Text"))
+            db.add_all([Chapter(id=i+1, material_id=1, title=f"Chapter {i+1}", content="Text")
+                        for i in range(100)])
             db.add_all([ReviewSchedule(user_id=1, item_type="chapter", item_id=i+1,
                                       scheduled_date=start-timedelta(days=1), status="pending",
                                       is_archived=False) for i in range(100)])

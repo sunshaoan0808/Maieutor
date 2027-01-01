@@ -291,9 +291,10 @@ export function TodayPage() {
 
   // Render the primary card at the top - either CourseCard with primaryAction or standalone primary action card
   const renderPrimaryCard = () => {
-    if (data.courses?.isError) return null
-    
-    if (data.courses?.isLoading) {
+    // A course outage must not hide an independently loaded retest.
+    if (data.courses?.isError && !primaryAction) return null
+
+    if (data.courses?.isLoading && !primaryAction) {
       return <Skeleton height={172} radius={18} />
     }
     
@@ -862,18 +863,17 @@ function TodayTasksCard({
           const effectiveWrong = wrongDue || 0
           const effectiveTasks = tasksDue || (reviewSummary.isError ? fallbackDue : 0)
 
-          // 复盘入口：只认「今天」完成的章节任务（东八区口径），隔天不再挂
-          const cstDay = (raw: string | null | undefined) => {
-            if (!raw) return ''
-            const ts = parseServerTime(raw)?.getTime()
-            if (!ts || Number.isNaN(ts)) return ''
-            return new Date(ts + 8 * 3600_000).toISOString().slice(0, 10)
-          }
-          const todayCst = cstDay(new Date().toISOString())
-          const completedChapterTasks = goalTasks.filter(t =>
-            t.status === 'completed' && t.chapter_id != null && t.chapter_title
-            && cstDay(t.completed_at) === todayCst
-          )
+          // Use the same day and time zone as the server's dashboard counts.
+          const zone = data.dashboard.data?.time_zone || 'UTC'
+          const dayFormat = new Intl.DateTimeFormat('sv-SE', {
+            timeZone: zone, year: 'numeric', month: '2-digit', day: '2-digit',
+          })
+          const learningDay = data.dashboard.data?.today || dayFormat.format(new Date())
+          const completedChapterTasks = goalTasks.filter(t => {
+            if (t.status !== 'completed' || !t.chapter_id || !t.chapter_title || !t.completed_at) return false
+            const date = parseServerTime(t.completed_at)
+            return date != null && Number.isFinite(date.getTime()) && dayFormat.format(date) === learningDay
+          })
           // 去重：取最近完成的一个
           let reviewChip: React.ReactNode = null
           if (completedChapterTasks.length > 0) {

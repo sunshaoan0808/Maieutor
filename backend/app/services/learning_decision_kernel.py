@@ -1087,6 +1087,9 @@ def _candidate_rank_key(
         tier = 35
     elif candidate.kind == "answer_question" and active_cid is not None and candidate.conversation_id == active_cid:
         tier = 40
+    elif (candidate.kind == "select_retest_question" and candidate.due_at
+          and candidate.due_at <= snapshot.local_date):
+        tier = 44
     elif candidate.kind == "continue_task":
         tier = 45
     elif candidate.kind == "review_due" or candidate.is_due_review:

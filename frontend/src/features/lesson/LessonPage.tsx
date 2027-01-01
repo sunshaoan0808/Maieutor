@@ -281,9 +281,9 @@ function LessonView({ goalId, chapterId }: { goalId: number; chapterId: number }
   const navigate = useNavigate()
   const qc = useQueryClient()
   const query = useQuery({
-    queryKey: qk.lesson(chapterId),
+    queryKey: qk.lesson(chapterId, goalId),
     queryFn: async () => {
-      const bundle = await getLessonBundle(chapterId)
+      const bundle = await getLessonBundle(chapterId, goalId)
       const materialId = bundle.lesson.chapter.material_id
       // 首屏只发 bundle 一个请求：把子组件 / marks 查询要用的缓存一次填好，
       // 它们挂载时直接命中新鲜数据，不会再各发一次列表请求。
@@ -303,13 +303,13 @@ function LessonView({ goalId, chapterId }: { goalId: number; chapterId: number }
   const generate = useMutation({
     mutationFn: (force: boolean) => generateLesson(chapterId, force),
     onSuccess: result => {
-      qc.setQueryData<LessonDetail>(qk.lesson(chapterId), previous => (
+      qc.setQueryData<LessonDetail>(qk.lesson(chapterId, goalId), previous => (
         previous ? { ...previous, lesson: result.lesson } : previous
       ))
     },
   })
   const complete = useMutation({
-    mutationFn: () => completeLesson(chapterId),
+    mutationFn: () => completeLesson(chapterId, goalId),
     onSuccess: () => {
       void invalidateToday(qc)
       void qc.invalidateQueries({ queryKey: qk.courses })
@@ -341,12 +341,12 @@ function LessonView({ goalId, chapterId }: { goalId: number; chapterId: number }
       } else {
         toast.info(tr('本章该出的卡都已经出过了'))
       }
-      qc.setQueryData<LessonDetail>(qk.lesson(chapterId), previous => {
+      qc.setQueryData<LessonDetail>(qk.lesson(chapterId, goalId), previous => {
         if (!previous) return previous
         const count = Math.max(previous.existing_cards ?? 0, res.created)
         return { ...previous, existing_cards: count }
       })
-      void qc.invalidateQueries({ queryKey: qk.lesson(chapterId) })
+      void qc.invalidateQueries({ queryKey: qk.lesson(chapterId, goalId) })
     },
     onError: err => {
       toast.error(getApiErrorMessage(err, '生成记忆卡失败'))
@@ -1442,7 +1442,7 @@ function LessonView({ goalId, chapterId }: { goalId: number; chapterId: number }
                 chapterTitle={chapter.title ?? null}
                 variant="lesson"
               />
-              <SelfTest chapterId={chapter.id} latestAttemptId={data.latest_attempt_id ?? null} />
+              <SelfTest practiceTaskId={data.practice_task_id} chapterId={chapter.id} latestAttemptId={data.latest_attempt_id ?? null} />
             </div>
           </details>
 
@@ -1528,7 +1528,8 @@ function LessonView({ goalId, chapterId }: { goalId: number; chapterId: number }
   )
 }
 
-function SelfTest({ chapterId, latestAttemptId }: {
+function SelfTest({ chapterId, latestAttemptId, practiceTaskId }: {
+  practiceTaskId?: number | null
   chapterId: number
   latestAttemptId: number | null
 }) {
@@ -1669,6 +1670,14 @@ function SelfTest({ chapterId, latestAttemptId }: {
       )}
       {pending && (
         <p className={s.cardMuted}>{tr('正在准备…')}</p>
+      )}
+      {((!quiz && previousScore != null) || (quiz?.status === 'completed' && result)) && (
+        <p className={s.cardMuted}>
+          {tr('自测成绩不计入独立练习。')}
+          {practiceTaskId != null && (
+            <Link to={`/practice/${practiceTaskId}`}>{tr('去做任务独立练习')}</Link>
+          )}
+        </p>
       )}
       {!quiz && !failed && (
         <>

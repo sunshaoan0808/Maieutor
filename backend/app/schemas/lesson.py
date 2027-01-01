@@ -80,6 +80,7 @@ class LessonDetail(BaseModel):
     neighbors: LessonNeighbors
     progress: LessonProgress
     latest_attempt_id: Optional[int] = None
+    practice_task_id: Optional[int] = None
     figures: List[LessonFigure] = []
     existing_cards: int = 0
 

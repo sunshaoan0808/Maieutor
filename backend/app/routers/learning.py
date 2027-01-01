@@ -35,7 +35,7 @@ from app.services.task_completion import complete_task
 from app.services.output_submission import (
     OUTPUT_FLOW, OutputSubmission, feedback_context, save_feedback, submission_item, submit_output,
 )
-from app.services.review_due_count import count_due_reviews, due_reviews_where
+from app.services.review_due_count import count_due_reviews, due_cards_where, due_reviews_where
 from app.services.material_learning_analysis import analyze_material
 from app.services.chapter_mastery_service import get_chapter_masteries, CHAPTER_MASTERY_MODEL_VERSION
 from app.services.open_learning_evidence import compute_wrong_question_metrics
@@ -209,10 +209,7 @@ async def get_learning_dashboard(
     due_reviews = review_result.scalars().all()
     due_review_count = await count_due_reviews(db, int(current_user.id), now)
     due_card_count = int((await db.scalar(
-        select(func.count(AnkiCard.id)).where(
-            AnkiCard.user_id == int(current_user.id),
-            AnkiCard.due_at <= now,
-        )
+        select(func.count(AnkiCard.id)).where(*due_cards_where(int(current_user.id), now))
     )) or 0)
 
     today_pomodoros = [r for r in evidence.records if r.included and r.outcome in {"completed", "early_done"}]

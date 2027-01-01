@@ -384,6 +384,7 @@ def _retest_candidate(row, kind, readiness, day):
                         overdue=bool(next_task.get("planned_date") and next_task["planned_date"] < day.isoformat()))
     ref = row.source_ref or {}
     formal = kind == "take_retest"
+    # DirectRetest requires a ready question. Import replacements on the evaluation page.
     route = retest_action_route(row, ref.get('flow'), take=formal)
     return ActionCandidate(
         action_id=f"retest:{row.id}", kind=kind, title=title, reason=reason, label=label, route=route,

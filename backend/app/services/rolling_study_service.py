@@ -20,7 +20,7 @@ from app.models.goal import Goal, Task
 from app.models.pomodoro import Pomodoro
 from app.services.adaptive_schedule_service import MIN_BLOCK_MINUTES, _remaining_for_task, _sha256, rolling_capacity
 from app.services.behavior_evidence_service import resolve_analysis_time_zone
-from app.services.coach_time_service import local_day_utc_bounds, resolve_coach_time_zone
+from app.services.coach_time_service import local_day_utc_bounds
 from app.services.hierarchical_plan_service import rolling_period_priorities, shared_plan_inputs
 from app.services.learning_availability_service import (
     DEFAULT_DAILY_MINUTES,
@@ -131,11 +131,9 @@ async def compute_lesson_budget(db: AsyncSession, user_id: int, *, primary: dict
         goals = (await db.execute(select(Goal.id, Goal.title).where(
             Goal.user_id == user_id, Goal.status == "active").order_by(Goal.id))).all() if goal else []
         if preloaded_zone is not None:
-            zone, source = preloaded_zone, "preloaded"
+            zone = preloaded_zone
         else:
-            zone, source = await resolve_analysis_time_zone(db, user_id)
-        if source != "coach_preference" and len(goals) == 1 and goal.time_zone:
-            zone, _ = resolve_coach_time_zone(preference=goal.time_zone)
+            zone, _ = await resolve_analysis_time_zone(db, user_id)
         today, _, expires = local_day_utc_bounds(now, time_zone=zone)
         en = (await user_locale(db, user_id)).startswith("en")
         priorities = {}

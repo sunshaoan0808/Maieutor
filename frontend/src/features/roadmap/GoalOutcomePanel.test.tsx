@@ -5,14 +5,14 @@ import { GoalOutcomePanel } from './GoalOutcomePanel'
 import { listMaterials } from '../../services/materialApi'
 import {
   getGoalOutcomePolicy, getGoalOutcomeRetests, saveGoalOutcomePolicy,
-  submitOutcomeRetest, type GoalOutcomePolicy, type OutcomeRetest,
+  importTaskQuestions, submitOutcomeRetest, type GoalOutcomePolicy, type OutcomeRetest,
 } from '../../services/outcomeApi'
 
 vi.mock('../../services/materialApi', () => ({ listMaterials: vi.fn() }))
 
 vi.mock('../../services/outcomeApi', () => ({
   getGoalOutcomePolicy: vi.fn(), getGoalOutcomeRetests: vi.fn(),
-  saveGoalOutcomePolicy: vi.fn(), submitOutcomeRetest: vi.fn(), attachOutcomeRetestReview: vi.fn(),
+  importTaskQuestions: vi.fn(), saveGoalOutcomePolicy: vi.fn(), submitOutcomeRetest: vi.fn(), attachOutcomeRetestReview: vi.fn(),
 }))
 
 const base: GoalOutcomePolicy = {
@@ -78,6 +78,35 @@ it('stores per-goal mode and one remediation item a day only with user action', 
   expect(saveGoalOutcomePolicy).toHaveBeenCalledWith(42, expect.objectContaining({
     mode: 'past_exam', daily_remediation_limit: 1, auto_schedule: true,
   }))
+})
+
+it('recovers an exhausted mapped retest from the server suggestion after CSV import', async () => {
+  const missing: OutcomeRetest = {
+    id: 4, goal_id: 42, task_id: 11, evaluation_id: 7, mode: 'past_exam',
+    status: 'needs_question', due_date: '2000-01-01', question_id: null, question_text: null,
+    source_ref: { flow: 'first_party_outcome_v1' }, mastery_status: 'source_required',
+    missing_concepts: ['异常类型'],
+    response_score: null, answer_without_hints: null, evidence_kind: null, evidence_quality: null,
+  }
+  vi.mocked(getGoalOutcomeRetests).mockResolvedValueOnce([missing]).mockResolvedValue([{
+    ...missing, suggested_question: { question_id: 99, revision: 'v2', question_text: '同知识点的新题',
+      question_type: 'fill_blank', options: null, has_answer_key: true },
+  }])
+  vi.mocked(importTaskQuestions).mockResolvedValue({ added: 2, duplicates: 0, first_question_id: 98 })
+  await render()
+  expect(host.textContent).toContain('复测缺题')
+  expect(host.textContent).toContain('知识点为「异常类型」的可用变式')
+  const input = host.querySelector<HTMLInputElement>('input[type=file]')!
+  expect(input.closest('details')?.open).toBe(true)
+  const csv = '题目,参考答案,知识点\n新题,答案,概念'
+  Object.defineProperty(input, 'files', { value: [{ arrayBuffer: async () => new TextEncoder().encode(csv).buffer }] })
+  await act(async () => { input.dispatchEvent(new Event('change', { bubbles: true })) })
+  await act(async () => [...host.querySelectorAll('button')].find(b => b.textContent === '导入本目标题库')!.click())
+  expect(importTaskQuestions).toHaveBeenCalledWith(11, csv)
+  expect(getGoalOutcomeRetests).toHaveBeenCalledTimes(2)
+  expect(host.textContent).toContain('同知识点的新题')
+  expect(host.textContent).not.toContain('复测缺题')
+  expect(host.querySelector('input[type=file]')).toBeNull()
 })
 
 it('uses a real due question and does not silently answer a past paper', async () => {

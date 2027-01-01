@@ -490,6 +490,24 @@ describe('TodayPage redesigned cockpit', () => {
     expect(reviewList).toBeNull()
   })
 
+  it('uses the server learning day across Los Angeles midnight', async () => {
+    const data = buildTodayData()
+    Object.assign(data.dashboard, { data: { ...data.dashboard.data, today: '2026-03-07', time_zone: 'America/Los_Angeles' } })
+    Object.assign(data.tasks, { data: ['07:30', '08:30'].map((hour, i) => ({
+      id: 42 + i, goal_id: 1, chapter_id: 38 + i, chapter_title: `工艺${i}`,
+      material_id: 7, title: '印刷', status: 'completed', completed_at: `2026-03-08T${hour}:00Z`,
+    })) })
+    mocks.useTodayData.mockReturnValue(data)
+    await act(async () => {
+      root.render(<MemoryRouter><QueryClientProvider client={qc}><TooltipProvider>
+        <TodayPage />
+      </TooltipProvider></QueryClientProvider></MemoryRouter>)
+    })
+    await settle()
+    const chip = [...host.querySelectorAll('button')].find(el => el.textContent?.includes('复盘 ·'))
+    expect(chip?.textContent).toContain('工艺0')
+  })
+
   it('offers a coach review for a chapter finished today', async () => {
     const data = buildTodayData()
     ;(data as unknown as { tasks: unknown }).tasks = {
@@ -699,6 +717,24 @@ describe('TodayPage redesigned cockpit', () => {
     // Should render course card with local nextAction CTA
     expect(host.textContent).toContain('数据库内核')
     expect(host.textContent).toContain('继续学 · 25 分钟')
+  })
+
+  it('keeps a due retest actionable when the course request fails', async () => {
+    const data = buildTodayData()
+    Object.assign(data.courses, { isError: true, data: undefined })
+    mocks.useTodayData.mockReturnValue(data)
+    mocks.getTodayPrimaryAction.mockResolvedValue({
+      primary_action: { kind: 'due_retest', badge: '到期', title: '换题验证', handoff: '尝试独立完成', cta: '开始独立复测', route: '/review' },
+      counts: { due_retests: 1, due_reviews: 0, due_anki: 0, total_due: 1 },
+    } as any)
+    await act(async () => {
+      root.render(<MemoryRouter><QueryClientProvider client={qc}><TooltipProvider>
+        <TodayPage />
+      </TooltipProvider></QueryClientProvider></MemoryRouter>)
+    })
+    await settle()
+    expect([...host.querySelectorAll('button')].filter(el => el.textContent?.includes('开始独立复测'))).toHaveLength(1)
+    expect(host.textContent).not.toContain('还没有课程')
   })
 
   it('shows primary action card when no course but primary_action exists', async () => {

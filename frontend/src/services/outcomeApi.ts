@@ -24,6 +24,7 @@ export interface OutcomeRetest {
   question_text: string | null
   source_ref: { flow?: string; type?: string; question_id?: number; revision?: string; trusted_answer_key?: boolean; options?: string[] | null; post_answer_explanation?: string; concept_alignment?: string } | null
   suggested_question?: PracticeQuestion
+  missing_concepts?: string[]
   response_text?: string | null
   response_score: number | null
   answer_without_hints: boolean | null
